@@ -28,6 +28,8 @@ data class MeshSelectionConfig(
     /** Minimum time a connection should live before a latency-driven switch is allowed. */
     val minConnectionDurationMs: Long = 60_000,
     val requiredCapabilities: List<String> = listOf("messaging"),
+    /** When set (manual server choice), only this verified server id is eligible. */
+    val manualServerId: String? = null,
 )
 
 data class MeshScoredCandidate(
@@ -70,6 +72,7 @@ object MeshExclusionReasons {
     const val HEALTH_STALE = "HEALTH_STALE"
     const val PROTOCOL_UNSUPPORTED = "PROTOCOL_UNSUPPORTED"
     const val MISSING_CAPABILITY = "MISSING_CAPABILITY"
+    const val MANUAL_SERVER_MISMATCH = "MANUAL_SERVER_MISMATCH"
 }
 
 /**
@@ -108,6 +111,7 @@ class ServerSelectionEngine(private val config: MeshSelectionConfig = MeshSelect
                 eligible = false,
             )
             val exclusion = when {
+                config.manualServerId != null && record.serverId != config.manualServerId -> MeshExclusionReasons.MANUAL_SERVER_MISMATCH
                 record.protocolVersion != MeshProtocol.VERSION -> MeshExclusionReasons.PROTOCOL_UNSUPPORTED
                 config.requiredCapabilities.any { it !in record.capabilities } -> MeshExclusionReasons.MISSING_CAPABILITY
                 status == "OFFLINE" -> MeshExclusionReasons.STATUS_OFFLINE

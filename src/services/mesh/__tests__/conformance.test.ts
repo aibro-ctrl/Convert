@@ -123,6 +123,24 @@ describe('Convert Mesh protocol conformance (shared fixtures)', () => {
     expect(new ServerSelectionEngine().select([degraded], now)).toBeNull();
   });
 
+  it('manual server choice restricts eligibility without bypassing health or identity checks', () => {
+    const entries = new Map(validDirectory().entries.map((e) => [e.record.serverId, e] as const));
+    const now = 1_800_000_000_000;
+    const make = (id: string, latencyMs: number, statusOverride: string | null = null): MeshCandidate => {
+      const entry = entries.get(id)!;
+      return { record: entry.record, health: entry.health, latencyMs, healthAgeMs: 1000, statusOverride };
+    };
+    const manual = new ServerSelectionEngine({ manualServerId: 'srv-eu' });
+    const chosen = manual.select([make('srv-us', 10), make('srv-eu', 300), make('srv-apac', 20)], now);
+    expect(chosen?.selectedServerId).toBe('srv-eu');
+    expect(chosen?.excluded.find((c) => c.serverId === 'srv-us')?.exclusionReason).toBe('MANUAL_SERVER_MISMATCH');
+    expect(chosen?.excluded.find((c) => c.serverId === 'srv-apac')?.exclusionReason).toBe('MANUAL_SERVER_MISMATCH');
+    // A manually selected server that is offline does not silently fall back to another server.
+    expect(manual.select([make('srv-us', 10), make('srv-eu', 30, 'OFFLINE')], now)).toBeNull();
+    // Auto selection (manualServerId null) is unaffected.
+    expect(new ServerSelectionEngine().select([make('srv-us', 10), make('srv-eu', 30)], now)?.selectedServerId).toBe('srv-us');
+  });
+
   it('builds entries with the expected helper shape', () => {
     const entry: MeshDirectoryEntry = validDirectory().entries[0];
     expect(entry.record.serverId).toBe('srv-eu');

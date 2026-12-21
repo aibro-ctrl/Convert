@@ -15,7 +15,21 @@ export const API_ORIGIN = (
   (env.DEV ? 'http://localhost:8080' : '')
 ).replace(/\/+$/, '');
 
-const API_BASE = `${API_ORIGIN}/api/v1`;
+// The default build-time origin. At runtime the mesh connection manager may switch the active
+// gateway; all REST calls then go to the verified selected server instead of a hardcoded URL.
+let runtimeApiOrigin = API_ORIGIN;
+
+export function getApiOrigin(): string {
+  return runtimeApiOrigin;
+}
+
+export function setRuntimeApiOrigin(origin: string | null | undefined): void {
+  runtimeApiOrigin = (origin || API_ORIGIN).replace(/\/+$/, '');
+}
+
+function apiBase(): string {
+  return `${runtimeApiOrigin}/api/v1`;
+}
 
 export interface User {
   id: string;
@@ -425,7 +439,7 @@ async function refreshAccessToken(): Promise<boolean> {
     const refreshToken = authStorage.get('refresh_token');
     if (!refreshToken) return false;
     try {
-      const response = await fetch(`${API_BASE}/auth/refresh`, {
+      const response = await fetch(`${apiBase()}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
@@ -449,7 +463,7 @@ async function refreshAccessToken(): Promise<boolean> {
 
 function networkError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`Сервер недоступен. Проверьте подключение к интернету и адрес API (${API_ORIGIN || 'same-origin'}). ${message}`);
+  return new Error(`Сервер недоступен. Проверьте подключение к интернету и адрес API (${getApiOrigin() || 'same-origin'}). ${message}`);
 }
 
 async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {
@@ -465,7 +479,7 @@ async function request(path: string, options: RequestInit = {}, retryOn401 = tru
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 45000);
     try {
-      response = await fetch(`${API_BASE}${path}`, { ...options, headers, signal: controller.signal });
+      response = await fetch(`${apiBase()}${path}`, { ...options, headers, signal: controller.signal });
     } finally {
       clearTimeout(timeout);
     }

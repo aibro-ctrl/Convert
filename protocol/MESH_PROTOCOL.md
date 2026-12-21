@@ -1,13 +1,20 @@
 # Convert Mesh Protocol v1 — Stage 1 (Discovery & Routing Core)
 
-> **Status: Stage 1 implemented and tested.** This stage delivers node identity, signed directory
-> records, multi-signal health, directory replication, client-side discovery/verification/selection
-> with hysteresis, durable offline queue and failover logic for Kotlin (shared) and Web (TypeScript).
+> **Status: Stage 1 + 1.5 (runtime integration) implemented and tested.** Stage 1 delivers node
+> identity, signed directory records, multi-signal health, directory replication, client-side
+> discovery/verification/selection with hysteresis, durable offline queue and failover logic for
+> Kotlin (shared) and Web (TypeScript). Stage 1.5 adds the durable event log and
+> `GET /api/v1/sync`, a real HTTP transport (`HttpMeshTransport`), browser runtime wiring
+> (`MeshRuntime` → `ConnectionProvider`), dynamic API origin switching and the
+> Settings → «Сервер и сеть» screen (gateway/home server/region/latency, verified servers,
+> manual vs automatic selection, directory override, reset).
 >
-> **Not implemented in Stage 1:** federated message delivery, event-sync HTTP endpoint (`/sync`),
-> E2EE (Signal/MLS), encrypted attachments, E2EE calls, push notifications, installers, Windows
-> services, admin UI for mesh, and wiring of the new connection manager into the existing UI/login
-> screens. The application still must not claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
+> **Not implemented yet:** federated message delivery between independent nodes, home-server
+> routing/gateway auth proxying, E2EE (Signal/MLS), encrypted attachments, E2EE calls, push
+> notifications, installers, Windows services, mesh admin UI, and full first-launch onboarding
+> for choosing a region/federation before login. Kotlin/Desktop/Android still need the real HTTP
+> transport adapter and UI wiring (engines are shared and tested). The application still must not
+> claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
 
 ## 1. Node identity
 
@@ -77,6 +84,7 @@ Mounted when `MESH_ENABLED=true` (default). All are public and unauthenticated b
 | GET | `/api/v1/mesh/health` | signed `HealthReport` |
 | GET | `/api/v1/mesh/directory` | `{protocolVersion, issuedAt, entries[]}` |
 | POST | `/api/v1/mesh/register` | `{accepted, serverId, code?, message?}` (200 or 409) |
+| GET | `/api/v1/sync?cursor=<id>&limit=<n>` | authenticated; durable events after cursor (see §3.1) |
 
 `MeshDirectoryEntry = {record, health?, source: self|peer, observedStatus, observedAt?, lastSeenAt?, latencyMs?, lastError?}`.
 `POST /register` body is `{protocolVersion, record, health}`. It is accepted only if both signatures
@@ -113,6 +121,26 @@ Published status is stabilized: the first evaluated status is published immediat
 different status must persist for `MESH_FAILURE_THRESHOLD` consecutive evaluations (default 2) before
 it replaces the published one, and returning to the previous status requires
 `MESH_RECOVERY_THRESHOLD` consecutive evaluations (default 2).
+
+### 3.1 Durable sync log (`/api/v1/sync`)
+
+Migration `V20261224000200__sync_events.sql` adds `sync_events (id bigserial, user_id, type,
+payload jsonb, conversation_id, created_at)`. Durable realtime events (messages, reactions,
+conversation updates, calls, friendships, user blocks/moderation updates) are appended per recipient
+through `ConvertApp.emitToUser(s)` before the live WebSocket broadcast. Ephemeral `typing` and
+`presence` events and global `user.updated`/`messages.cleared` broadcasts are not logged. Rows older
+than 30 days are pruned opportunistically (at most hourly).
+
+- Requires `Authorization: Bearer <token>`.
+- `cursor` omitted/empty: returns no backlog and `nextCursor = current head id` (initial login loads
+  state through REST and starts sync from the head).
+- `cursor=<non-negative integer>`: returns up to `limit` events (default 200, max 500) with
+  `id > cursor` in ascending order, plus `hasMore`. Invalid cursor → HTTP 400 `SYNC_CURSOR_INVALID`.
+- Response: `{protocolVersion: 1, events: [{id, type, payload, conversationId, createdAt, cursor}],
+  nextCursor, hasMore}`. Events are per-user isolated by `user_id`.
+- Client retry contract: after reconnecting or failing over, the client calls `sync` with the last
+  acknowledged cursor and then flushes its outgoing queue. The HTTP transport JSON-encodes each event
+  object into a string for the platform-neutral `MeshSyncResult.events` list.
 
 ## 4. Directory replication and peer monitoring
 
@@ -206,8 +234,29 @@ current gateway failed for `failureCooldownMs` (default 30 s, plus health thresh
 the best alternative. Events emitted: `connected`, `server_switched`, `failover`, `server_failed`,
 `auth_failed`, `sync_failed`, `synced`, `queue_flushed`, `no_server`, `directory_failed`.
 
-The transport is an interface (`MeshGatewayTransport`) so the same manager works over HTTP in every
-client; real HTTP/session/sync adapters and UI wiring are not part of Stage 1.
+The transport is an interface (`MeshGatewayTransport`). Web implements it in
+`src/services/mesh/httpTransport.ts` (`HttpMeshTransport`): `/mesh/directory`, `/mesh/health`
+(latency measured around the request), `/auth/me` + `/auth/refresh` (restores session, refreshes an
+expired token once), `/sync` (cursor recovery) and `/conversations/{id}/messages` (idempotent send by
+`clientId`; acceptance maps to `SENT_HOME`, never falsely to `DELIVERED`). Custom send callbacks can
+replace text delivery (attachments/encrypted envelopes later).
+
+`src/services/mesh/runtime.ts` (`MeshRuntime`) wires the manager to the browser: directory URLs from
+`VITE_MESH_DIRECTORY_URLS` or the current API origin, localStorage-backed `MeshPreferences`
+(auto selection, preferred region, custom directory URL, manual server id), persisted public-key
+fingerprints (pins survive reloads), JSON-persisted outgoing queue, 20-second refresh loop,
+online/visibility reconnect triggers, and `setRuntimeApiOrigin()` so REST calls follow the verified
+gateway. `ConnectionProvider` exposes the runtime snapshot, triggers reconnect after login/logout,
+and shows a non-intrusive failover toast. `Settings → Сервер и сеть` lets the user inspect the
+current gateway/home server/region/latency/last sync/queue, toggle automatic selection, choose a
+preferred region, provide a custom directory URL, view every verified server with status, latency,
+score/exclusion reason and fingerprint, choose a server manually (no silent fallback when it is
+unavailable) or reset network preferences (pins are intentionally kept).
+
+**Remaining runtime limitation:** independent nodes currently have separate account databases and
+signing keys; a bearer session restored on another node only succeeds if that node shares the auth
+database/trust domain. True cross-node gateway authentication and home-server routing are part of the
+federation stage and are not implemented yet.
 
 ### Offline queue
 
@@ -264,9 +313,12 @@ single protected bootstrap super-administrator.
 
 ## 8. Next steps
 
-1. Real HTTP `MeshGatewayTransport` + event-sync endpoint (`/sync` with cursors) and authentication
-   reuse; wire discovery/connection state into Web and Compose UIs and Settings → Server & network.
-2. Trust anchors / signed directory snapshot verification, allow-lists, registration policy.
-3. Federation envelope delivery between nodes (retry, replay protection, ack, durable server queue),
+1. Kotlin HTTP `MeshGatewayTransport` (Ktor) + Compose UI (Settings → Server & network, first-launch
+   server/region chooser) using the already implemented shared engines.
+2. Cross-node identity/home-server routing: regional gateways that authenticate against the user's
+   home server (or a shared auth trust domain), global `user@server` identities, remote contacts.
+3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only
+   first-contact limitation.
+4. Federation envelope delivery between nodes (retry, replay protection, ack, durable server queue),
    NAT relay.
-4. Only then: E2EE (Signal/MLS), encrypted attachments, E2EE media, installers and admin panel.
+5. Only then: E2EE (Signal/MLS), encrypted attachments, E2EE media, installers and admin panel.

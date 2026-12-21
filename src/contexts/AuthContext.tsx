@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User, authAPI, authStorage } from '../utils/api';
+import { useConnection } from './ConnectionContext';
 
 interface SignUpResult {
   emailConfirmationRequired: boolean;
@@ -26,6 +27,7 @@ function persistSession(accessToken: string, refreshToken: string | null | undef
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const { reconnect: reconnectMesh } = useConnection();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const userRef = useRef<User | null>(null);
@@ -93,7 +95,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     authStorage.setRemembered(remember);
     persistSession(data.access_token, data.refresh_token, data.user);
     setUser(data.user);
-  }, []);
+    void reconnectMesh();
+  }, [reconnectMesh]);
 
   const signup = useCallback(async (email: string, password: string, username: string, displayName?: string, remember = true): Promise<SignUpResult> => {
     const data = await authAPI.signup(email.trim(), password, username.trim(), displayName?.trim());
@@ -103,8 +106,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     authStorage.setRemembered(remember);
     persistSession(data.access_token, data.refresh_token, data.user);
     setUser(data.user);
+    void reconnectMesh();
     return { emailConfirmationRequired: false, user: data.user };
-  }, []);
+  }, [reconnectMesh]);
 
   const signout = useCallback(() => {
     // Revoke the GoTrue session in the background; local state is cleared immediately.
@@ -112,7 +116,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     authStorage.clearSession();
     try { sessionStorage.removeItem('session_encryption_key'); } catch { /* ignore */ }
     setUser(null);
-  }, []);
+    void reconnectMesh();
+  }, [reconnectMesh]);
 
   const refreshUser = useCallback(async () => {
     try {

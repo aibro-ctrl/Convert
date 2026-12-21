@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Room, RoomEvent, Track, VideoPresets } from '../vendor/livekit-client.mjs';
-import { callsAPI, BackendCall, BackendCallToken, API_ORIGIN } from '../utils/api';
+import { callsAPI, BackendCall, BackendCallToken, getApiOrigin } from '../utils/api';
 import { useAuth } from './AuthContext';
 import { toast } from '../components/ui/sonner';
 
@@ -418,7 +418,7 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
     });
   }
 
-  const callPageUrl = `${API_ORIGIN}/call#url=${encodeURIComponent(active.token.livekitUrl)}&token=${encodeURIComponent(active.token.token)}&kind=${encodeURIComponent(active.call.kind)}&title=${encodeURIComponent(active.title)}`;
+  const callPageUrl = `${getApiOrigin()}/call#url=${encodeURIComponent(active.token.livekitUrl)}&token=${encodeURIComponent(active.token.token)}&kind=${encodeURIComponent(active.call.kind)}&title=${encodeURIComponent(active.title)}`;
   const openInRegularBrowser = () => {
     handedOffRef.current = true;
     try { void navigator.clipboard?.writeText(callPageUrl).catch(() => {}); } catch { /* clipboard may be unavailable */ }

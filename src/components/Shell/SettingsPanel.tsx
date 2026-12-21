@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
-import { roomsAPI, usersAPI } from '../../utils/api';
+import { getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
+import { useConnection } from '../../contexts/ConnectionContext';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
 import {
@@ -14,7 +15,7 @@ import { AchievementsPanel } from '../Profile/AchievementsPanel';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
-  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'storage' | 'about';
+  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about';
 
 const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -36,6 +37,7 @@ const NAV: { group: string; items: { key: Section; label: string; icon: React.Re
       { key: 'language', label: 'Язык', icon: <IconGlobe /> },
       { key: 'devices', label: 'Устройства и сеансы', icon: <IconSmartphone /> },
       { key: 'calls', label: 'Звонки и аудио', icon: <IconMic /> },
+      { key: 'network', label: 'Сервер и сеть', icon: <IconGlobe /> },
       { key: 'storage', label: 'Хранилище', icon: <IconHardDrive /> },
       { key: 'about', label: 'О приложении', icon: <IconInfo /> },
     ],
@@ -109,6 +111,7 @@ export function SettingsPanel({ initialSection = 'profile' }: { initialSection?:
           {section === 'language' && <LanguageSection />}
           {section === 'devices' && <DevicesSection />}
           {section === 'calls' && <CallsSection />}
+          {section === 'network' && <NetworkSection />}
           {section === 'storage' && <StorageSection />}
           {section === 'about' && <AboutSection />}
         </div>
@@ -734,6 +737,240 @@ function CallsSection() {
   );
 }
 
+// ---------- Server & network ----------
+const MESH_STATUS_LABELS: Record<string, string> = {
+  IDLE: 'Ожидание',
+  DISCOVERING: 'Поиск серверов',
+  SELECTING: 'Выбор лучшего сервера',
+  VERIFYING: 'Проверка идентичности',
+  CONNECTING: 'Подключение',
+  CONNECTED: 'Подключено',
+  RECONNECTING: 'Переподключение',
+  SWITCHING: 'Смена сервера',
+  OFFLINE: 'Офлайн',
+  AUTH_REQUIRED: 'Требуется вход',
+  SERVER_UNAVAILABLE: 'Сервер недоступен',
+};
+
+const MESH_SERVER_STATUS_LABELS: Record<string, string> = {
+  ONLINE: 'Доступен',
+  DEGRADED: 'Работает с ограничениями',
+  OVERLOADED: 'Перегружен',
+  OFFLINE: 'Недоступен',
+  MAINTENANCE: 'Обслуживание',
+  UNVERIFIED: 'Не проверен',
+};
+
+const MESH_EXCLUSION_LABELS: Record<string, string> = {
+  STATUS_OFFLINE: 'сервер не отвечает',
+  STATUS_OVERLOADED: 'сервер перегружен',
+  STATUS_MAINTENANCE: 'сервер на обслуживании',
+  STATUS_DEGRADED: 'сервер работает с ограничениями',
+  STATUS_UNVERIFIED: 'сервер не проверен',
+  NO_LATENCY: 'нет измерения задержки',
+  LATENCY_TOO_HIGH: 'слишком высокая задержка',
+  HEALTH_STALE: 'устаревшие данные о состоянии',
+  PROTOCOL_UNSUPPORTED: 'несовместимая версия протокола',
+  MISSING_CAPABILITY: 'не поддерживает сообщения',
+  MANUAL_SERVER_MISMATCH: 'не выбран вручную',
+};
+
+const MESH_REGION_LABELS: Record<string, string> = {
+  europe: 'Европа',
+  'north-america': 'Северная Америка',
+  'south-america': 'Южная Америка',
+  'asia-pacific': 'Азиатско-Тихоокеанский регион',
+  'middle-east': 'Ближний Восток',
+  africa: 'Африка',
+  default: 'По умолчанию',
+  local: 'Локальная сеть',
+};
+
+function meshRegionLabel(region: string): string {
+  return MESH_REGION_LABELS[region.toLowerCase()] || region;
+}
+
+function NetworkSection() {
+  const { mesh, reconnect, failover, updateMeshPreferences, resetMeshPreferences } = useConnection();
+  const [region, setRegion] = useState(mesh.prefs.preferredRegion || '');
+  const [customDirectoryUrl, setCustomDirectoryUrl] = useState(mesh.prefs.customDirectoryUrl || '');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setRegion(mesh.prefs.preferredRegion || '');
+    setCustomDirectoryUrl(mesh.prefs.customDirectoryUrl || '');
+  }, [mesh.prefs.preferredRegion, mesh.prefs.customDirectoryUrl]);
+
+  const regions = useMemo(() => {
+    const set = new Set<string>(['europe', 'north-america', 'south-america', 'asia-pacific', 'middle-east', 'africa']);
+    mesh.servers.forEach((server) => { if (server.region) set.add(server.region); });
+    if (mesh.prefs.preferredRegion) set.add(mesh.prefs.preferredRegion);
+    return Array.from(set);
+  }, [mesh.servers, mesh.prefs.preferredRegion]);
+
+  const busy = async (action: () => Promise<unknown>) => {
+    setSaving(true);
+    try { await action(); } finally { setSaving(false); }
+  };
+
+  const saveRouting = async () => {
+    const custom = customDirectoryUrl.trim();
+    if (custom && !/^https?:\/\/[^\s]+$/i.test(custom)) {
+      toast.error('Адрес каталога серверов должен начинаться с http:// или https://');
+      return;
+    }
+    try {
+      await busy(() => updateMeshPreferences({ preferredRegion: region || null, customDirectoryUrl: custom || null }));
+      toast.success('Сетевые настройки сохранены');
+    } catch {
+      toast.error('Не удалось применить сетевые настройки');
+    }
+  };
+
+  const enableAutoSelection = async (enabled: boolean) => {
+    try {
+      await busy(() => updateMeshPreferences({ autoSelection: enabled, manualServerId: enabled ? null : mesh.prefs.manualServerId }));
+    } catch {
+      toast.error('Не удалось изменить режим выбора сервера');
+    }
+  };
+
+  const chooseServer = async (serverId: string) => {
+    try {
+      await busy(() => updateMeshPreferences({ autoSelection: false, manualServerId: serverId }));
+      toast.success('Сервер выбран вручную');
+    } catch {
+      toast.error('Не удалось выбрать сервер');
+    }
+  };
+
+  const resetNetwork = async () => {
+    try {
+      await busy(() => resetMeshPreferences());
+      toast.success('Сетевые настройки сброшены. Автоматический выбор сервера включён.');
+    } catch {
+      toast.error('Не удалось сбросить настройки');
+    }
+  };
+
+  const currentServerId = mesh.gateway?.serverId ?? null;
+  const statusLabel = MESH_STATUS_LABELS[mesh.status] || mesh.status;
+
+  return (
+    <>
+      <Heading title="Сервер и сеть" desc="Текущее подключение, автоматический выбор сервера и доверенные узлы Convert Mesh" />
+
+      <div className="cv-card">
+        <div className="cv-card__header">Текущее подключение</div>
+        <Row title="Статус" desc={mesh.ready ? 'Состояние защищённого соединения с узлом' : 'Идёт первичный поиск серверов'}>
+          <span className="cv-badge-soft">{statusLabel}</span>
+        </Row>
+        <Row title="Текущий сервер" desc={mesh.gateway ? `${mesh.gateway.name} · ${meshRegionLabel(mesh.gateway.region)}` : 'Сервер ещё не выбран'}>
+          <span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mesh.gateway?.baseUrl || '—'}</span>
+        </Row>
+        <Row title="Задержка" desc="Измеряется клиентом до выбранного сервера"><span className="cv-badge-soft">{mesh.latencyMs != null ? `${mesh.latencyMs} мс` : '—'}</span></Row>
+        <Row title="Домашний сервер" desc="Узел, которому принадлежит аккаунт"><span className="cv-badge-soft">{mesh.homeServer || 'не назначен'}</span></Row>
+        <Row title="Последняя синхронизация" desc="Пропущенные события восстанавливаются по курсору">
+          <span className="cv-badge-soft">{mesh.lastSyncAtMs ? new Date(mesh.lastSyncAtMs).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}</span>
+        </Row>
+        <Row title="Очередь сообщений" desc="Исходящие, ожидающие подтверждения сервера"><span className="cv-badge-soft">{mesh.pendingMessages}</span></Row>
+      </div>
+
+      <div className="cv-card">
+        <div className="cv-card__header">Выбор сервера</div>
+        <Row title="Автоматический выбор" desc="Клиент измеряет реальную задержку и состояние серверов и выбирает лучший. При сбое подключение переходит на резервный узел.">
+          <CvSwitch checked={mesh.prefs.autoSelection} onChange={(next) => void enableAutoSelection(next)} label="Автоматический выбор сервера" />
+        </Row>
+        <Row title="Предпочитаемый регион" desc="Учитывается как предпочтение; решающей остаётся реальная задержка">
+          <select className="cv-select" style={{ width: 210 }} value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Предпочитаемый регион" disabled={!mesh.prefs.autoSelection}>
+            <option value="">Не важно</option>
+            {regions.map((item) => <option key={item} value={item}>{meshRegionLabel(item)}</option>)}
+          </select>
+        </Row>
+        <div className="cv-card__pad">
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="mesh-directory-url">Каталог серверов (необязательно)</label>
+            <input
+              id="mesh-directory-url"
+              className="cv-input"
+              value={customDirectoryUrl}
+              onChange={(e) => setCustomDirectoryUrl(e.target.value)}
+              placeholder="https://directory.example"
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <div className="cv-field__hint">Узел, который отдаёт подписанный каталог серверов. Оставьте пустым, чтобы использовать сервер по умолчанию.</div>
+          </div>
+        </div>
+        <div className="cv-card__pad" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 0 }}>
+          <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void saveRouting()} disabled={saving}>Сохранить настройки</button>
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => void busy(reconnect)} disabled={saving}>Проверить сейчас</button>
+          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void busy(failover)} disabled={saving || !mesh.connected}>Переключиться на резервный</button>
+          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void resetNetwork()} disabled={saving}>Сбросить настройки сети</button>
+        </div>
+      </div>
+
+      <div className="cv-card">
+        <div className="cv-card__header">Проверенные серверы</div>
+        {mesh.servers.length === 0 ? (
+          <div className="cv-card__pad cv-field__hint">Пока нет проверенных серверов. Нажмите «Проверить сейчас» или укажите каталог серверов.</div>
+        ) : (
+          <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {mesh.servers.map((server) => {
+              const isCurrent = server.serverId === currentServerId;
+              const isManual = !mesh.prefs.autoSelection && mesh.prefs.manualServerId === server.serverId;
+              const statusText = MESH_SERVER_STATUS_LABELS[server.status] || server.status;
+              const reason = server.exclusionReason ? MESH_EXCLUSION_LABELS[server.exclusionReason] || server.exclusionReason : null;
+              return (
+                <div key={server.serverId} style={{ border: '1px solid var(--cv-border)', borderRadius: 14, padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 14 }}>{server.name}</strong>
+                    <span className="cv-badge-soft">{meshRegionLabel(server.region)}</span>
+                    {isCurrent && <span className="cv-badge-soft" style={{ color: 'var(--cv-success, #1a9c62)' }}>Текущий</span>}
+                    {isManual && <span className="cv-badge-soft">Выбран вручную</span>}
+                  </div>
+                  <div className="cv-field__hint">{server.baseUrl}</div>
+                  <div className="cv-field__hint">
+                    {statusText}
+                    {server.latencyMs != null ? ` · ${server.latencyMs} мс` : ''}
+                    {!server.eligible && reason ? ` · не участвует в выборе: ${reason}` : ''}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <span className="cv-field__hint" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, wordBreak: 'break-all' }}>
+                      {server.fingerprint ? `${server.fingerprint.slice(0, 31)}…` : 'отпечаток недоступен'}
+                    </span>
+                    <button
+                      type="button"
+                      className="cv-btn cv-btn--soft cv-btn--sm"
+                      disabled={saving || !server.eligible || (isCurrent && isManual) || (mesh.prefs.autoSelection && isCurrent)}
+                      onClick={() => void chooseServer(server.serverId)}
+                    >
+                      {isCurrent && isManual ? 'Выбран' : 'Выбрать вручную'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div className="cv-card">
+        <div className="cv-card__header">Каталоги серверов</div>
+        <div className="cv-card__pad cv-field__hint">
+          {mesh.directoryUrls.length > 0 ? mesh.directoryUrls.join(' · ') : 'Каталог не настроен'}
+        </div>
+      </div>
+
+      <p className="cv-field__hint">
+        Идентичность каждого сервера проверяется по подписи Ed25519 и закрепляется при первом подключении. Если сервер попытается
+        сменить ключ, он будет отклонён. Ручной выбор не отключает проверку идентичности. Сброс сетевых настроек не удаляет закреплённые
+        отпечатки серверов.
+      </p>
+    </>
+  );
+}
+
 // ---------- Storage ----------
 function StorageSection() {
   const [usage, setUsage] = useState<{ used?: number; quota?: number } | null>(null);
@@ -807,7 +1044,7 @@ function AboutSection() {
       </div>
       <div className="cv-card">
         <Row title="Версия" desc="Сборка веб-клиента"><span className="cv-badge-soft">2.0.0</span></Row>
-        <Row title="Сервер" desc="Адрес API, к которому подключён клиент"><span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{import.meta.env.VITE_API_URL || window.location.origin}</span></Row>
+        <Row title="Сервер" desc="Адрес API, к которому подключён клиент"><span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getApiOrigin() || window.location.origin}</span></Row>
         <Row title="Шифрование" desc="Трафик защищён TLS, приватные чаты доступны только участникам. Сквозного шифрования (E2EE) в Convert нет — сервер видит содержимое сообщений для поиска и модерации." />
       </div>
       <div className="cv-card">

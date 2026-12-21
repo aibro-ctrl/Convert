@@ -8,7 +8,7 @@
 - Web-клиент (React/Vite, `src/`) и Compose-клиенты Android/Desktop (`composeApp/`), общий сетевой слой (`shared/`).
 - Одноузловой установщик VPS `deployment/install.sh` (Ubuntu/Debian, Docker Compose + Supabase-стек, Caddy, LiveKit, TURN) и скрипты `update.sh`, `backup.sh`, `restore.sh`, `status.sh`, `uninstall.sh` в `deployment/`.
 - Локальный LiveKit для разработки и проверенный тестовый видеозвонок ПК↔телефон (см. `PROGRESS.md`).
-- **Stage 1 Convert Mesh**: `backend/.../mesh/` (`/api/v1/mesh/{node,health,directory,register}`, идентичность узла, репликация, health), `shared/.../mesh/` и `src/services/mesh/` (верификация, выбор сервера с гистерезисом, durable-очередь, failover-менеджер), общие фикстуры `protocol/fixtures/` и интеграционные тесты трёх узлов. Контракт: `protocol/MESH_PROTOCOL.md`.
+- **Stage 1/1.5 Convert Mesh**: `backend/.../mesh/` (`/api/v1/mesh/{node,health,directory,register}`, идентичность узла, репликация, health) и `GET /api/v1/sync` (журнал событий с курсором); `shared/.../mesh/` и `src/services/mesh/` (верификация, выбор сервера с гистерезисом, durable-очередь, failover-менеджер, Web HTTP-транспорт и runtime); «Настройки → Сервер и сеть» в Web; общие фикстуры `protocol/fixtures/` и интеграционные тесты трёх узлов. Контракт: `protocol/MESH_PROTOCOL.md`.
 
 Скрипты `deployment/` **не являются** Convert Mesh: они не создают идентичность узла, не регистрируют его в директории, не поднимают федерацию и не реализуют E2EE.
 
@@ -32,7 +32,7 @@
 | Linux/macOS установщик узла Convert Mesh | не реализовано (есть только `deployment/` для одноузлового стека) |
 | Идентичность узла, подписанные записи директории | **Stage 1: реализовано** (backend, shared, Web; тесты) |
 | Федерация (маршрутизация, доставка, retry, replay protection) | не реализовано; Stage 1 даёт только директорию, health, выбор gateway и клиентскую очередь |
-| Global Server Directory, health monitoring, geo-routing, failover | **Stage 1: ядро реализовано** (TOFU-пиннинг, репликация без консенсуса, движки выбора и failover); HTTP-транспорт и UI-интеграция — следующие шаги |
+| Global Server Directory, health monitoring, geo-routing, failover | **Stage 1/1.5: ядро и Web-интеграция реализованы** (TOFU-пиннинг, репликация без консенсуса, движки выбора/failover, `/sync`, HTTP-транспорт, «Сервер и сеть»); межузловая аутентификация и Kotlin/Compose UI — следующие шаги |
 | E2EE переписок (Signal/MLS) | **не реализовано; приложение не заявляет E2EE** |
 | Шифрование вложений на клиенте | не реализовано |
 | E2EE звонков через SFU | не реализовано (сейчас только транспортное шифрование WebRTC DTLS-SRTP) |

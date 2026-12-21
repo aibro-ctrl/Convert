@@ -58,7 +58,7 @@ function LoadingPane() {
 
 function MainApp() {
   const { user, loading } = useAuth();
-  const { isOnline } = useConnection();
+  const { isOnline, mesh } = useConnection();
   const { resolvedTheme, toggleTheme } = useTheme();
   const { prefs, reduceMotion } = useUiPreferences();
 
@@ -422,10 +422,10 @@ function MainApp() {
         currentUserId={user.id}
       />
 
-      {!isOnline && (
+      {(!isOnline || mesh.status === 'RECONNECTING' || mesh.status === 'SWITCHING') && (
         <div style={{ position: 'fixed', left: '50%', bottom: 18, transform: 'translateX(-50%)', zIndex: 100, pointerEvents: 'none' }}>
           <div className="cv-kbd" style={{ background: 'var(--cv-surface)', color: 'var(--cv-warning)', boxShadow: 'var(--cv-shadow-2)', pointerEvents: 'auto' }}>
-            <WifiOff style={{ width: 15, height: 15 }} /> Переподключение к серверу…
+            <WifiOff style={{ width: 15, height: 15 }} /> {mesh.status === 'SWITCHING' || mesh.status === 'RECONNECTING' ? 'Переключение сервера…' : 'Переподключение к серверу…'}
           </div>
         </div>
       )}

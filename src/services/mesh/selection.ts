@@ -27,6 +27,8 @@ export interface MeshSelectionConfig {
   hysteresisImprovementMs?: number;
   minConnectionDurationMs?: number;
   requiredCapabilities?: string[];
+  /** When set (manual server choice), only this verified server id is eligible. */
+  manualServerId?: string | null;
 }
 
 export const DEFAULT_SELECTION_CONFIG: Required<MeshSelectionConfig> = {
@@ -43,6 +45,7 @@ export const DEFAULT_SELECTION_CONFIG: Required<MeshSelectionConfig> = {
   hysteresisImprovementMs: 150,
   minConnectionDurationMs: 60_000,
   requiredCapabilities: ['messaging'],
+  manualServerId: null,
 };
 
 export const SelectionReasons = {
@@ -65,6 +68,7 @@ export const ExclusionReasons = {
   HEALTH_STALE: 'HEALTH_STALE',
   PROTOCOL_UNSUPPORTED: 'PROTOCOL_UNSUPPORTED',
   MISSING_CAPABILITY: 'MISSING_CAPABILITY',
+  MANUAL_SERVER_MISMATCH: 'MANUAL_SERVER_MISMATCH',
 } as const;
 
 export interface MeshScoredCandidate {
@@ -120,7 +124,8 @@ export class ServerSelectionEngine {
         eligible: false,
       };
       let exclusion: string | null = null;
-      if (record.protocolVersion !== MESH_PROTOCOL_VERSION) exclusion = ExclusionReasons.PROTOCOL_UNSUPPORTED;
+      if (cfg.manualServerId != null && record.serverId !== cfg.manualServerId) exclusion = ExclusionReasons.MANUAL_SERVER_MISMATCH;
+      else if (record.protocolVersion !== MESH_PROTOCOL_VERSION) exclusion = ExclusionReasons.PROTOCOL_UNSUPPORTED;
       else if (cfg.requiredCapabilities.some((c) => !record.capabilities.includes(c))) exclusion = ExclusionReasons.MISSING_CAPABILITY;
       else if (status === 'OFFLINE') exclusion = ExclusionReasons.STATUS_OFFLINE;
       else if (status === 'OVERLOADED') exclusion = ExclusionReasons.STATUS_OVERLOADED;

@@ -69,6 +69,7 @@ class ConvertApp(
     val notifications = NotificationsRepository(db)
     val achievements = AchievementsRepository(db)
     val calls = CallsRepository(db, messages, conversations)
+    val sync = SyncRepository(db)
     val hub = RealtimeHub()
     val livekit = LiveKitTokenService(config)
     /** Stage 1 mesh node (identity, signed directory, health). Null when MESH_ENABLED=false. */
@@ -84,6 +85,30 @@ class ConvertApp(
             users.findOrCreateForAuth(c, authUser.id, authUser.email, null, null, config.firstUserAdmin)
         }.let { users.findById(authUser.id, authUser.id)!! }
         return Principal(users.enforceConfiguredSuperAdmin(profile), token)
+    }
+
+    /** Sends a durable realtime event to one user: first appended to the sync log, then pushed live. */
+    suspend fun emitToUser(userId: UUID, type: String, payload: JsonObject? = null, conversationId: String? = null, durable: Boolean = true) {
+        if (durable) appendSync(listOf(userId), type, payload, conversationId)
+        hub.sendToUser(userId, RealtimeEvent(type, payload, conversationId, Instant.now().toString()))
+    }
+
+    /** Sends a durable realtime event to several users (per-user sync rows, one live broadcast). */
+    suspend fun emitToUsers(userIds: Collection<UUID>, type: String, payload: JsonObject? = null, conversationId: String? = null, durable: Boolean = true) {
+        val ids = userIds.distinct()
+        if (ids.isEmpty()) return
+        if (durable) appendSync(ids, type, payload, conversationId)
+        hub.broadcast(ids, type, payload, conversationId)
+    }
+
+    private fun appendSync(userIds: Collection<UUID>, type: String, payload: JsonObject?, conversationId: String?) {
+        try {
+            sync.append(userIds, type, payload, conversationId)
+        } catch (e: Exception) {
+            // Realtime delivery and the primary REST operation must not fail just because the sync log
+            // is temporarily unavailable; log loudly so the incident is visible.
+            backendLog.error("Failed to append sync event {}", type, e)
+        }
     }
 
     suspend fun ApplicationCall.optionalPrincipal(): Principal? {
@@ -262,6 +287,8 @@ fun Application.module(app: ConvertApp) {
             }
 
             rateLimit(RateLimitName("api")) {
+                // ---- durable event synchronization (cursor-based recovery after reconnect/failover) ----
+                get("/sync") { call.handleSync(app) }
                 // ---- users ----
                 get("/users/search") { call.handleSearchUsers(app) }
                 get("/users/me") { call.handleMe(app) }
@@ -393,6 +420,17 @@ private fun contentTypeFor(path: String): ContentType = when (path.substringAfte
     "txt" -> ContentType.Text.Plain
     "zip" -> ContentType.Application.Zip
     else -> ContentType.Application.OctetStream
+}
+
+private suspend fun ApplicationCall.handleSync(app: ConvertApp) {
+    val p = auth(app)
+    val rawCursor = request.queryParameters["cursor"]?.trim()
+    val cursor = when {
+        rawCursor.isNullOrEmpty() -> null
+        else -> rawCursor.toLongOrNull()?.takeIf { it >= 0 } ?: throw ServiceException(400, "Некорректный курсор синхронизации", "SYNC_CURSOR_INVALID")
+    }
+    val limit = request.queryParameters["limit"]?.toIntOrNull() ?: 200
+    respond(app.sync.page(p.id, cursor, limit))
 }
 
 // ---------------------------------------------------------------------------
@@ -569,7 +607,7 @@ private suspend fun ApplicationCall.handleBlock(app: ConvertApp, block: Boolean)
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     if (block) app.users.block(p.id, id) else app.users.unblock(p.id, id)
-    app.hub.sendToUser(p.id, RealtimeEvent("user.blocked", buildJsonObject { put("userId", id.toString()); put("blocked", block) }, null, Instant.now().toString()))
+    app.emitToUser(p.id, "user.blocked", buildJsonObject { put("userId", id.toString()); put("blocked", block) })
     respond(OkResponse())
 }
 
@@ -582,7 +620,7 @@ private suspend fun ApplicationCall.handleSendFriendRequest(app: ConvertApp) {
     val p = auth(app)
     val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     val key = app.users.sendFriendRequest(p.id, target)
-    app.hub.broadcast(listOf(target), "notification.created", buildJsonObject { put("type", "friend_request"); put("requestKey", key) })
+    app.emitToUsers(listOf(target), "notification.created", buildJsonObject { put("type", "friend_request"); put("requestKey", key) })
     respond(buildJsonObject { put("success", true); put("requestKey", key) })
 }
 
@@ -590,7 +628,7 @@ private suspend fun ApplicationCall.handleFriendRequestDecision(app: ConvertApp,
     val p = auth(app)
     val requester = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     if (accept) app.users.acceptFriendRequest(p.id, requester) else app.users.rejectFriendRequest(p.id, requester)
-    app.hub.broadcast(listOf(requester, p.id), if (accept) "friend.accepted" else "friend.rejected", buildJsonObject { put("userId", if (accept) p.id.toString() else p.id.toString()); put("otherId", requester.toString()) })
+    app.emitToUsers(listOf(requester, p.id), if (accept) "friend.accepted" else "friend.rejected", buildJsonObject { put("userId", p.id.toString()); put("otherId", requester.toString()) })
     respond(OkResponse())
 }
 
@@ -754,7 +792,7 @@ private suspend fun ApplicationCall.handleCreateConversation(app: ConvertApp) {
     val p = auth(app)
     val req = receive<CreateConversationRequest>()
     val created = app.conversations.create(p.id, req)
-    app.hub.broadcast(created.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.created", jsonPayload(created), created.id)
+    app.emitToUsers(created.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.created", jsonPayload(created), created.id)
     respond(HttpStatusCode.Created, buildJsonObject { put("conversation", appJson.encodeToJsonElement(created)); put("room", appJson.encodeToJsonElement(created)) })
 }
 
@@ -768,7 +806,7 @@ private suspend fun ApplicationCall.handleUpdateConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val updated = app.conversations.update(id, p.id, receive<UpdateConversationRequest>())
-    app.hub.broadcast(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
+    app.emitToUsers(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
 }
 
@@ -777,7 +815,7 @@ private suspend fun ApplicationCall.handleDeleteConversation(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.conversations.delete(id, p)
-    app.hub.broadcast(memberIds, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+    app.emitToUsers(memberIds, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
     respond(OkResponse())
 }
 
@@ -785,7 +823,7 @@ private suspend fun ApplicationCall.handleClearConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val count = app.messages.clearConversation(id, p)
-    app.hub.broadcast(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "messages.cleared", buildJsonObject { put("conversationId", id.toString()); put("count", count) }, id.toString())
+    app.emitToUsers(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "messages.cleared", buildJsonObject { put("conversationId", id.toString()); put("count", count) }, id.toString())
     respond(buildJsonObject { put("success", true); put("deleted", count) })
 }
 
@@ -793,7 +831,7 @@ private suspend fun ApplicationCall.handleJoinConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val conv = app.conversations.join(id, p.id)
-    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
 }
 
@@ -802,7 +840,7 @@ private suspend fun ApplicationCall.handleLeaveConversation(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val before = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.conversations.leave(id, p.id)
-    app.hub.broadcast(before, "conversation.left", buildJsonObject { put("conversationId", id.toString()); put("userId", p.id.toString()) }, id.toString())
+    app.emitToUsers(before, "conversation.left", buildJsonObject { put("conversationId", id.toString()); put("userId", p.id.toString()) }, id.toString())
     respond(OkResponse())
 }
 
@@ -810,7 +848,7 @@ private suspend fun ApplicationCall.handleAddMembers(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val conv = app.conversations.addMembers(id, p.id, receive<AddMembersRequest>())
-    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)) })
 }
 
@@ -820,7 +858,7 @@ private suspend fun ApplicationCall.handleRemoveMember(app: ConvertApp) {
     val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
     val before = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.conversations.removeMember(id, p.id, target)
-    app.hub.broadcast(before, "conversation.member_removed", buildJsonObject { put("conversationId", id.toString()); put("userId", target.toString()) }, id.toString())
+    app.emitToUsers(before, "conversation.member_removed", buildJsonObject { put("conversationId", id.toString()); put("userId", target.toString()) }, id.toString())
     respond(OkResponse())
 }
 
@@ -830,7 +868,7 @@ private suspend fun ApplicationCall.handleChangeMemberRole(app: ConvertApp) {
     val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
     val req = receive<UpdateMemberRequest>()
     app.conversations.changeMemberRole(id, p.id, target, req.role)
-    app.hub.broadcast(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "conversation.updated", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+    app.emitToUsers(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "conversation.updated", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
     respond(OkResponse())
 }
 
@@ -841,7 +879,7 @@ private suspend fun ApplicationCall.handleRead(app: ConvertApp) {
     val messageId = req.messageId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
     val unread = app.messages.markRead(id, p.id, messageId)
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
-    app.hub.broadcast(memberIds, "message.read", buildJsonObject {
+    app.emitToUsers(memberIds, "message.read", buildJsonObject {
         put("conversationId", id.toString()); put("userId", p.id.toString()); req.messageId?.let { put("messageId", it) }
     }, id.toString())
     respond(buildJsonObject { put("success", true); put("unreadCount", unread) })
@@ -859,7 +897,7 @@ private suspend fun ApplicationCall.handleConversationPrefs(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val updated = app.conversations.updatePrefs(id, p.id, receive())
-    app.hub.broadcast(listOf(p.id), "conversation.updated", jsonPayload(updated), updated.id)
+    app.emitToUsers(listOf(p.id), "conversation.updated", jsonPayload(updated), updated.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
 }
 
@@ -879,7 +917,7 @@ private suspend fun ApplicationCall.handlePin(app: ConvertApp, pin: Boolean) {
         val messageId = parameters["messageId"]?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         app.conversations.unpin(id, p.id, messageId, p.canPin)
     }
-    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
 }
 
@@ -905,7 +943,7 @@ private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
         attachmentIds = req.attachmentIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, metadata = req.metadata,
     )
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
-    app.hub.broadcast(memberIds, "message.created", jsonPayload(message), id.toString())
+    app.emitToUsers(memberIds, "message.created", jsonPayload(message), id.toString())
     respond(HttpStatusCode.Created, message)
 }
 
@@ -914,7 +952,7 @@ private suspend fun ApplicationCall.handleEditMessage(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
     val message = app.messages.edit(id, p.id, receive<EditMessageRequest>().content)
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, UUID.fromString(message.conversationId)) }
-    app.hub.broadcast(memberIds, "message.updated", jsonPayload(message), message.conversationId)
+    app.emitToUsers(memberIds, "message.updated", jsonPayload(message), message.conversationId)
     respond(message)
 }
 
@@ -925,7 +963,7 @@ private suspend fun ApplicationCall.handleDeleteMessage(app: ConvertApp) {
     app.messages.delete(id, p)
     if (convId != null) {
         val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
-        app.hub.broadcast(memberIds, "message.deleted", buildJsonObject { put("id", id.toString()); put("conversationId", convId.toString()) }, convId.toString())
+        app.emitToUsers(memberIds, "message.deleted", buildJsonObject { put("id", id.toString()); put("conversationId", convId.toString()) }, convId.toString())
     }
     respond(OkResponse())
 }
@@ -938,7 +976,7 @@ private suspend fun ApplicationCall.handleReaction(app: ConvertApp, add: Boolean
     val convId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
     if (convId != null) {
         val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
-        app.hub.broadcast(memberIds, "message.reaction", buildJsonObject {
+        app.emitToUsers(memberIds, "message.reaction", buildJsonObject {
             put("messageId", id.toString()); put("conversationId", convId.toString()); put("emoji", emoji); put("userId", p.id.toString()); put("added", add)
         }, convId.toString())
     }
@@ -960,7 +998,7 @@ private suspend fun ApplicationCall.handleForward(app: ConvertApp) {
     val created = app.messages.forward(id, p.id, targets)
     created.groupBy { it.conversationId }.forEach { (convId, list) ->
         val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, UUID.fromString(convId)) }
-        list.forEach { app.hub.broadcast(memberIds, "message.created", jsonPayload(it), convId) }
+        list.forEach { app.emitToUsers(memberIds, "message.created", jsonPayload(it), convId) }
     }
     respond(HttpStatusCode.Created, buildJsonObject { put("messages", appJson.encodeToJsonElement(created)) })
 }
@@ -971,7 +1009,7 @@ private suspend fun ApplicationCall.handleCreatePoll(app: ConvertApp) {
     val req = receive<CreatePollRequest>()
     val message = app.messages.createPoll(id, p.id, req.question, req.options, req.anonymous)
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
-    app.hub.broadcast(memberIds, "message.created", jsonPayload(message), id.toString())
+    app.emitToUsers(memberIds, "message.created", jsonPayload(message), id.toString())
     respond(HttpStatusCode.Created, message)
 }
 
@@ -1056,7 +1094,7 @@ private suspend fun ApplicationCall.handleStartCall(app: ConvertApp) {
     val req = runCatching { receive<StartCallRequest>() }.getOrElse { StartCallRequest() }
     val call = app.calls.start(convId, p.id, req.kind).copy(livekitUrl = app.config.livekitUrl)
     val invited = call.participants.filter { it.userId != p.id.toString() && it.state == "invited" }.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(invited, "call.incoming", jsonPayload(call), convId.toString())
+    app.emitToUsers(invited, "call.incoming", jsonPayload(call), convId.toString())
     val token = tokenFor(app, call, p)
     respond(HttpStatusCode.Created, buildJsonObject {
         put("call", appJson.encodeToJsonElement(call)); put("token", appJson.encodeToJsonElement(token))
@@ -1083,7 +1121,7 @@ private suspend fun ApplicationCall.handleAcceptCall(app: ConvertApp) {
     val p = auth(app)
     val call = app.calls.accept(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(recipients, "call.accepted", jsonPayload(call), call.conversationId)
+    app.emitToUsers(recipients, "call.accepted", jsonPayload(call), call.conversationId)
     respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)); put("token", appJson.encodeToJsonElement(app.calls.let { tokenFor(app, call, p) })) })
 }
 
@@ -1091,7 +1129,7 @@ private suspend fun ApplicationCall.handleDeclineCall(app: ConvertApp) {
     val p = auth(app)
     val call = app.calls.decline(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(recipients, if (call.status == "ended") "call.ended" else "call.declined", jsonPayload(call), call.conversationId)
+    app.emitToUsers(recipients, if (call.status == "ended") "call.ended" else "call.declined", jsonPayload(call), call.conversationId)
     respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
 }
 
@@ -1099,7 +1137,7 @@ private suspend fun ApplicationCall.handleEndCall(app: ConvertApp) {
     val p = auth(app)
     val call = app.calls.end(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(recipients, "call.ended", jsonPayload(call), call.conversationId)
+    app.emitToUsers(recipients, "call.ended", jsonPayload(call), call.conversationId)
     respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
 }
 
@@ -1107,7 +1145,7 @@ private suspend fun ApplicationCall.handleLeaveCall(app: ConvertApp) {
     val p = auth(app)
     val call = app.calls.markLeft(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(recipients, if (call.status == "ended") "call.ended" else "call.participant_left", jsonPayload(call), call.conversationId)
+    app.emitToUsers(recipients, if (call.status == "ended") "call.ended" else "call.participant_left", jsonPayload(call), call.conversationId)
     respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
 }
 
@@ -1116,7 +1154,7 @@ private suspend fun ApplicationCall.handleCallToken(app: ConvertApp) {
     val callId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок"))
     val call = app.calls.canJoinMedia(callId, p.id).copy(livekitUrl = app.config.livekitUrl)
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
-    app.hub.broadcast(recipients, "call.updated", jsonPayload(call), call.conversationId)
+    app.emitToUsers(recipients, "call.updated", jsonPayload(call), call.conversationId)
     respond(tokenFor(app, call, p))
 }
 
@@ -1141,7 +1179,7 @@ private suspend fun ApplicationCall.handleBan(app: ConvertApp, ban: Boolean) {
     val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     val req = runCatching { receive<BanRequest>() }.getOrElse { BanRequest() }
     val user = if (ban) app.users.ban(p, target, req.hours, req.reason) else app.users.unban(p, target)
-    app.hub.sendToUser(target, RealtimeEvent("user.updated", jsonPayload(user), null, Instant.now().toString()))
+    app.emitToUser(target, "user.updated", jsonPayload(user))
     respond(buildJsonObject { put("user", appJson.encodeToJsonElement(user)) })
 }
 
@@ -1150,7 +1188,7 @@ private suspend fun ApplicationCall.handleMute(app: ConvertApp, mute: Boolean) {
     val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     val req = runCatching { receive<MuteRequest>() }.getOrElse { MuteRequest() }
     val user = if (mute) app.users.mute(p, target, req.hours) else app.users.unmute(p, target)
-    app.hub.sendToUser(target, RealtimeEvent("user.updated", jsonPayload(user), null, Instant.now().toString()))
+    app.emitToUser(target, "user.updated", jsonPayload(user))
     respond(buildJsonObject { put("user", appJson.encodeToJsonElement(user)) })
 }
 

@@ -12,6 +12,7 @@ import {
 import {
   MeshCandidate,
   MeshSelectionConfig,
+  MeshSelectionDecision,
   SelectionReasons,
   ServerSelectionEngine,
 } from './selection';
@@ -114,6 +115,8 @@ export class MeshConnectionManager {
   syncCursor: string | null = null;
   lastSyncAtMs: number | null = null;
   pendingEvents: string[] = [];
+  /** Last selection decision, including eligible ranking and exclusion reasons (for diagnostics/UI). */
+  lastDecision: MeshSelectionDecision | null = null;
 
   private readonly directoryCache = new Map<string, MeshDirectoryEntry>();
   private readonly unhealthyUntilMs = new Map<string, number>();
@@ -133,6 +136,11 @@ export class MeshConnectionManager {
 
   events(): MeshConnectionEvent[] {
     return [...this.eventLog];
+  }
+
+  /** Verified directory entries currently known to the client (safe to show in settings). */
+  verifiedEntries(): MeshDirectoryEntry[] {
+    return Array.from(this.directoryCache.values());
   }
 
   async connect(nowMs: number): Promise<MeshConnectResult> {
@@ -198,6 +206,7 @@ export class MeshConnectionManager {
     while (true) {
       const usable = candidates.filter((c) => !blocked.has(c.record.serverId));
       const decision = this.selector.select(usable, nowMs, this.currentRecord?.serverId ?? null, this.connectedSinceMs);
+      this.lastDecision = decision;
       if (!decision) {
         const previous = this.currentRecord;
         const previousFailed = previous != null && nowMs < (this.unhealthyUntilMs.get(previous.serverId) ?? Number.MIN_SAFE_INTEGER);

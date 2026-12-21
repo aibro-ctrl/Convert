@@ -7,6 +7,7 @@ import chat.convert.backend.api.ConversationDto
 import chat.convert.backend.api.ErrorResponse
 import chat.convert.backend.api.MessagesPageDto
 import chat.convert.backend.api.NotificationsResponse
+import chat.convert.backend.repo.SyncResponse
 import chat.convert.backend.auth.AuthException
 import chat.convert.backend.auth.AuthGateway
 import chat.convert.backend.auth.AuthSession
@@ -455,6 +456,92 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    fun `sync log replays missed events by cursor with pagination and isolation`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val alice = client.register(client, "sync-alice-$suffix@example.com", "sync_alice_$suffix")
+        val bob = client.register(client, "sync-bob-$suffix@example.com", "sync_bob_$suffix")
+        val outsider = client.register(client, "sync-eve-$suffix@example.com", "sync_eve_$suffix")
+
+        val created = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"group","name":"Sync group","memberIds":["${bob.user.id}"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+        val groupId = created.decode<JsonObject>()["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+
+        suspend fun sync(token: String, cursor: String? = null, limit: Int? = null): HttpResponse {
+            val query = listOfNotNull(cursor?.let { "cursor=$it" }, limit?.let { "limit=$it" }).joinToString("&")
+            return client.get("/api/v1/sync" + if (query.isEmpty()) "" else "?$query") { header(HttpHeaders.Authorization, "Bearer $token") }
+        }
+
+        // Initial sync (no cursor) returns no backlog and reports the current head cursor.
+        val initialRaw = sync(bob.accessToken)
+        assertEquals(HttpStatusCode.OK, initialRaw.status, initialRaw.bodyAsText())
+        val initial = initialRaw.decode<SyncResponse>()
+        assertTrue(initial.events.isEmpty())
+        assertTrue(initial.nextCursor.toLong() > 0)
+
+        // Two new messages while Bob is "offline".
+        val ids = (1..2).map { index ->
+            val send = client.post("/api/v1/conversations/$groupId/messages") {
+                header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+                contentType(ContentType.Application.Json)
+                setBody("""{"clientId":"${UUID.randomUUID()}","content":"missed-$index","type":"text"}""")
+            }
+            assertEquals(HttpStatusCode.Created, send.status, send.bodyAsText())
+            send.decode<JsonObject>()["id"]!!.jsonPrimitive.content
+        }
+
+        // Paginated replay with limit=1: first page has one event and hasMore=true.
+        val firstPageRaw = sync(bob.accessToken, initial.nextCursor, 1)
+        assertEquals(HttpStatusCode.OK, firstPageRaw.status, firstPageRaw.bodyAsText())
+        val firstPage = firstPageRaw.decode<SyncResponse>()
+        assertEquals(1, firstPage.events.size)
+        assertTrue(firstPage.hasMore)
+        assertEquals("message.created", firstPage.events.first().type)
+        assertEquals(ids[0], firstPage.events.first().payload!!["id"]!!.jsonPrimitive.content)
+        assertEquals(groupId, firstPage.events.first().conversationId)
+        assertEquals(firstPage.events.first().cursor, firstPage.nextCursor)
+
+        // Second page continues strictly after the first cursor.
+        val secondPage = sync(bob.accessToken, firstPage.nextCursor, 1).decode<SyncResponse>()
+        assertEquals(1, secondPage.events.size)
+        assertFalse(secondPage.hasMore)
+        assertEquals(ids[1], secondPage.events.first().payload!!["id"]!!.jsonPrimitive.content)
+        assertTrue(secondPage.events.first().id > firstPage.events.first().id)
+        assertEquals(secondPage.events.first().cursor, secondPage.nextCursor)
+
+        // Nothing new: empty page, cursor unchanged.
+        val emptyPage = sync(bob.accessToken, secondPage.nextCursor).decode<SyncResponse>()
+        assertTrue(emptyPage.events.isEmpty())
+        assertFalse(emptyPage.hasMore)
+        assertEquals(secondPage.nextCursor, emptyPage.nextCursor)
+
+        // Events are isolated per user: outsider sees none even from cursor 0.
+        val outsiderPage = sync(outsider.accessToken, "0").decode<SyncResponse>()
+        assertTrue(outsiderPage.events.isEmpty(), outsiderPage.toString())
+        // Alice receives her own message.created events too.
+        val alicePage = sync(alice.accessToken, "0").decode<SyncResponse>()
+        assertTrue(alicePage.events.any { it.type == "message.created" && it.payload!!["id"]!!.jsonPrimitive.content == ids[0] })
+
+        // Invalid cursor and unauthenticated access are rejected.
+        val invalid = sync(bob.accessToken, "not-a-number")
+        assertEquals(HttpStatusCode.BadRequest, invalid.status)
+        assertEquals("SYNC_CURSOR_INVALID", invalid.decode<ErrorResponse>().code)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/sync?cursor=0").status)
+        // Limit is clamped server-side; a huge limit does not fail.
+        assertEquals(HttpStatusCode.OK, sync(bob.accessToken, "0", 100000).status)
+
+        db.tx { c -> c.exec("delete from auth.users where id::text in (?, ?, ?)", alice.user.id, bob.user.id, outsider.user.id) }
     }
 
     @Test
