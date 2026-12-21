@@ -31,7 +31,26 @@ data class Principal(val user: UserDto, val accessToken: String) {
     fun requireModerator() { if (!isModerator) throw ServiceException(403, "Требуются права модератора", "FORBIDDEN") }
 }
 
-class UsersRepository(private val db: Db, private val mediaResolver: (String?) -> String? = { it }) {
+class UsersRepository(
+    private val db: Db,
+    private val mediaResolver: (String?) -> String? = { it },
+    private val superadminUsername: String? = null,
+) {
+    private fun isSuperAdmin(user: UserDto): Boolean =
+        !superadminUsername.isNullOrBlank() && user.username.equals(superadminUsername, ignoreCase = true)
+
+    /**
+     * Enforces the environment-configured super-administrator role. The username lives only in the
+     * deployment environment; the codebase contains no specific account name. Any attempt to demote
+     * the account in the database is repaired on its next authenticated request.
+     */
+    fun enforceConfiguredSuperAdmin(user: UserDto): UserDto {
+        if (!isSuperAdmin(user)) return user
+        if (user.role != "admin") {
+            db.tx { c -> c.exec("update profiles set role = 'admin', updated_at = now() where id = ? and deleted_at is null", UUID.fromString(user.id)) }
+        }
+        return if (user.role == "admin") user else user.copy(role = "admin")
+    }
 
     private fun ResultSet.toUser(includeEmail: Boolean): UserDto {
         val lastSeen = instantOrNull("last_seen_at")
@@ -264,6 +283,7 @@ class UsersRepository(private val db: Db, private val mediaResolver: (String?) -
             actor.requireAdmin()
             if (actor.id == targetId) throw ServiceException(400, "Нельзя изменить собственную роль")
             val target = findRawById(targetId, c) ?: throw ServiceException(404, "Пользователь не найден")
+            if (isSuperAdmin(target)) throw ServiceException(409, "Роль суперадминистратора нельзя изменить", "SUPERADMIN_PROTECTED")
             if (target.role == "admin" && role != "admin") {
                 val admins = c.queryOne("select count(*) as c from profiles where role = 'admin' and deleted_at is null") { it.getLong("c") } ?: 0
                 if (admins <= 1) throw ServiceException(409, "Нельзя снять роль с последнего администратора")
@@ -274,7 +294,8 @@ class UsersRepository(private val db: Db, private val mediaResolver: (String?) -
 
     private fun checkHierarchy(actor: Principal, target: UserDto) {
         if (actor.id == UUID.fromString(target.id)) throw ServiceException(400, "Нельзя применить действие к себе")
-        if (target.role == "admin") throw ServiceException(403, "Нельзя модерировать администратора")
+        if (isSuperAdmin(target)) throw ServiceException(403, "Нельзя модерировать суперадминистратора", "SUPERADMIN_PROTECTED")
+        if (target.role == "admin" && !isSuperAdmin(actor.user)) throw ServiceException(403, "Нельзя модерировать администратора")
         if (!actor.isAdmin && target.role in setOf("moderator", "vip")) throw ServiceException(403, "Недостаточно прав для этого пользователя")
     }
 
@@ -326,6 +347,7 @@ class UsersRepository(private val db: Db, private val mediaResolver: (String?) -
         if (targetId == actorId) throw ServiceException(400, "Нельзя удалить собственный аккаунт через этот endpoint")
         db.tx { c ->
             val target = findRawById(targetId, c) ?: throw ServiceException(404, "Пользователь не найден")
+            if (isSuperAdmin(target)) throw ServiceException(403, "Нельзя удалить суперадминистратора", "SUPERADMIN_PROTECTED")
             if (target.role == "admin") {
                 val admins = c.queryOne("select count(*) as c from profiles where role = 'admin' and deleted_at is null") { it.getLong("c") } ?: 0
                 if (admins <= 1) throw ServiceException(409, "Нельзя удалить последнего администратора")

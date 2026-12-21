@@ -45,6 +45,11 @@ object DevServer {
             livekitApiSecret = System.getenv("LIVEKIT_API_SECRET") ?: "dev-secret-change-me-at-least-32-characters",
             corsOrigins = listOf("http://localhost:3000", "http://localhost:5173"),
             migrateOnStart = true,
+            meshName = System.getenv("MESH_NAME") ?: "Convert Dev Node",
+            meshRegion = System.getenv("MESH_REGION") ?: "local",
+            meshBaseUrl = System.getenv("MESH_BASE_URL") ?: "",
+            meshBootstrapUrls = (System.getenv("MESH_BOOTSTRAP_URLS") ?: "").split(',').map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() },
+            meshIdentityFile = java.nio.file.Paths.get(System.getenv("MESH_IDENTITY_FILE") ?: "var/mesh/node-identity.json").toAbsolutePath(),
         )
         val db = Db.connect(config)
         val fakeAuth = FakeAuthGateway()

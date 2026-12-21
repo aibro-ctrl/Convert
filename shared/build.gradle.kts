@@ -41,12 +41,14 @@ kotlin {
             dependencies {
                 implementation("io.ktor:ktor-client-okhttp:3.3.0")
                 implementation("app.cash.sqldelight:android-driver:2.1.0")
+                implementation("com.google.crypto.tink:tink-android:1.15.0")
             }
         }
         val desktopMain by getting {
             dependencies {
                 implementation("io.ktor:ktor-client-java:3.3.0")
                 implementation("app.cash.sqldelight:sqlite-driver:2.1.0")
+                implementation("com.google.crypto.tink:tink:1.15.0")
             }
         }
     }

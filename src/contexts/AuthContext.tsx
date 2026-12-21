@@ -9,9 +9,6 @@ interface SignUpResult {
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  /** Legacy flag kept for old components; the 2.x backend has no god mode. */
-  godModeEnabled: boolean;
-  setGodModeEnabled: (enabled: boolean) => void;
   /** `identifier` may be an email or a username. `remember` controls localStorage vs sessionStorage. */
   signin: (identifier: string, password: string, remember?: boolean) => Promise<void>;
   signup: (email: string, password: string, username: string, displayName?: string, remember?: boolean) => Promise<SignUpResult>;
@@ -31,7 +28,6 @@ function persistSession(accessToken: string, refreshToken: string | null | undef
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [godModeEnabled, setGodModeEnabled] = useState(false);
   const userRef = useRef<User | null>(null);
   userRef.current = user;
 
@@ -136,14 +132,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AuthContextType>(() => ({
     user,
     loading,
-    godModeEnabled,
-    setGodModeEnabled,
     signin,
     signup,
     signout,
     refreshUser,
     updateLastActivity,
-  }), [user, loading, godModeEnabled, signin, signup, signout, refreshUser, updateLastActivity]);
+  }), [user, loading, signin, signup, signout, refreshUser, updateLastActivity]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
@@ -154,8 +148,3 @@ export function useAuth() {
   return context;
 }
 
-/** Helper for legacy components that still keep the god-mode switch in their props. */
-export function useLegacyGodMode() {
-  const { godModeEnabled, setGodModeEnabled } = useAuth();
-  return { godModeEnabled, setGodModeEnabled };
-}

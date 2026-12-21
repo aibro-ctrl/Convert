@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "dependencies": {
+    "@emoji-mart/data": "^1.1.0",
+    "@emoji-mart/react": "^1.1.1",
     "@jsr/supabase__supabase-js": "^2.49.8",
+    "@noble/ed25519": "^2.3.0",
     "@radix-ui/react-accordion": "*",
     "@radix-ui/react-alert-dialog": "*",
     "@radix-ui/react-aspect-ratio": "*",
@@ -33,18 +36,16 @@
     "react-hook-form": "^7.55.0",
     "react-resizable-panels": "^2.1.7",
     "recharts": "^2.15.2",
-    "vaul": "^1.1.2",
-    "@emoji-mart/react": "^1.1.1",
-    "@emoji-mart/data": "^1.1.0"
+    "vaul": "^1.1.2"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
-    "@vitejs/plugin-react-swc": "^3.10.2",
-    "supabase": "^2.65.3",
-    "vite": "^6.4.1",
-    "typescript": "^5.7.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react-swc": "^3.10.2",
+    "supabase": "^2.65.3",
+    "typescript": "^5.7.2",
+    "vite": "^6.4.1",
     "vitest": "^2.1.8"
   },
   "scripts": {

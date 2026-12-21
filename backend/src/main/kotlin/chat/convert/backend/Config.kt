@@ -23,6 +23,30 @@ data class AppConfig(
     val firstUserAdmin: Boolean = true,
     val adminEmails: Set<String> = emptySet(),
     val migrateOnStart: Boolean = true,
+    // ---- Convert Mesh (Stage 1: node identity, directory, health, routing metadata) ----
+    val meshEnabled: Boolean = true,
+    val meshServerId: String? = null,
+    val meshName: String = "Convert Node",
+    val meshRegion: String = "default",
+    val meshBaseUrl: String = "",
+    val meshBootstrapUrls: List<String> = emptyList(),
+    val meshIdentityFile: Path = Paths.get("var/mesh/node-identity.json").toAbsolutePath(),
+    val meshPublicDiscovery: Boolean = true,
+    val meshMaintenance: Boolean = false,
+    val meshMaxConnections: Int = 200,
+    val meshCapabilities: List<String> = listOf("messaging", "media", "storage", "federation", "relay"),
+    val meshServices: List<String> = listOf("api", "auth", "realtime", "storage", "media", "federation"),
+    val meshCertificateFingerprint: String = "",
+    val meshHealthIntervalSeconds: Long = 15,
+    val meshHealthTimeoutSeconds: Long = 3,
+    val meshFailureThreshold: Int = 2,
+    val meshRecoveryThreshold: Int = 2,
+    /**
+     * Optional bootstrap super-administrator username supplied only by the deployment environment.
+     * The value is never committed to the repository; when set, that account is enforced as admin
+     * and protected from demotion, bans, mutes and deletion.
+     */
+    val superadminUsername: String? = null,
 ) {
     companion object {
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
@@ -48,6 +72,24 @@ data class AppConfig(
                 firstUserAdmin = value("FIRST_USER_ADMIN", "true").toBoolean(),
                 adminEmails = value("ADMIN_EMAILS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
                 migrateOnStart = value("MIGRATE_ON_START", "true").toBoolean(),
+                meshEnabled = value("MESH_ENABLED", "true").toBoolean(),
+                meshServerId = value("MESH_SERVER_ID").takeIf { it.isNotBlank() },
+                meshName = value("MESH_NAME", "Convert Node"),
+                meshRegion = value("MESH_REGION", "default"),
+                meshBaseUrl = value("MESH_BASE_URL").trimEnd('/'),
+                meshBootstrapUrls = value("MESH_BOOTSTRAP_URLS").split(',').map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() },
+                meshIdentityFile = Paths.get(value("MESH_IDENTITY_FILE", "var/mesh/node-identity.json")).toAbsolutePath(),
+                meshPublicDiscovery = value("MESH_PUBLIC_DISCOVERY", "true").toBoolean(),
+                meshMaintenance = value("MESH_MAINTENANCE", "false").toBoolean(),
+                meshMaxConnections = value("MESH_MAX_CONNECTIONS", "200").toInt().coerceAtLeast(1),
+                meshCapabilities = value("MESH_CAPABILITIES", "messaging,media,storage,federation,relay").split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                meshServices = value("MESH_SERVICES", "api,auth,realtime,storage,media,federation").split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                meshCertificateFingerprint = value("MESH_CERTIFICATE_FINGERPRINT"),
+                meshHealthIntervalSeconds = value("MESH_HEALTH_INTERVAL_SECONDS", "15").toLong().coerceAtLeast(1),
+                meshHealthTimeoutSeconds = value("MESH_HEALTH_TIMEOUT_SECONDS", "3").toLong().coerceAtLeast(1),
+                meshFailureThreshold = value("MESH_FAILURE_THRESHOLD", "2").toInt().coerceAtLeast(1),
+                meshRecoveryThreshold = value("MESH_RECOVERY_THRESHOLD", "2").toInt().coerceAtLeast(1),
+                superadminUsername = value("SUPERADMIN_USERNAME").trim().lowercase().takeIf { it.isNotBlank() },
             )
         }
     }

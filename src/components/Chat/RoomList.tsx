@@ -18,7 +18,7 @@ interface RoomListProps {
 }
 
 export function RoomList({ onSelectRoom }: RoomListProps) {
-  const { user, godModeEnabled } = useAuth();
+  const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,7 +42,7 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
     // Обновление списка комнат - не так часто как сообщения, но достаточно для актуальности (15 секунд)
     const interval = setInterval(loadRooms, 15000);
     return () => clearInterval(interval);
-  }, [godModeEnabled]); // Перезагружаем комнаты при изменении режима Глаза Бога
+  }, []);
 
   // Расшифровка превью сообщений (как в Telegram - всегда показываем расшифрованный текст)
   useEffect(() => {
@@ -95,7 +95,7 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
 
   const loadRooms = async () => {
     try {
-      const data = await roomsAPI.getAll(godModeEnabled);
+      const data = await roomsAPI.getAll();
       setRooms(data.rooms);
       
       // Проверяем, забанен ли пользователь
@@ -105,7 +105,7 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
         if (azkaban) {
           // Автоматически присоединяемся к Азкабану, если забанены
           try {
-            await roomsAPI.join(azkaban.id, false);
+            await roomsAPI.join(azkaban.id);
             // Автоматически открываем Азкабан для забаненного пользователя
             onSelectRoom(azkaban);
             toast.error('Вы забанены и перемещены в Азкабан');
@@ -139,10 +139,10 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
   };
 
   const handleJoinRoom = async (room: Room) => {
-    if (!room.members.includes(user!.id) && !godModeEnabled) {
+    if (!room.members.includes(user!.id)) {
       console.log(`User ${user!.id} (${user!.username}) joining room ${room.id} (${room.name}, type: ${room.type})`);
       try {
-        const result = await roomsAPI.join(room.id, godModeEnabled);
+        const result = await roomsAPI.join(room.id);
         console.log('Join result received, members count:', result?.members?.length);
         // Обновляем локальный объект комнаты с новыми данными
         if (result) {
@@ -158,7 +158,7 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
         return;
       }
     }
-    console.log(`Selecting room ${room.id} (${room.name}), user ${user!.id} is member: ${room.members.includes(user!.id)}, godMode: ${godModeEnabled}`);
+    console.log(`Selecting room ${room.id} (${room.name}), user ${user!.id} is member: ${room.members.includes(user!.id)}`);
     onSelectRoom(room);
   };
 
@@ -373,12 +373,6 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
                             <Lock className="w-4 h-4" />
                           )}
                           {room.name}
-                          {room.isGodMode && (
-                            <Badge variant="secondary" className="ml-2">
-                              <Eye className="w-3 h-3 mr-1" />
-                              Глаз Бога
-                            </Badge>
-                          )}
                         </CardTitle>
                         
                         {/* Превью последнего сообщения */}

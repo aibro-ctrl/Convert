@@ -150,6 +150,7 @@ class BackendIntegrationTest {
                 livekitApiSecret = "test-secret-at-least-32-characters-long",
                 corsOrigins = listOf("http://localhost:3000"),
                 migrateOnStart = true,
+                meshEnabled = false,
             )
             db = Db.connect(config)
             fakeAuth = FakeAuthGateway()
@@ -454,6 +455,76 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    fun `configured superadmin is enforced, protected and can moderate other admins`() = testApplication {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val rootUsername = "root_$suffix"
+        val rootApp = ConvertApp(app.config.copy(superadminUsername = rootUsername), db, fakeAuth, LocalFileStorage(uploadDir))
+        application { module(rootApp) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        suspend fun me(token: String): JsonObject =
+            client.get("/api/v1/auth/me") { header(HttpHeaders.Authorization, "Bearer $token") }.decode<JsonObject>()["user"]!!.jsonObject
+        suspend fun patchRole(token: String, targetId: String, role: String): HttpResponse =
+            client.patch("/api/v1/admin/users/$targetId/role") {
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody("""{"role":"$role"}""")
+            }
+        suspend fun adminAction(token: String, targetId: String, action: String): HttpResponse =
+            client.post("/api/v1/admin/users/$targetId/$action") {
+                header(HttpHeaders.Authorization, "Bearer $token")
+                contentType(ContentType.Application.Json)
+                setBody("""{"hours":1}""")
+            }
+
+        // Ensure the database already has a user, so the configured account starts as an ordinary user.
+        val bootstrap = client.register(client, "bootstrap-$suffix@example.com", "bootstrap_$suffix")
+        val rootAuth = client.register(client, "root-$suffix@example.com", rootUsername)
+        assertEquals("user", rootAuth.user.role, "configured superadmin starts as a normal account before first use")
+        val peerAdmin = client.register(client, "peer-$suffix@example.com", "peer_$suffix")
+        assertEquals("user", peerAdmin.user.role)
+
+        // First authenticated request promotes the configured account to admin.
+        assertEquals("admin", me(rootAuth.accessToken)["role"]!!.jsonPrimitive.content)
+        // A configured superadmin can promote and demote other administrators.
+        assertEquals(HttpStatusCode.OK, patchRole(rootAuth.accessToken, peerAdmin.user.id, "admin").status)
+        assertEquals("admin", me(peerAdmin.accessToken)["role"]!!.jsonPrimitive.content)
+        assertEquals(HttpStatusCode.OK, patchRole(rootAuth.accessToken, peerAdmin.user.id, "user").status)
+        assertEquals(HttpStatusCode.OK, patchRole(rootAuth.accessToken, peerAdmin.user.id, "admin").status)
+
+        // A regular administrator cannot demote, ban, mute or delete the configured superadmin.
+        val demote = patchRole(peerAdmin.accessToken, rootAuth.user.id, "user")
+        assertEquals(HttpStatusCode.Conflict, demote.status, demote.bodyAsText())
+        assertEquals("SUPERADMIN_PROTECTED", runCatching { demote.decode<ErrorResponse>().code }.getOrNull())
+        val ban = adminAction(peerAdmin.accessToken, rootAuth.user.id, "ban")
+        assertEquals(HttpStatusCode.Forbidden, ban.status, ban.bodyAsText())
+        val mute = adminAction(peerAdmin.accessToken, rootAuth.user.id, "mute")
+        assertEquals(HttpStatusCode.Forbidden, mute.status, mute.bodyAsText())
+        val delete = client.delete("/api/v1/admin/users/${rootAuth.user.id}") { header(HttpHeaders.Authorization, "Bearer ${peerAdmin.accessToken}") }
+        assertEquals(HttpStatusCode.Forbidden, delete.status, delete.bodyAsText())
+        assertEquals("admin", me(rootAuth.accessToken)["role"]!!.jsonPrimitive.content)
+
+        // Even a direct database demotion is repaired on the next request.
+        db.tx { c -> c.exec("update profiles set role = 'user' where id = ?", UUID.fromString(rootAuth.user.id)) }
+        assertEquals("admin", me(rootAuth.accessToken)["role"]!!.jsonPrimitive.content)
+
+        // The configured superadmin can moderate another administrator.
+        assertEquals(HttpStatusCode.OK, adminAction(rootAuth.accessToken, peerAdmin.user.id, "ban").status)
+        assertEquals(HttpStatusCode.OK, adminAction(rootAuth.accessToken, peerAdmin.user.id, "unban").status)
+        assertEquals(HttpStatusCode.OK, adminAction(rootAuth.accessToken, peerAdmin.user.id, "mute").status)
+        assertEquals(HttpStatusCode.OK, adminAction(rootAuth.accessToken, peerAdmin.user.id, "unmute").status)
+        assertEquals(HttpStatusCode.OK, patchRole(rootAuth.accessToken, peerAdmin.user.id, "user").status)
+        // A superadmin cannot be stripped by itself either.
+        assertEquals(HttpStatusCode.BadRequest, patchRole(rootAuth.accessToken, rootAuth.user.id, "user").status)
+
+        db.tx { c ->
+            c.exec("delete from auth.users where id::text in (?, ?, ?)", bootstrap.user.id, rootAuth.user.id, peerAdmin.user.id)
+        }
     }
 
     @Test

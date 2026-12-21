@@ -104,4 +104,4 @@ adb install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk
 - Kotlin official style, 4 пробела; TypeScript — без strict (исторические компоненты UI), новые файлы — с явными типами.
 - Не добавлять фиктивные данные/заглушки вместо реальных запросов.
 - Не включать `CryptoProvider`/старый `utils/crypto.ts` — это незавершённая и небезопасная реализация.
-- Старый Edge Function перенесён в `legacy/edge-function/` и не используется/не развёртывается; оставлен только как исторический материал (см. `legacy/README.md`).
+- Старый Edge Function удалён из репозитория и не используется/не развёртывается; история доступна в Git.

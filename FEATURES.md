@@ -8,7 +8,7 @@
 
 | Функция | Где в 1.x | Зависимости | Работала | Судьба в 2.0 |
 |---|---|---|---|---|
-| Регистрация email + пароль + username | `Login.tsx`, `Register.tsx`, `AuthContext`, `server/auth.tsx:signup` | GoTrue, KV | Да | Исправлено: `POST /api/v1/auth/register`, advisory-lock для первого администратора, без принудительного ника `iBro` |
+| Регистрация email + пароль + username | `Login.tsx`, `Register.tsx`, `AuthContext`, `server/auth.tsx:signup` | GoTrue, KV | Да | Исправлено: `POST /api/v1/auth/register`, advisory-lock для первого администратора |
 | Вход | `AuthContext.signin` | GoTrue | Да | Сохранено: `/auth/login` |
 | Выход | `AuthContext.signout` | `/auth/signout` | Да | Сохранено: `/auth/logout` |
 | Обновление JWT | `fetchAPI`, `AuthContext.refreshAuthToken` | refresh token | Да | Сохранено: `/auth/refresh` |
@@ -26,7 +26,6 @@
 | Роли (user/vip/moderator/admin) | `UserProfile`, `/users/:id/role` | KV | Да | Сохранено: `PATCH /admin/users/:id/role` |
 | Бан/разбан, мут/размут | `UserProfile`, `/users/:id/ban|mute` | KV, «Азкабан» | Да, с багами | Сохранено: `banned_until`, `muted_until`, проверки на сервере |
 | Удаление пользователя | `DevPanel` (не подключён) | `/users/:id/permanent` | API да | Сохранено: `DELETE /admin/users/:id` только admin |
-| «Глаз Бога» (god mode) | `AuthContext`, `RoomList` | username `iBro` | Да | Не перенесено как скрытая привилегия; заменено ролью `admin` и явными правами |
 | Достижения (30 штук) | `AchievementsPanel`, `achievementTracker`, `/achievements/*` | KV | Частично (stats — заглушка) | Сохранено: таблицы `user_achievements`, `user_activity_streaks`, API `/achievements`, серверная валидация |
 
 ## 2. Чаты

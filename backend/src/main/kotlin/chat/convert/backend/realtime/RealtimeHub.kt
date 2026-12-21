@@ -30,6 +30,12 @@ class RealtimeHub {
         clients[userId]?.remove(connection)
     }
 
+    /** False only if the hub has been explicitly closed; used by mesh health. */
+    @Volatile private var accepting = true
+    fun isAcceptingConnections(): Boolean = accepting
+    fun activeConnectionCount(): Int = clients.values.sumOf { it.size }
+    fun close() { accepting = false }
+
     fun onlineUserIds(): Set<UUID> = clients.keys.toSet()
 
     fun isOnline(userId: UUID): Boolean = !clients[userId].isNullOrEmpty()

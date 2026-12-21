@@ -54,7 +54,7 @@
 | BUG-19 | High | Исправлено | Две несовместимые системы DM | `rooms.tsx`, `direct_messages.tsx` | Единые `conversations type=direct`, `direct_key` |
 | BUG-20 | Medium | Частично | `limit` не ограничен, массивы сообщений растут бесконечно | `index.tsx:1257`, `messages.tsx:241` | Keyset-пагинация, `limit` 1..100 |
 | BUG-21 | Medium | Исправлено | Гонки при обновлении счётчиков и уведомлений | `messages.tsx:321-325`, `notifications.tsx:57-62` | Атомарные SQL-операции, транзакции |
-| BUG-22 | Medium | Исправлено | Первый пользователь принудительно `iBro`/admin, гонка | `auth.tsx:132-155` | `pg_advisory_xact_lock`, email/username из запроса, роль admin только первому |
+| BUG-22 | Medium | Исправлено | Первый пользователь принудительно получал admin, гонка | `auth.tsx:132-155` | `pg_advisory_xact_lock`, email/username из запроса, роль admin только первому (сейчас bootstrap задаётся окружением) |
 | BUG-23 | Medium | Исправлено | `getByPrefix` теряет ключи; `crypto.randomUUID` не существует | `kv_store.tsx:107`, `index.tsx:2065` | KV-код не используется в 2.0 |
 | BUG-24 | Medium | Исправлено | Ошибка загрузки DM показывает пустой экран | `DirectMessagesList.tsx:209-211` | Сообщение об ошибке и кнопка повтора |
 | BUG-25 | Low | Исправлено | `lang="en"`, заголовок «Convert» | `index.html` | `lang="ru"`, «Конверт — мессенджер» |

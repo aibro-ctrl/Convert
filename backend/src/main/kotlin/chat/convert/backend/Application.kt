@@ -12,6 +12,8 @@ import chat.convert.backend.db.exec
 import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.uuid
+import chat.convert.backend.mesh.MeshRegistration
+import chat.convert.backend.mesh.MeshService
 import chat.convert.backend.realtime.RealtimeHub
 import chat.convert.backend.repo.*
 import chat.convert.backend.storage.FileStorage
@@ -40,6 +42,10 @@ import io.ktor.server.websocket.*
 import io.ktor.utils.io.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
@@ -57,7 +63,7 @@ class ConvertApp(
 ) {
     val signer = MediaUrlSigner.fromConfig(config)
     private val mediaResolver: (String?) -> String? = { signer.resolve(it) }
-    val users = UsersRepository(db, mediaResolver)
+    val users = UsersRepository(db, mediaResolver, config.superadminUsername)
     val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
     val conversations = ConversationsRepository(db, messages, mediaResolver)
     val notifications = NotificationsRepository(db)
@@ -65,6 +71,8 @@ class ConvertApp(
     val calls = CallsRepository(db, messages, conversations)
     val hub = RealtimeHub()
     val livekit = LiveKitTokenService(config)
+    /** Stage 1 mesh node (identity, signed directory, health). Null when MESH_ENABLED=false. */
+    val mesh: MeshService? = if (config.meshEnabled) MeshService(config, db, auth, storage, hub) else null
 
     suspend fun ApplicationCall.requirePrincipal(): Principal {
         val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
@@ -75,7 +83,7 @@ class ConvertApp(
         val profile = users.findById(authUser.id, authUser.id) ?: db.tx { c ->
             users.findOrCreateForAuth(c, authUser.id, authUser.email, null, null, config.firstUserAdmin)
         }.let { users.findById(authUser.id, authUser.id)!! }
-        return Principal(profile, token)
+        return Principal(users.enforceConfiguredSuperAdmin(profile), token)
     }
 
     suspend fun ApplicationCall.optionalPrincipal(): Principal? {
@@ -84,7 +92,7 @@ class ConvertApp(
         val token = header.substringAfter(' ').trim()
         val authUser = auth.getUser(token) ?: return null
         val profile = users.findById(authUser.id, authUser.id) ?: return null
-        return Principal(profile, token)
+        return Principal(users.enforceConfiguredSuperAdmin(profile), token)
     }
 }
 
@@ -170,6 +178,10 @@ fun Application.module(app: ConvertApp) {
         }
     }
 
+    val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    app.mesh?.start(meshScope)
+    monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
+
     routing {
         get("/") { call.respond(buildJsonObject { put("service", "convert-backend"); put("version", "2.0.0"); put("api", "/api/v1") }) }
         get("/health") { call.respond(health()) }
@@ -216,6 +228,19 @@ fun Application.module(app: ConvertApp) {
                 call.respondText("")
             } else {
                 call.respondBytes(bytes, contentTypeFor(path))
+            }
+        }
+
+        // ---- Convert Mesh Stage 1: public signed node identity, health and directory ----
+        val mesh = app.mesh
+        if (mesh != null) {
+            get("/api/v1/mesh/node") { call.respond(mesh.node()) }
+            get("/api/v1/mesh/health") { call.respond(mesh.signedHealth()) }
+            get("/api/v1/mesh/directory") { call.respond(mesh.directory()) }
+            post("/api/v1/mesh/register") {
+                val registration = call.receive<MeshRegistration>()
+                val result = mesh.validateRegistration(registration)
+                call.respond(if (result.accepted) HttpStatusCode.OK else HttpStatusCode.Conflict, result)
             }
         }
 

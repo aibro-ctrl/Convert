@@ -52,6 +52,9 @@ interface AuthGateway {
     suspend fun adminUpdateUser(userId: UUID, email: String? = null, password: String? = null, metadata: JsonObject? = null)
     suspend fun adminDeleteUser(userId: UUID)
     suspend fun adminGetUser(userId: UUID): AuthUser?
+
+    /** Real availability probe used by mesh health checks; gateways must override with a live check. */
+    suspend fun healthCheck(): Boolean = true
 }
 
 /**
@@ -209,6 +212,13 @@ class SupabaseAuthGateway(private val config: AppConfig, private val client: Htt
             }
             if (response.status.value != 404) response.requireOk("admin delete user")
         }
+    }
+
+    override suspend fun healthCheck(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val response = client.get("$base/auth/v1/health") { anonHeaders().forEach { (k, v) -> header(k, v) } }
+            response.status.isSuccess()
+        }.getOrDefault(false)
     }
 
     override suspend fun adminGetUser(userId: UUID): AuthUser? = withContext(Dispatchers.IO) {

@@ -8,7 +8,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui
 import { Badge } from '../ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
-import { Switch } from '../ui/switch';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { toast } from '../ui/sonner';
 import { User as UserIcon, Shield, Crown, Star, Ban, Volume2, VolumeX, ArrowLeft, MessageCircle, UserPlus, UserMinus, Users as UsersIcon, Bell, Settings, Eye, Upload, Image as ImageIcon, Trash2 } from '../ui/icons';
@@ -31,7 +30,7 @@ interface UserProfileProps {
 }
 
 export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, showFriendsTab }: UserProfileProps) {
-  const { user, signout, refreshUser, godModeEnabled, setGodModeEnabled } = useAuth();
+  const { user, signout, refreshUser } = useAuth();
   const { tracker } = useAchievements();
   const [viewedUser, setViewedUser] = useState<User | null>(null);
   const [friends, setFriends] = useState<User[]>([]);
@@ -66,7 +65,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const isViewingOtherUser = !!userId && userId !== user?.id;
   const isAdmin = user?.role === 'admin';
   const isModerator = user?.role === 'moderator' || isAdmin;
-  const isFirstUser = user?.username === 'iBro'; // Первый пользователь
 
   useEffect(() => {
     if (userId && userId !== user?.id) {
@@ -309,12 +307,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   };
 
   const handleUpdateRole = async (userId: string, newRole: User['role']) => {
-    // Проверка: нельзя убрать роль администратора у первого пользователя
-    if (viewedUser?.username === 'iBro' && newRole !== 'admin') {
-      toast.error('Нельзя изменить роль первого пользователя');
-      return;
-    }
-
     try {
       await usersAPI.updateRole(userId, newRole);
       toast.success('Роль изменена');
@@ -824,7 +816,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                         onValueChange={(value: User['role']) =>
                           handleUpdateRole(viewedUser.id, value)
                         }
-                        disabled={viewedUser.username === 'iBro'}
                       >
                         <SelectTrigger>
                           <SelectValue />
@@ -836,11 +827,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                           <SelectItem value="admin">Администратор</SelectItem>
                         </SelectContent>
                       </Select>
-                      {viewedUser.username === 'iBro' && (
-                        <p className="text-xs text-muted-foreground">
-                          Роль первого пользователя нельзя изменить
-                        </p>
-                      )}
                     </div>
                   )}
                 </div>
@@ -1517,31 +1503,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
               </Card>
             )}
             
-            {/* God Mode для администраторов */}
-            {isFirstUser && (
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Eye className="w-5 h-5" />
-                    Режим "Глаз Бога"
-                  </CardTitle>
-                  <CardDescription>
-                    Просмотр всех комнат в режиме наблюдения
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="god-mode">Включить режим наблюдения</Label>
-                    <Switch
-                      id="god-mode"
-                      checked={godModeEnabled}
-                      onCheckedChange={setGodModeEnabled}
-                    />
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
             {/* Кнопка выхода */}
             <Card>
               <CardContent className="pt-6">

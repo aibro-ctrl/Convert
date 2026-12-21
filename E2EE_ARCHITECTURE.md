@@ -37,7 +37,7 @@
 
 ## Текущее состояние кода
 
-- `src/contexts/CryptoContext.tsx`, `src/utils/crypto.ts`, legacy Edge Function в `src/supabase/`/`legacy/` исключены из сборки и не считаются E2EE.
+- `src/contexts/CryptoContext.tsx`, `src/utils/crypto.ts` и старый Edge Function исключены из сборки (сам legacy-код удалён из репозитория) и не считаются E2EE.
 - Серверные модели сообщений не имеют полей для ciphertext/key envelopes; клиенты не управляют ключами.
 - В UI нет предупреждений/индикаторов E2EE, так как протокол не внедрён.
 

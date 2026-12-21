@@ -33,7 +33,7 @@ interface ChatRoomProps {
 }
 
 export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFriends, onToggleInfo, infoOpen, onRoomChanged }: ChatRoomProps) {
-  const { user, godModeEnabled } = useAuth();
+  const { user } = useAuth();
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
   const { startCall } = useCalls();
@@ -178,7 +178,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
 
   const loadMessages = async (retryCount = 0) => {
     try {
-      const data = await messagesAPI.get(room.id, 100, godModeEnabled);
+      const data = await messagesAPI.get(room.id, 100);
       // Фильтруем null и undefined сообщения
       const newMessages = data.messages.filter((msg: Message | null) => msg !== null && msg !== undefined);
       
@@ -431,14 +431,11 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       toast.info('Нет новых упоминаний');
     }
 
-    // Сбрасываем счетчик упоминаний (кроме режима Глаз Бога)
-    if (!room.isGodMode) {
-      try {
-        await roomsAPI.markAsRead(room.id, true, false);
-        setUnreadMentions(0);
-      } catch (error: any) {
-        console.error('Ошибка при отметке упоминаний как прочитанных:', error);
-      }
+    try {
+      await roomsAPI.markAsRead(room.id, true, false);
+      setUnreadMentions(0);
+    } catch (error: any) {
+      console.error('Ошибка при отметке упоминаний как прочитанных:', error);
     }
   };
 
@@ -460,17 +457,14 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       }
     }
 
-    // Сбрасываем счетчик реакций (кроме режима Глаз Бога)
-    if (!room.isGodMode) {
-      await roomsAPI.markAsRead(room.id, false, true);
-      setUnreadReactions(0);
-    }
+    await roomsAPI.markAsRead(room.id, false, true);
+    setUnreadReactions(0);
   };
 
   // Отметить все как прочитанное при входе и прокрутить к последнему прочитанному сообщению
   useEffect(() => {
     const markAsReadOnEnter = async () => {
-      if (user && !room.isGodMode && messages.length > 0) {
+      if (user && messages.length > 0) {
         // Находим последнее прочитанное сообщение
         const lastReadTime = room.last_read?.[user.id] ? new Date(room.last_read[user.id]).getTime() : 0;
         
@@ -525,7 +519,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           roomsAPI.markAsRead(room.id, true, true).catch((error) => console.error('markAsRead failed:', error));
         }
       } else {
-        // В режиме Глаз Бога просто прокручиваем вниз
         setLastReadMessageId(null);
         setShowNewMessagesDivider(false);
         setTimeout(() => scrollToBottom(), 300);
@@ -536,7 +529,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     if (!loading && messages.length > 0) {
       markAsReadOnEnter();
     }
-  }, [room.id, room.isGodMode, user, messages.length, loading, room.last_read]);
+  }, [room.id, user, messages.length, loading, room.last_read]);
 
   const pinnedMessage = currentRoom.pinned_message_id
     ? messages.find(m => m.id === currentRoom.pinned_message_id)
@@ -634,8 +627,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           <span className="cv-chat__identity-text">
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
               <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{chatTitle}</span>
-              {room.isGodMode && <Badge variant="secondary" className="text-xs">Режим наблюдения</Badge>}
-              {unreadMentions > 0 && !room.isGodMode && (
+              {unreadMentions > 0 && (
                 <Badge variant="default" className="flex items-center gap-1 text-xs"><AtSign className="w-3 h-3" />{unreadMentions}</Badge>
               )}
             </h2>
@@ -660,7 +652,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         </button>
 
         <div className="cv-chat__actions flex gap-1">
-          {room.type === 'private' && !room.isGodMode && (
+          {room.type === 'private' && (
             <Dialog open={showInvite} onOpenChange={setShowInvite}>
               <DialogTrigger asChild>
                 <button type="button" className="cv-header-btn" title="Пригласить участника" aria-label="Пригласить участника"><UserPlus className="w-4 h-4" /></button>
@@ -703,7 +695,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             title="Аудиозвонок"
             aria-label="Начать аудиозвонок"
             onClick={() => startCall(room.id, currentRoom.name || room.name, 'audio')}
-            disabled={room.isGodMode || Boolean(user?.banned)}
+            disabled={Boolean(user?.banned)}
           >
             <Phone className="w-4 h-4" />
           </button>
@@ -713,7 +705,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             title="Видеозвонок"
             aria-label="Начать видеозвонок"
             onClick={() => startCall(room.id, currentRoom.name || room.name, 'video')}
-            disabled={room.isGodMode || Boolean(user?.banned)}
+            disabled={Boolean(user?.banned)}
           >
             <Video className="w-4 h-4" />
           </button>
@@ -726,8 +718,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           >
             <Search className="w-4 h-4" />
           </button>
-          {!room.isGodMode && (
-            <>
+          <>
               <button
                 type="button"
                 className="cv-header-btn"
@@ -754,8 +745,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                   ]}
                 />
               )}
-            </>
-          )}
+          </>
           {onToggleInfo && (
             <button
               type="button"
@@ -1010,7 +1000,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             onSend={handleSendMessage}
             replyingTo={replyingTo}
             onCancelReply={() => setReplyingTo(null)}
-            disabled={!canSend || room.isGodMode}
+            disabled={!canSend}
             editingMessage={editingMessage}
             onCancelEdit={() => setEditingMessage(null)}
           />
@@ -1025,8 +1015,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         roomId={room.id}
         canModerate={canModerate || false}
         onUserClick={handleUserClick}
-        godModeEnabled={godModeEnabled}
-        currentUserId={user?.id}
       />
 
       {/* Диалог пересылки сообщений */}

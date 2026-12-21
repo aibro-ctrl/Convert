@@ -62,7 +62,6 @@ export interface Room {
   pinned_message_id?: string;
   pinned_message_ids?: string[];
   is_favorites?: boolean;
-  isGodMode?: boolean;
   dm_participants?: string[];
   unread_mentions?: Record<string, number>;
   unread_reactions?: Record<string, number>;
@@ -250,7 +249,6 @@ function legacyRoom(raw: any, myId: string): Room {
     pinned_message_id: raw.pinnedMessageId ?? raw.pinned_message_id,
     pinned_message_ids: raw.pinnedMessageIds ?? raw.pinned_message_ids ?? (raw.pinnedMessageId ? [raw.pinnedMessageId] : []),
     is_favorites: Boolean(raw.isFavorites ?? raw.is_favorites),
-    isGodMode: false,
     dm_participants: raw.type === 'direct' ? members : undefined,
     unread_mentions: raw.mentionsCount ? { [myId]: raw.mentionsCount } : {},
     unread_reactions: {},
@@ -764,13 +762,13 @@ export const roomsAPI = {
     return { ...room, room, roomId: room.id } as any;
   },
 
-  getAll: async (_godMode?: boolean) => {
+  getAll: async () => {
     const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations');
     return { rooms: (data.conversations || []).map((c: any) => legacyRoom(c, me)) };
   },
 
-  join: async (roomId: string, _godMode?: boolean) => {
+  join: async (roomId: string) => {
     const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
     const room = legacyRoom(data.conversation, me);
@@ -885,7 +883,7 @@ export const messagesAPI = {
   send: (roomId: string, content: string, type: Message['type'] = 'text', replyTo?: string) =>
     sendNewMessage(roomId, content, type, replyTo),
 
-  get: async (roomId: string, limit: number = 100, _godMode: boolean = false) => {
+  get: async (roomId: string, limit: number = 100) => {
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages?limit=${Math.min(Math.max(limit, 1), 100)}`);
     return { messages: (data.messages || []).map((m: any) => legacyMessage(m, roomId)), hasMore: Boolean(data.hasMore), nextBefore: data.nextBefore };
   },

@@ -13,11 +13,9 @@ interface MembersModalProps {
   roomId: string;
   canModerate: boolean;
   onUserClick?: (userId: string) => void;
-  godModeEnabled?: boolean;
-  currentUserId?: string;
 }
 
-export function MembersModal({ isOpen, onClose, members, roomId, canModerate, onUserClick, godModeEnabled, currentUserId }: MembersModalProps) {
+export function MembersModal({ isOpen, onClose, members, roomId, canModerate, onUserClick }: MembersModalProps) {
   const getRoleIcon = (role: User['role']) => {
     switch (role) {
       case 'admin':
@@ -44,24 +42,16 @@ export function MembersModal({ isOpen, onClose, members, roomId, canModerate, on
     }
   };
 
-  // Фильтруем пользователя iBro, если он в режиме Глаз Бога
-  const filteredMembers = members.filter(member => {
-    // Если это iBro в режиме Глаз Бога и он не владелец комнаты, скрываем его
-    if (godModeEnabled && member.username === 'iBro' && member.id !== currentUserId) {
-      return false;
-    }
-    return true;
-  });
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Участники комнаты ({filteredMembers.length})</DialogTitle>
+          <DialogTitle>Участники комнаты ({members.length})</DialogTitle>
         </DialogHeader>
         
         <div className="max-h-96 overflow-y-auto space-y-2">
-          {filteredMembers.map((member) => (
+          {members.map((member) => (
             <div
               key={member.id}
               className="flex items-center gap-3 p-3 rounded-lg hover:bg-accent transition-colors cursor-pointer"
