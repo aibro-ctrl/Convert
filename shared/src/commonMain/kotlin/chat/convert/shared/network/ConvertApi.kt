@@ -40,6 +40,7 @@ import kotlinx.serialization.json.put
 @Serializable private data class MemberRoleBody(val role: String)
 @Serializable private data class ReadBody(val messageId: String? = null)
 @Serializable private data class MuteBody(val muted: Boolean)
+@Serializable data class ConversationPrefsBody(val pinned: Boolean? = null, val archived: Boolean? = null, val draft: String? = null)
 @Serializable private data class SendMessageBody(
     val clientId: String,
     val content: String,
@@ -242,6 +243,8 @@ class ConvertApi(
     suspend fun changeMemberRole(id: String, userId: String, role: String): SimpleResponse = send(HttpMethod.Patch, "/conversations/$id/members/$userId", MemberRoleBody(role))
     suspend fun markRead(id: String, messageId: String? = null): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/read", ReadBody(messageId))
     suspend fun setMuted(id: String, muted: Boolean): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/mute", MuteBody(muted))
+    suspend fun setConversationPrefs(id: String, pinned: Boolean? = null, archived: Boolean? = null, draft: String? = null): Conversation =
+        send(HttpMethod.Patch, "/conversations/$id/preferences", ConversationPrefsBody(pinned, archived, draft))
     suspend fun pinnedMessages(id: String): List<Message> = get<MessagesResponse>("/conversations/$id/pins").messages
     suspend fun pinMessage(id: String, messageId: String): Conversation = send<PinBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/pin", PinBody(messageId)).conversation
     suspend fun unpinMessage(id: String, messageId: String? = null): Conversation = if (messageId == null) delete<ConversationResponse>("/conversations/$id/pin").conversation else delete<ConversationResponse>("/conversations/$id/pin/$messageId").conversation

@@ -520,6 +520,32 @@ class AppController(
         }
     }
 
+    /** Per-user pin toggle; the server stores it only for the current member row. */
+    fun togglePinned(conversation: Conversation) {
+        scope.launch {
+            try {
+                val updated = api.setConversationPrefs(conversation.id, pinned = !conversation.isPinned)
+                upsertConversation(updated)
+                if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
+    fun toggleArchived(conversation: Conversation) {
+        scope.launch {
+            try {
+                val updated = api.setConversationPrefs(conversation.id, archived = !conversation.isArchived)
+                upsertConversation(updated)
+                if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
+                emitInfo(if (updated.isArchived) "Чат в архиве" else "Чат возвращён из архива")
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
     fun toggleMute(conversation: Conversation) {
         scope.launch {
             try {
@@ -856,4 +882,8 @@ data class AppSettings(
     val desktopNotifications: Boolean = true,
     val autostart: Boolean = false,
     val minimizeToTray: Boolean = true,
+    /** "system", "light" or "dark" — see Settings → Оформление. */
+    val theme: String = "system",
+    /** Message text size: "sm", "md" or "lg". */
+    val messageTextSize: String = "md",
 )

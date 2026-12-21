@@ -2,6 +2,9 @@ package chat.convert.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,7 +77,8 @@ fun App() {
             runCatching { KoinPlatformTools.defaultContext().get().close() }
         }
     }
-    ConvertTheme { AppContent(controller) }
+    val settings by controller.settings.collectAsState()
+    ConvertTheme(themeSetting = settings.theme) { AppContent(controller) }
 }
 
 @Composable
@@ -275,67 +280,220 @@ private fun EmptyChatPlaceholder() {
 
 @Composable
 private fun Avatar(name: String, size: Int = 44) {
-    Box(Modifier.size(size.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-        Text(name.trim().split(Regex("\\s+")).map { it.firstOrNull()?.uppercase() ?: "" }.take(2).joinToString("").ifBlank { "?" }, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+    val palettes = listOf(
+        Color(0xFF5B57E8) to Color(0xFF8A5CF5),
+        Color(0xFF0E9F8E) to Color(0xFF2BC4A8),
+        Color(0xFFE0663A) to Color(0xFFF29A4A),
+        Color(0xFFC2458F) to Color(0xFFE86FA9),
+        Color(0xFF2D7FF0) to Color(0xFF57A8FF),
+        Color(0xFF9457D6) to Color(0xFFC07EF0),
+    )
+    val (start, end) = palettes[((name.hashCode() % palettes.size) + palettes.size) % palettes.size]
+    Box(
+        Modifier.size(size.dp).clip(CircleShape).background(Brush.linearGradient(listOf(start, end))),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            name.trim().split(Regex("\\s+")).map { it.firstOrNull()?.uppercase() ?: "" }.take(2).joinToString("").ifBlank { "?" },
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            fontSize = (size * 0.36f).sp,
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ConversationListPane(controller: AppController, conversations: List<Conversation>, activeId: String?, modifier: Modifier = Modifier) {
     var query by remember { mutableStateOf("") }
     var showNewChat by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("all") }
+    var menuFor by remember { mutableStateOf<String?>(null) }
     val syncing by controller.syncing.collectAsState()
-    val filtered = conversations.filter {
-        query.isBlank() || it.title.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true)
-    }
+    val colors = convertColors
+    val unarchived = conversations.filter { !it.isArchived }
+    val filters = listOf(
+        "all" to "Все",
+        "direct" to "Личные",
+        "groups" to "Группы",
+        "favorites" to "Избранное",
+        "archive" to "Архив",
+    )
+    val filtered = conversations
+        .filter { conv ->
+            when (filter) {
+                "archive" -> conv.isArchived
+                "direct" -> !conv.isArchived && conv.type == "direct"
+                "groups" -> !conv.isArchived && conv.type == "group"
+                "favorites" -> !conv.isArchived && conv.isFavorites
+                else -> !conv.isArchived
+            }
+        }
+        .filter { conv ->
+            query.isBlank() || conv.title.contains(query, ignoreCase = true) || conv.preview.contains(query, ignoreCase = true)
+        }
+        .sortedWith(compareByDescending<Conversation> { it.isPinned }.thenByDescending { it.lastMessageAt ?: it.updatedAt })
     Column(modifier) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Convert", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Сообщения", style = MaterialTheme.typography.headlineSmall)
+                Text(if (unarchived.isEmpty()) "Начните разговор" else "${unarchived.size} чатов", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary)
+            }
             IconButton(onClick = { controller.refreshAll() }, enabled = !syncing) { Icon(Icons.Default.Refresh, "Обновить") }
-            FilledTonalIconButton(onClick = { showNewChat = true }) { Icon(Icons.Default.Add, "Новый чат") }
+            FilledTonalIconButton(onClick = { showNewChat = true }, shape = RoundedCornerShape(12.dp)) { Icon(Icons.Default.Add, "Новый чат") }
         }
         OutlinedTextField(
             query, { query = it },
-            placeholder = { Text("Поиск по чатам") },
+            placeholder = { Text("Поиск чатов и сообщений") },
             leadingIcon = { Icon(Icons.Default.Search, null) },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Очистить") } },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            shape = RoundedCornerShape(13.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = colors.surfaceAlt,
+                focusedContainerColor = colors.surface,
+                unfocusedBorderColor = Color.Transparent,
+                focusedBorderColor = colors.accent,
+            ),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
         )
-        if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Чатов пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            filters.forEach { (key, label) ->
+                val active = filter == key
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) colors.accentSoft else Color.Transparent,
+                    modifier = Modifier.clickable { filter = key },
+                ) {
+                    Text(
+                        label,
+                        Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        color = if (active) colors.accent else colors.textSecondary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
         }
-        LazyColumn(Modifier.fillMaxSize().padding(top = 6.dp)) {
+        if (filtered.isEmpty()) {
+            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Icon(if (filter == "archive") Icons.Default.Archive else Icons.Default.ChatBubbleOutline, null, Modifier.size(42.dp), tint = colors.textTertiary)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    when {
+                        query.isNotBlank() -> "Ничего не найдено"
+                        filter == "archive" -> "Архив пуст"
+                        else -> "Чатов пока нет"
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    if (filter == "archive") "Сюда попадают чаты, которые вы убрали из списка." else "Создайте личный диалог или группу.",
+                    style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                )
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
             items(filtered, key = { it.id }) { conv ->
                 val selected = conv.id == activeId
-                Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                    modifier = Modifier.fillMaxWidth().clickable { controller.openConversation(conv) },
-                ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(conv.title)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(conv.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(formatShortTime(conv.lastMessageAt ?: conv.updatedAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box {
+                    Surface(
+                        color = if (selected) colors.accentSoft else Color.Transparent,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { controller.openConversation(conv) },
+                    ) {
+                        Row(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box {
+                                Avatar(conv.title)
+                                if (conv.otherUser?.isOnline == true) {
+                                    Box(Modifier.size(13.dp).clip(CircleShape).background(colors.online).align(Alignment.BottomEnd))
+                                }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (conv.isMuted) { Icon(Icons.Default.NotificationsOff, null, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(4.dp)) }
-                                if (conv.type == "public") { Icon(if (conv.joined) Icons.Default.Public else Icons.Default.Lock, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant); Spacer(Modifier.width(4.dp)) }
-                                Text(
-                                    if (conv.type == "public" && !conv.joined) "Публичная комната · нажмите, чтобы войти" else conv.preview,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
-                                )
-                                if (conv.unreadCount > 0) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Badge(containerColor = MaterialTheme.colorScheme.primary) { Text(if (conv.unreadCount > 99) "99+" else "${conv.unreadCount}") }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        conv.title,
+                                        fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (selected) colors.accent else colors.textPrimary,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                                    )
+                                    if (conv.isMuted) {
+                                        Icon(Icons.Default.NotificationsOff, null, Modifier.size(14.dp), tint = colors.textTertiary)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(formatShortTime(conv.lastMessageAt ?: conv.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (conv.isPinned) {
+                                        Icon(Icons.Default.PushPin, "Закреплён", Modifier.size(13.dp), tint = colors.accent)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (conv.isFavorites) {
+                                        Icon(Icons.Default.Star, "Избранное", Modifier.size(13.dp), tint = colors.accent)
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        when {
+                                            !conv.draft.isNullOrBlank() -> "Черновик: ${conv.draft}"
+                                            conv.type == "public" && !conv.joined -> "Публичный чат · нажмите, чтобы войти"
+                                            else -> conv.preview
+                                        },
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        color = if (!conv.draft.isNullOrBlank()) colors.danger else colors.textSecondary,
+                                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
+                                    )
+                                    if (conv.unreadCount > 0) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Badge(containerColor = if (conv.isMuted) colors.surfaceAlt else colors.accent, contentColor = if (conv.isMuted) colors.textSecondary else colors.onAccent) {
+                                            Text(if (conv.unreadCount > 99) "99+" else "${conv.unreadCount}")
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+                    // Long press / secondary click opens chat actions on Compose Android & Windows.
+                    Box(
+                        Modifier.matchParentSize().combinedClickable(
+                            onClick = { controller.openConversation(conv) },
+                            onLongClick = { menuFor = conv.id },
+                            onLongClickLabel = "Действия с чатом",
+                        ),
+                    )
+                    DropdownMenu(expanded = menuFor == conv.id, onDismissRequest = { menuFor = null }) {
+                        if (conv.joined) {
+                            DropdownMenuItem(
+                                text = { Text(if (conv.isPinned) "Открепить" else "Закрепить") },
+                                leadingIcon = { Icon(Icons.Default.PushPin, null) },
+                                onClick = { menuFor = null; controller.togglePinned(conv) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (conv.isArchived) "Вернуть из архива" else "В архив") },
+                                leadingIcon = { Icon(Icons.Default.Archive, null) },
+                                onClick = { menuFor = null; controller.toggleArchived(conv) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (conv.isMuted) "Включить уведомления" else "Отключить уведомления") },
+                                leadingIcon = { Icon(if (conv.isMuted) Icons.Default.Notifications else Icons.Default.NotificationsOff, null) },
+                                onClick = { menuFor = null; controller.toggleMute(conv) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (conv.type == "direct" || conv.type == "public") "Удалить из списка" else "Покинуть чат") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null) },
+                                onClick = { menuFor = null; controller.leaveConversation(conv) },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Присоединиться к чату") },
+                                leadingIcon = { Icon(Icons.Default.Login, null) },
+                                onClick = { menuFor = null; controller.openConversation(conv) },
+                            )
+                        }
+                    }
                 }
-                HorizontalDivider(Modifier.padding(start = 66.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             }
         }
     }
@@ -420,6 +578,8 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     val hasMore by controller.hasMore.collectAsState()
     val loadingOlder by controller.loadingOlder.collectAsState()
     val typingMap by controller.typing.collectAsState()
+    val appSettings by controller.settings.collectAsState()
+    val messageTextSize = when (appSettings.messageTextSize) { "sm" -> 13.5f; "lg" -> 16.5f; else -> 14.5f }
     var text by remember(conv.id) { mutableStateOf("") }
     var replyTo by remember(conv.id) { mutableStateOf<Message?>(null) }
     var editing by remember(conv.id) { mutableStateOf<Message?>(null) }
@@ -495,6 +655,7 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             onReact = { emoji -> controller.toggleReaction(message, emoji) },
                             onAddReaction = { reactionTarget = message },
                             onVote = { index -> controller.votePoll(message.id, index) },
+                            contentSizeSp = messageTextSize,
                         )
                     }
                     if (typingNames.isNotEmpty()) {
@@ -582,14 +743,19 @@ private fun MessageRow(
     onReact: (String) -> Unit,
     onAddReaction: () -> Unit,
     onVote: (Int) -> Unit,
+    contentSizeSp: Float = 14.5f,
 ) {
     val mine = message.senderId == me.id
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
         if (showSender) Text(message.senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, bottom = 2.dp))
+        val colors = convertColors
         Surface(
-            color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(16.dp),
+            color = if (mine) colors.bubbleOut else colors.bubbleIn,
+            contentColor = if (mine) colors.bubbleOutText else colors.bubbleInText,
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (mine) colors.accent.copy(alpha = 0.18f) else colors.border),
+            shape = RoundedCornerShape(topStart = 17.dp, topEnd = 17.dp, bottomStart = if (mine) 17.dp else 6.dp, bottomEnd = if (mine) 6.dp else 17.dp),
+            shadowElevation = if (mine) 0.dp else 1.dp,
             modifier = Modifier.widthIn(max = 620.dp),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -603,7 +769,7 @@ private fun MessageRow(
                     Text("[сообщение удалено]", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     if (message.content.isNotBlank()) {
-                        Text(message.content, style = MaterialTheme.typography.bodyMedium)
+                        Text(message.content, style = MaterialTheme.typography.bodyMedium, fontSize = contentSizeSp.sp, lineHeight = (contentSizeSp * 1.4f).sp)
                     }
                     message.attachments.forEach { att ->
                         Row(Modifier.padding(top = 6.dp).clickable { att.url?.let { PlatformBridge.openUrl(it) } }, verticalAlignment = Alignment.CenterVertically) {
@@ -630,9 +796,17 @@ private fun MessageRow(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatShortTime(message.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (message.editedAt != null) Text(" · изменено", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (mine && message.readBy.any { it != me.id }) Text(" · прочитано", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(formatShortTime(message.createdAt), style = MaterialTheme.typography.labelSmall, color = if (mine) colors.bubbleOutText.copy(alpha = 0.6f) else colors.bubbleMeta)
+                    if (message.editedAt != null) Text(" · изменено", style = MaterialTheme.typography.labelSmall, color = if (mine) colors.bubbleOutText.copy(alpha = 0.6f) else colors.bubbleMeta)
+                    if (mine) {
+                        val read = message.readBy.any { it != me.id }
+                        Text(
+                            if (read) " ✓✓" else " ✓",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (read) colors.tickRead else (colors.bubbleOutText.copy(alpha = 0.55f)),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     if (!message.deleted) {
                         IconButton(onClick = onAddReaction, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.AddReaction, "Реакция", Modifier.size(16.dp)) }
                         Box {
@@ -903,6 +1077,37 @@ private fun SettingsPane(controller: AppController, user: User) {
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Оформление", fontWeight = FontWeight.SemiBold)
+                Text("Тема применяется ко всем экранам и сохраняется на устройстве.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("system" to "Как в системе", "light" to "Светлая", "dark" to "Тёмная").forEach { (value, label) ->
+                        FilterChip(
+                            selected = settings.theme == value,
+                            onClick = { controller.setSetting { it.copy(theme = value) } },
+                            label = { Text(label) },
+                            leadingIcon = {
+                                Icon(
+                                    when (value) { "light" -> Icons.Default.LightMode; "dark" -> Icons.Default.DarkMode; else -> Icons.Default.SettingsBrightness },
+                                    null, Modifier.size(16.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                Text("Размер текста сообщений", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("sm" to "Мелкий", "md" to "Обычный", "lg" to "Крупный").forEach { (value, label) ->
+                        FilterChip(
+                            selected = settings.messageTextSize == value,
+                            onClick = { controller.setSetting { it.copy(messageTextSize = value) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Сервер", fontWeight = FontWeight.SemiBold)
