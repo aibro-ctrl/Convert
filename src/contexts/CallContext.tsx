@@ -128,24 +128,14 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
 function IncomingCallDialog({ call, onAccept, onDecline }: { call: BackendCall; onAccept: () => void; onDecline: () => void }) {
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="Входящий звонок">
-      <div className="w-full max-w-sm rounded-2xl bg-background p-6 shadow-2xl border">
-        <div className="flex flex-col items-center text-center gap-3">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary/15 text-2xl">
-            {call.kind === 'video' ? '🎥' : '📞'}
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold">{call.kind === 'video' ? 'Входящий видеозвонок' : 'Входящий звонок'}</h2>
-            <p className="text-sm text-muted-foreground">{call.startedByName || 'Пользователь'} · {call.conversationName || 'Convert'}</p>
-          </div>
-          <div className="mt-2 grid w-full grid-cols-2 gap-3">
-            <button type="button" onClick={onDecline} className="rounded-xl bg-destructive px-4 py-3 text-sm font-semibold text-white hover:opacity-90">
-              Отклонить
-            </button>
-            <button type="button" onClick={onAccept} className="rounded-xl bg-green-600 px-4 py-3 text-sm font-semibold text-white hover:opacity-90">
-              Принять
-            </button>
-          </div>
+    <div className="cv-call-overlay" role="dialog" aria-modal="true" aria-label="Входящий звонок">
+      <div className="cv-incoming">
+        <span className="cv-incoming__icon">{call.kind === 'video' ? '🎥' : '📞'}</span>
+        <h2 className="cv-incoming__title">{call.kind === 'video' ? 'Входящий видеозвонок' : 'Входящий звонок'}</h2>
+        <p className="cv-incoming__sub">{call.startedByName || 'Пользователь'} · {call.conversationName || 'Convert'}</p>
+        <div className="cv-incoming__actions">
+          <button type="button" onClick={onDecline} className="cv-btn cv-btn--ghost cv-incoming__btn">Отклонить</button>
+          <button type="button" onClick={onAccept} className="cv-btn cv-btn--primary cv-incoming__btn">Принять</button>
         </div>
       </div>
     </div>
@@ -390,76 +380,80 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
   }
 
   return (
-    <div className="fixed inset-0 z-[130] flex flex-col bg-[#0b1020] text-white" role="dialog" aria-modal="true" aria-label="Звонок">
-      <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
-        <div>
-          <h2 className="text-base font-semibold">{active.title}</h2>
-          <p className="text-xs text-slate-400">{isVideo ? 'Видеозвонок' : 'Аудиозвонок'} · {status}</p>
+    <div className="cv-call" role="dialog" aria-modal="true" aria-label="Звонок">
+      <div className="cv-call__stage">
+        <div className="cv-call__grid" data-count={participants.length}>
+          {participants.map((p) => (
+            <div key={p.identity} className={`cv-call__tile${p.speaking ? ' is-speaking' : ''}${p.isLocal && isVideo ? ' is-mirror' : ''}`}>
+              {p.video ? (
+                <VideoView track={p.video} muted={p.isLocal} className="cv-call__video" />
+              ) : (
+                <div className="cv-call__avatar">{initials(p.name)}</div>
+              )}
+              <span className="cv-call__name">{p.name}{p.isLocal ? ' · вы' : ''}</span>
+            </div>
+          ))}
         </div>
-        <span className="rounded-full bg-white/10 px-3 py-1 text-xs">{participants.length} участн.</span>
+        <div className="cv-call__audio">
+          {participants.filter((p) => !p.isLocal && p.audio).map((p) => <AudioView key={`audio-${p.identity}`} track={p.audio} />)}
+        </div>
+      </div>
+
+      <div className="cv-call__top">
+        <div className="cv-call__meta">
+          <span className="cv-call__title">{active.title}</span>
+          <span className="cv-call__status">
+            <i className={status === 'Подключено' ? 'is-on' : ''} aria-hidden="true" />
+            {isVideo ? 'Видеозвонок' : 'Аудиозвонок'} · {status}
+          </span>
+        </div>
+        <span className="cv-call__count">{participants.length}</span>
       </div>
 
       {error && (
-        <div className="mx-4 mt-3 rounded-xl bg-red-900/50 px-4 py-3 text-sm text-red-100">
-          {error}
-          <button type="button" className="ml-3 underline" onClick={() => setError(null)}>Скрыть</button>
+        <div className="cv-call__error" role="alert">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)}>Скрыть</button>
         </div>
       )}
 
-      <div className={`flex-1 overflow-auto p-3 grid gap-3 content-center ${participants.length <= 1 ? 'grid-cols-1' : participants.length <= 4 ? 'grid-cols-2' : 'grid-cols-3'}`}>
-        {participants.map((p) => (
-          <div key={p.identity} className={`relative flex min-h-[180px] items-center justify-center overflow-hidden rounded-2xl border bg-[#111831] ${p.speaking ? 'border-green-400' : 'border-white/10'}`}>
-            {p.video ? (
-              <VideoView track={p.video} muted={p.isLocal} />
-            ) : (
-              <div className="flex h-20 w-20 items-center justify-center rounded-full bg-[#2a3a66] text-2xl font-bold">{initials(p.name)}</div>
-            )}
-            <span className="absolute bottom-2 left-2 rounded-lg bg-black/55 px-2 py-1 text-xs">{p.name}{p.isLocal ? ' (вы)' : ''}</span>
-          </div>
-        ))}
-      </div>
-
-      {/* Remote audio elements are kept mounted but invisible. */}
-      <div className="hidden">
-        {participants.filter((p) => !p.isLocal && p.audio).map((p) => <AudioView key={`audio-${p.identity}`} track={p.audio} />)}
-      </div>
-
-      <div className="border-t border-white/10 bg-[#111831] px-3 py-3">
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button type="button" onClick={toggleMic} className={`rounded-xl px-4 py-2.5 text-sm font-medium ${micOn ? 'bg-white/10 hover:bg-white/15' : 'bg-red-700 hover:bg-red-600'}`}>
-            {micOn ? '🎤 Микрофон' : '🔇 Микрофон выкл.'}
-          </button>
-          {isVideo && (
-            <>
-              <button type="button" onClick={toggleCam} className={`rounded-xl px-4 py-2.5 text-sm font-medium ${camOn ? 'bg-white/10 hover:bg-white/15' : 'bg-red-700 hover:bg-red-600'}`}>
-                {camOn ? '📷 Камера' : '📷 Камера выкл.'}
-              </button>
-              <button type="button" onClick={switchCamera} disabled={cameras.length < 2} className="rounded-xl bg-white/10 px-4 py-2.5 text-sm font-medium hover:bg-white/15 disabled:opacity-40">
-                🔄 Сменить камеру
-              </button>
-            </>
-          )}
-          <button type="button" onClick={() => { endedRef.current = true; roomRef.current?.disconnect(); onEnded(); }} className="rounded-xl bg-red-600 px-5 py-2.5 text-sm font-semibold hover:bg-red-500">
-            Завершить
-          </button>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-          <select aria-label="Микрофон" value={selectedMic} onChange={(e) => chooseDevice('audioinput', e.target.value)} className="max-w-[230px] rounded-lg border border-white/10 bg-[#1b2547] px-2 py-1.5 text-xs">
-            <option value="">Микрофон по умолчанию</option>
-            {microphones.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Микрофон ${i + 1}`}</option>)}
-          </select>
-          {isVideo && (
-            <select aria-label="Камера" value={selectedCam} onChange={(e) => chooseDevice('videoinput', e.target.value)} className="max-w-[230px] rounded-lg border border-white/10 bg-[#1b2547] px-2 py-1.5 text-xs">
-              <option value="">Камера по умолчанию</option>
-              {cameras.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Камера ${i + 1}`}</option>)}
-            </select>
-          )}
-          <select aria-label="Устройство вывода звука" value={selectedSpeaker} onChange={(e) => chooseDevice('audiooutput', e.target.value)} className="max-w-[230px] rounded-lg border border-white/10 bg-[#1b2547] px-2 py-1.5 text-xs">
-            <option value="">Динамик по умолчанию</option>
-            {speakers.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Динамик ${i + 1}`}</option>)}
-          </select>
-        </div>
+      <div className="cv-call__dock">
+        <button type="button" onClick={toggleMic} className={`cv-call__round${micOn ? '' : ' is-off'}`} aria-label={micOn ? 'Выключить микрофон' : 'Включить микрофон'} title={micOn ? 'Выключить микрофон' : 'Включить микрофон'}>
+          {micOn ? <IconMic /> : <IconMicOff />}
+        </button>
+        {isVideo && (
+          <>
+            <button type="button" onClick={toggleCam} className={`cv-call__round${camOn ? '' : ' is-off'}`} aria-label={camOn ? 'Выключить камеру' : 'Включить камеру'} title={camOn ? 'Выключить камеру' : 'Включить камеру'}>
+              {camOn ? <IconCam /> : <IconCamOff />}
+            </button>
+            <button type="button" onClick={switchCamera} disabled={cameras.length < 2} className="cv-call__round" aria-label="Сменить камеру" title="Сменить камеру">
+              <IconFlip />
+            </button>
+          </>
+        )}
+        <button type="button" onClick={() => { endedRef.current = true; roomRef.current?.disconnect(); onEnded(); }} className="cv-call__round cv-call__round--leave" aria-label="Завершить звонок" title="Завершить звонок">
+          <IconHangup />
+        </button>
       </div>
     </div>
   );
+}
+
+function IconMic() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>;
+}
+function IconMicOff() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 9v2a3 3 0 0 0 5 2.2M15 9V6a3 3 0 0 0-5.7-1.3M5 11a7 7 0 0 0 11.5 5.3M19 11a7 7 0 0 1-.6 2.8M12 18v3M4 4l16 16" /></svg>;
+}
+function IconCam() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="3" /><path d="m15 10 5-3v10l-5-3" /></svg>;
+}
+function IconCamOff() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10.5 6H12a3 3 0 0 1 3 3v1.5m0 3V15a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3M20 7v10l-5-3M4 4l16 16" /></svg>;
+}
+function IconFlip() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4" /></svg>;
+}
+function IconHangup() {
+  return <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 9c-2.9 0-5.6.6-7.8 1.7-.8.4-1.2 1.2-1.2 2v1.8c0 .8.8 1.4 1.6 1.2l3-.7c.6-.1 1.1-.6 1.2-1.2l.2-1.1c.9-.2 1.9-.3 3-.3s2.1.1 3 .3l.2 1.1c.1.6.6 1.1 1.2 1.2l3 .7c.8.2 1.6-.4 1.6-1.2v-1.8c0-.8-.4-1.6-1.2-2A20.3 20.3 0 0 0 12 9Z" /></svg>;
 }

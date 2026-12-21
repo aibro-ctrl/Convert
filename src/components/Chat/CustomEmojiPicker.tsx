@@ -53,74 +53,28 @@ export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEm
 
   const categories = Object.keys(EMOJI_CATEGORIES);
 
-  // Позиционирование - окно открывается над строкой ввода сообщения (как в Telegram)
+  // Anchored above the composer button and always clamped to the visible viewport.
+  // On phones the picker becomes a compact sheet above the input; we never autofocus the
+  // search field so the on-screen keyboard does not shift the window while it is opening.
   const safePosition = useMemo(() => {
-    const viewportWidth = window.innerWidth;
-    const viewportHeight = window.innerHeight;
-    const padding = 16;
-    
-    // Компактное окно эмодзи - фиксированный размер
-    const pickerWidth = 360;
-    const pickerHeight = 450;
-    
-    // Если позиция не передана, открываем над строкой ввода (снизу экрана)
-    if (!position || position.x === 0 || position.y === 0) {
-      return {
-        bottom: '80px', // Высота строки ввода + отступ
-        right: `${padding}px`,
-        width: `${pickerWidth}px`,
-        height: `${pickerHeight}px`,
-        maxHeight: `${pickerHeight}px`,
-        transform: 'none'
-      };
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 12;
+    const mobile = vw <= 600;
+    const width = mobile ? vw - pad * 2 : Math.min(368, vw - pad * 2);
+    const height = mobile ? Math.min(360, Math.max(240, vh * 0.46)) : Math.min(440, Math.max(260, vh - pad * 2));
+    let left: number;
+    let top: number;
+    if (mobile || !position || !position.x || !position.y) {
+      left = mobile ? pad : vw - width - pad;
+      top = vh - height - (mobile ? 78 : 92);
+    } else {
+      left = position.x - width;
+      top = position.y - height - 12;
     }
-
-    // Вычисляем позицию относительно кнопки эмодзи в строке ввода
-    // position.x - это правый край кнопки, position.y - это нижний край кнопки (нижний край строки ввода)
-    const buttonRight = position.x;
-    const inputBarBottom = position.y; // Нижний край строки ввода (в пикселях от верха экрана)
-    
-    // Открываем окно НАД строкой ввода (вверх от неё)
-    // Вычисляем правую позицию (от правого края экрана)
-    let right = viewportWidth - buttonRight;
-    
-    // Выравниваем по правому краю кнопки, но не выходим за границы
-    if (right + pickerWidth > viewportWidth - padding) {
-      right = viewportWidth - pickerWidth - padding;
-    }
-    if (right < padding) {
-      right = padding;
-    }
-    
-    // Позиция снизу - от нижнего края строки ввода вверх (над строкой ввода)
-    // inputBarBottom - это Y координата нижнего края строки ввода от верха экрана
-    // bottom - это расстояние от нижнего края экрана, поэтому: viewportHeight - inputBarBottom
-    let bottom = viewportHeight - inputBarBottom + padding; // Отступ над строкой ввода
-    
-    // Проверяем, не выходит ли за верхнюю границу
-    const spaceAbove = viewportHeight - inputBarBottom; // Пространство над строкой ввода
-    if (spaceAbove < pickerHeight + padding) {
-      // Если не помещается вверх, открываем вниз от строки ввода (под ней)
-      bottom = viewportHeight - inputBarBottom - pickerHeight - padding;
-      // Если и вниз не помещается, прижимаем к верхней границе
-      if (bottom < padding) {
-        bottom = viewportHeight - pickerHeight - padding;
-      }
-    }
-    
-    // Минимальная позиция снизу
-    if (bottom < padding) {
-      bottom = padding;
-    }
-    
-    return {
-      bottom: `${bottom}px`,
-      right: `${right}px`,
-      width: `${pickerWidth}px`,
-      height: `${pickerHeight}px`,
-      maxHeight: `${pickerHeight}px`,
-      transform: 'none'
-    };
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - width - pad));
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - height - pad));
+    return { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`, right: 'auto', bottom: 'auto' };
   }, [position]);
 
   return (
@@ -130,7 +84,7 @@ export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEm
         className="cv-emoji"
         role="dialog"
         aria-label="Выбор эмодзи"
-        style={{ ...safePosition, transformOrigin: 'bottom right' }}
+        style={safePosition}
       >
         <div className="cv-emoji__head">
           <div className="cv-emoji__search">
@@ -140,7 +94,6 @@ export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEm
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Поиск эмодзи…"
               aria-label="Поиск эмодзи"
-              autoFocus
             />
             {searchQuery && (
               <button type="button" className="cv-icon-btn" style={{ width: 26, height: 26 }} onClick={() => setSearchQuery('')} aria-label="Очистить поиск">

@@ -8,7 +8,13 @@ import android.content.ContentValues
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.provider.MediaStore
-import android.widget.VideoView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.Text
@@ -146,6 +152,8 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    // Always load the freshest call screen: WebView otherwise may keep an older cached /call page.
+                    settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
@@ -153,7 +161,7 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
                     webChromeClient = object : WebChromeClient() {
                         override fun onPermissionRequest(request: PermissionRequest) {
                             val origin = request.origin?.toString().orEmpty()
-                            val trusted = origin.startsWith("https://") || origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost")
+                            val trusted = origin.startsWith("https://") || origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1")
                             if (trusted) {
                                 request.grant(request.resources.filter {
                                     it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
@@ -458,37 +466,49 @@ actual fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
 
 @Composable
 actual fun PlatformVideoNote(url: String, modifier: Modifier) {
+    val context = LocalContext.current
     var playing by remember(url) { mutableStateOf(false) }
+    var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
+    LaunchedEffect(playing, url) {
+        if (playing && url.isNotBlank()) {
+            val exo = ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(url))
+                repeatMode = Player.REPEAT_MODE_ONE
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        playing = false
+                    }
+                })
+                prepare()
+                playWhenReady = true
+            }
+            player = exo
+        } else {
+            player?.release()
+            player = null
+        }
+    }
+    DisposableEffect(url) {
+        onDispose {
+            player?.release()
+            player = null
+        }
+    }
     Box(modifier, contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
-                VideoView(ctx).apply {
-                    setOnPreparedListener { mp -> if (playing) runCatching { mp.start() } }
-                    setOnCompletionListener { playing = false }
-                    // Suppress the system "Не удалось воспроизвести видео" dialog: a failed circle should
-                    // simply return to the poster state instead of interrupting the chat.
-                    setOnErrorListener { _, _, _ ->
-                        playing = false
-                        true
-                    }
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                 }
             },
-            update = { view ->
-                if (playing) {
-                    if (view.tag != url && url.isNotBlank()) {
-                        view.tag = url
-                        runCatching { view.setVideoPath(url) }
-                    }
-                } else if (view.isPlaying) {
-                    runCatching { view.pause() }
-                    runCatching { view.seekTo(0) }
-                }
-            },
+            update = { view -> view.player = player },
             modifier = Modifier.fillMaxSize(),
         )
         if (!playing) {
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)).clickable(enabled = url.isNotBlank()) { playing = true },
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.10f)).clickable(enabled = url.isNotBlank()) { playing = true },
                 contentAlignment = Alignment.Center,
             ) { Text("▶", color = Color.White, fontSize = 34.sp) }
         } else {

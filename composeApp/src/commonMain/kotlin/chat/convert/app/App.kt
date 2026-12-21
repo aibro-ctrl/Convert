@@ -5,6 +5,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,6 +65,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.TimeSource
 import kotlin.math.roundToInt
 import org.koin.dsl.module
 
@@ -1195,6 +1201,8 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     var recError by remember(conv.id) { mutableStateOf<String?>(null) }
     var playingMessageId by remember(conv.id) { mutableStateOf<String?>(null) }
     var attachOpen by remember { mutableStateOf(false) }
+    var showEmoji by remember { mutableStateOf(false) }
+    val recordingNow by rememberUpdatedState(recording)
     val requestMic = rememberPermissionRequest("microphone") { granted ->
         if (!granted) recError = "Разрешите доступ к микрофону в настройках приложения"
         else if (recorder.start()) { recError = null; recording = true; recordSeconds = 0 }
@@ -1447,6 +1455,11 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             },
                             enabled = !recording,
                             placeholder = { Text(if (recording) "Идёт запись голосового сообщения…" else if (editing != null) "Изменить сообщение…" else "Написать сообщение…", color = colors.textTertiary) },
+                            trailingIcon = {
+                                IconButton(onClick = { showEmoji = true }, enabled = !recording, modifier = Modifier.size(40.dp)) {
+                                    Icon(if (showEmoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, "Эмодзи", tint = colors.textSecondary, modifier = Modifier.size(21.dp))
+                                }
+                            },
                             maxLines = 5,
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(24.dp),
@@ -1466,7 +1479,14 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                         )
                         Spacer(Modifier.width(6.dp))
                         val canSubmit = (text.isNotBlank() || editing != null) && !recording
-                        if (canSubmit) {
+                        if (recording) {
+                            Box(
+                                Modifier.size(46.dp).clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                                    .clickable { stopRecordingAndSend() },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить голосовое", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                        } else if (canSubmit) {
                             Box(
                                 Modifier.size(46.dp).clip(CircleShape)
                                     .background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
@@ -1486,22 +1506,52 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                                 contentAlignment = Alignment.Center,
                             ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = Color.White, modifier = Modifier.size(20.dp)) }
                         } else {
-                            IconButton(onClick = { if (!recording) requestCameraForCircle() }, enabled = !recording, modifier = Modifier.size(42.dp)) {
-                                Icon(Icons.Default.Videocam, "Записать кружок", tint = colors.accent, modifier = Modifier.size(21.dp))
-                            }
+                            // One hold-to-record button: quick tap locks a voice note, holding 3 seconds switches to a circle.
                             Box(
                                 Modifier.size(46.dp).clip(CircleShape)
-                                    .background(if (recording) Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)) else Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
-                                    .clickable(enabled = !recording) {
-                                        if (recording) stopRecordingAndSend() else requestMic()
+                                    .background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                                    .pointerInput(conv.id) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            down.consume()
+                                            val mark = TimeSource.Monotonic.markNow()
+                                            requestMic()
+                                            val released = withTimeoutOrNull(3000) {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    event.changes.forEach { it.consume() }
+                                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                                    if (change == null || !change.pressed) break
+                                                }
+                                                true
+                                            }
+                                            if (released == null) {
+                                                // Held for 3 seconds while still pressed: switch the same gesture to a circle.
+                                                if (recordingNow) {
+                                                    recording = false
+                                                    recorder.cancel()
+                                                    recordSeconds = 0
+                                                }
+                                                requestCameraForCircle()
+                                            } else if (mark.elapsedNow().inWholeMilliseconds >= 250 && recordingNow) {
+                                                stopRecordingAndSend()
+                                            }
+                                        }
                                     },
                                 contentAlignment = Alignment.Center,
-                            ) { Icon(if (recording) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic, if (recording) "Отправить голосовое" else "Записать голосовое", tint = if (recording) colors.textTertiary else Color.White, modifier = Modifier.size(20.dp)) }
+                            ) { Icon(Icons.Default.Mic, "Голосовое или кружок: удерживайте 3 секунды", tint = Color.White, modifier = Modifier.size(21.dp)) }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showEmoji) {
+        EmojiPickerDialog(
+            onDismiss = { showEmoji = false },
+            onPick = { emoji -> text = text + emoji },
+        )
     }
 
     reactionTarget?.let { target ->
@@ -1511,6 +1561,69 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
         }
     }
     if (showManage) MembersDialog(controller, conv, me) { showManage = false }
+}
+
+private val EMOJI_CATEGORIES: List<Pair<String, List<String>>> = listOf(
+    "Популярные" to listOf("👍", "❤️", "😂", "😮", "😢", "🔥", "👏", "🙏", "🤔", "😍", "🤯", "😱", "😴", "🤮", "💯", "🎉", "🤝", "👎", "😁", "😘", "🤗", "😊", "😎", "🥳"),
+    "Эмоции" to listOf("😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩", "😘", "😗", "😚", "😙", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨", "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "🤥", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🤧", "🥵", "🥶", "😵", "😵‍💫", "🤯", "🤠", "🥳", "😎", "🤓", "🧐"),
+    "Жесты" to listOf("👋", "🤚", "🖐", "✋", "🖖", "👌", "🤌", "🤏", "✌️", "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "👇", "☝️", "👍", "👎", "✊", "👊", "🤛", "🤜", "👏", "🙌", "👐", "🤲", "🤝", "🙏", "✍️", "💪", "🦾", "👂", "👃"),
+    "Животные" to listOf("🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🙈", "🙉", "🙊", "🐔", "🐧", "🐦", "🐤", "🦆", "🦅", "🦉", "🐺", "🐴", "🦄", "🐝", "🐛", "🦋", "🐌", "🐞", "🐢", "🐍", "🐙", "🦑", "🦐", "🦀", "🐬"),
+    "Еда" to listOf("🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇", "🍓", "🍒", "🍑", "🥭", "🍍", "🥝", "🍅", "🥑", "🥦", "🌶", "🌽", "🥕", "🍞", "🥐", "🧀", "🥚", "🍳", "🥓", "🍔", "🍟", "🍕", "🌭", "🌮", "🥗", "🍝", "🍜", "🍣", "🍱", "🍰", "🎂", "🍫", "🍿", "☕️", "🍵", "🥤", "🍺", "🍷"),
+    "Символы" to listOf("❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "❣️", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💯", "✅", "❌", "⚠️", "⭐️", "🔥", "✨", "🎉", "🎊", "🎁", "🏆", "🥇", "⚽️", "🏀", "🎮", "🎲", "🎵", "🎶", "⏰", "💡", "📌", "📍", "📎", "🔗", "🔒", "🔔", "💬", "💤"),
+)
+
+@Composable
+private fun EmojiPickerDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val colors = convertColors
+    var category by remember { mutableStateOf(EMOJI_CATEGORIES.first().first) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = colors.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+            shadowElevation = 12.dp,
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Эмодзи", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Закрыть", tint = colors.textSecondary) }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    EMOJI_CATEGORIES.forEach { (name, _) ->
+                        val active = category == name
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (active) colors.accentSoft else Color.Transparent,
+                            modifier = Modifier.clickable { category = name },
+                        ) {
+                            Text(name, Modifier.padding(horizontal = 11.dp, vertical = 7.dp), color = if (active) colors.accent else colors.textSecondary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                val emojis = EMOJI_CATEGORIES.firstOrNull { it.first == category }?.second ?: emptyList()
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(8),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(count = emojis.size) { index ->
+                        val emoji = emojis[index]
+                        Box(
+                            Modifier.aspectRatio(1f).clip(RoundedCornerShape(10.dp)).clickable {
+                                onPick(emoji)
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(emoji, fontSize = 22.sp) }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1616,17 +1729,21 @@ private fun MessageRow(
         if (showSender) Text(message.senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, bottom = 2.dp))
         val colors = convertColors
         val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = if (mine) 18.dp else 6.dp, bottomEnd = if (mine) 6.dp else 18.dp)
-        val bubbleContent = if (mine) colors.bubbleOutText else colors.bubbleInText
+        val isCircle = message.type == "video_note" && !message.deleted
+        val bubbleContent = if (isCircle) Color.White else if (mine) colors.bubbleOutText else colors.bubbleInText
         androidx.compose.foundation.layout.Box(
             Modifier
                 .widthIn(max = 620.dp)
                 .clip(bubbleShape)
                 .background(
-                    if (mine) Brush.linearGradient(listOf(colors.bubbleOutStart, colors.bubbleOutEnd))
-                    else Brush.linearGradient(listOf(colors.bubbleIn, colors.bubbleIn)),
+                    when {
+                        isCircle -> Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                        mine -> Brush.linearGradient(listOf(colors.bubbleOutStart, colors.bubbleOutEnd))
+                        else -> Brush.linearGradient(listOf(colors.bubbleIn, colors.bubbleIn))
+                    },
                 )
-                .then(if (!mine) Modifier.border(1.dp, colors.border, bubbleShape) else Modifier)
-                .padding(horizontal = 13.dp, vertical = 9.dp),
+                .then(if (!mine && !isCircle) Modifier.border(1.dp, colors.border, bubbleShape) else Modifier)
+                .padding(horizontal = if (isCircle) 0.dp else 13.dp, vertical = if (isCircle) 0.dp else 9.dp),
         ) {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides bubbleContent) {
             Column {
@@ -1711,9 +1828,12 @@ private fun MessageRow(
                         Text("Всего голосов: ${poll.totalVotes}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(formatShortTime(message.createdAt), style = MaterialTheme.typography.labelSmall, color = if (mine) colors.bubbleOutText.copy(alpha = 0.6f) else colors.bubbleMeta)
-                    if (message.editedAt != null) Text(" · изменено", style = MaterialTheme.typography.labelSmall, color = if (mine) colors.bubbleOutText.copy(alpha = 0.6f) else colors.bubbleMeta)
+                Row(
+                    modifier = if (isCircle) Modifier.align(Alignment.CenterHorizontally).offset(y = (-34).dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.62f)).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(formatShortTime(message.createdAt), style = MaterialTheme.typography.labelSmall, color = if (mine) colors.bubbleOutText.copy(alpha = 0.8f) else colors.bubbleMeta)
+                    if (message.editedAt != null) Text(" · изменено", style = MaterialTheme.typography.labelSmall, color = if (mine || isCircle) colors.bubbleOutText.copy(alpha = 0.8f) else colors.bubbleMeta)
                     if (mine) {
                         val read = message.readBy.any { it != me.id }
                         Text(

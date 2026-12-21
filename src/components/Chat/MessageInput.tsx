@@ -129,6 +129,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const audioChunksRef = useRef<Blob[]>([]);
   const audioTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isAudioCancelledRef = useRef<boolean>(false);
+  // One mic button: hold to record a voice note; holding for 3 seconds switches the same gesture to a circle.
+  const holdTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const holdTriggeredRef = useRef(false);
+  const pressStartRef = useRef(0);
 
   // Состояния для записи видео - ДОЛЖНЫ быть ДО useEffect, который их использует
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
@@ -532,6 +536,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         errorMessage += '• Сайт открыт по HTTPS';
       }
       
+      if (holdTimerRef.current) { clearTimeout(holdTimerRef.current); holdTimerRef.current = null; }
       toast.error(errorMessage, { duration: 8000 });
     }
   };
@@ -565,6 +570,38 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         clearInterval(audioTimerRef.current);
       audioTimerRef.current = null;
     }
+  };
+
+  const beginMicHold = () => {
+    if (disabled || isRecordingVideo || isRecordingAudio) return;
+    holdTriggeredRef.current = false;
+    pressStartRef.current = Date.now();
+    void startAudioRecording();
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      if (!holdTriggeredRef.current) {
+        holdTriggeredRef.current = true;
+        cancelAudioRecording();
+        setShowAttachMenu(false);
+        void startVideoRecording();
+      }
+    }, 3000);
+  };
+
+  const endMicHold = () => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (holdTriggeredRef.current) {
+      holdTriggeredRef.current = false;
+      return;
+    }
+    const elapsed = Date.now() - pressStartRef.current;
+    // Quick tap locks the voice recording so the user can send/cancel from the recording bar.
+    // Pressing and holding at least 250 ms sends the voice note on release.
+    if (elapsed >= 250) stopAudioRecording();
   };
 
   // Функции для записи видео
@@ -1119,33 +1156,36 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
               <Smile />
             </button>
 
-            {content.trim() ? (
-              <button type="button" onClick={handleSend} disabled={disabled || isRecordingAudio} className="cv-send-btn" aria-label="Отправить сообщение" title="Отправить">
+            {isRecordingAudio ? (
+              <button type="button" onClick={stopAudioRecording} className="cv-send-btn" aria-label="Отправить голосовое сообщение" title="Отправить голосовое">
+                <Send />
+              </button>
+            ) : content.trim() ? (
+              <button type="button" onClick={handleSend} disabled={disabled} className="cv-send-btn" aria-label="Отправить сообщение" title="Отправить">
                 <Send />
               </button>
             ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => { setShowAttachMenu(false); startVideoRecording(); }}
-                  disabled={disabled || isRecordingVideo || isRecordingAudio}
-                  className="cv-composer-btn cv-composer-btn--circle"
-                  title="Записать кружок"
-                  aria-label="Записать видеосообщение (кружок)"
-                >
-                  <Video />
-                </button>
-                <button
-                  type="button"
-                  onClick={startAudioRecording}
-                  disabled={disabled || isRecordingVideo || isRecordingAudio}
-                  className="cv-composer-btn cv-composer-btn--mic"
-                  title="Голосовое сообщение"
-                  aria-label="Записать голосовое сообщение"
-                >
-                  <Mic />
-                </button>
-              </>
+              <button
+                type="button"
+                className="cv-composer-btn cv-composer-btn--mic cv-hold-mic"
+                disabled={disabled || isRecordingVideo}
+                title="Удерживайте — голосовое, 3 сек — кружок"
+                aria-label="Записать голосовое сообщение или кружок: удерживайте 3 секунды для кружка"
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+                  beginMicHold();
+                }}
+                onPointerUp={(e) => {
+                  e.preventDefault();
+                  endMicHold();
+                }}
+                onPointerCancel={() => endMicHold()}
+                onContextMenu={(e) => e.preventDefault()}
+              >
+                <Mic />
+              </button>
             )}
           </div>
         </div>

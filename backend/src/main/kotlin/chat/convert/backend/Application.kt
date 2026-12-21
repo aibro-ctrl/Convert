@@ -196,7 +196,27 @@ fun Application.module(app: ConvertApp) {
             if (!app.signer.verify(bucket, path, expires, signature)) throw ServiceException(403, "Ссылка недействительна или истекла", "SIGNED_URL_INVALID")
             val bytes = app.storage.download(bucket, path) ?: throw ServiceException(404, "Файл не найден")
             call.response.header("Cache-Control", "private, max-age=3600")
-            call.respondBytes(bytes, contentTypeFor(path))
+            call.response.header("Accept-Ranges", "bytes")
+            val total = bytes.size.toLong()
+            val rangeHeader = call.request.headers["Range"]
+            val range = parseRangeHeader(rangeHeader, total)
+            if (range != null && range.first > range.second) {
+                call.response.header(HttpHeaders.ContentRange, "bytes */$total")
+                call.response.status(HttpStatusCode.RequestedRangeNotSatisfiable)
+                call.respondText("")
+            } else if (range != null) {
+                val (from, to) = range
+                val chunk = bytes.copyOfRange(from.toInt(), (to + 1).toInt())
+                call.response.status(HttpStatusCode.PartialContent)
+                call.response.header(HttpHeaders.ContentRange, "bytes $from-$to/$total")
+                call.respondBytes(chunk, contentTypeFor(path))
+            } else if (rangeHeader != null) {
+                call.response.header(HttpHeaders.ContentRange, "bytes */$total")
+                call.response.status(HttpStatusCode.RequestedRangeNotSatisfiable)
+                call.respondText("")
+            } else {
+                call.respondBytes(bytes, contentTypeFor(path))
+            }
         }
 
         route("/api/v1") {
@@ -1213,3 +1233,30 @@ class CachingAuthGateway(private val delegate: AuthGateway, private val ttlSecon
 private fun unusedUuid(u: UUID) = u
 
 private inline fun <reified T> jsonPayload(value: T): JsonObject = appJson.encodeToJsonElement(value).jsonObject
+
+/** Parses a single "bytes=from-to" range. Returns null for an absent/unsupported header and an empty sentinel for an unsatisfiable range. */
+private fun parseRangeHeader(header: String?, total: Long): Pair<Long, Long>? {
+    if (header.isNullOrBlank()) return null
+    val spec = header.removePrefix("bytes=").substringBefore(',').trim()
+    if (!header.startsWith("bytes=") || spec.isEmpty() || total <= 0) return EMPTY_RANGE
+    val dash = spec.indexOf('-')
+    if (dash < 0) return EMPTY_RANGE
+    val startRaw = spec.substring(0, dash).trim()
+    val endRaw = spec.substring(dash + 1).trim()
+    return try {
+        if (startRaw.isEmpty()) {
+            val suffix = endRaw.toLong()
+            if (suffix <= 0) EMPTY_RANGE else (maxOf(0L, total - suffix)) to (total - 1)
+        } else {
+            val start = startRaw.toLong()
+            if (start < 0 || start >= total) return EMPTY_RANGE
+            val end = if (endRaw.isEmpty()) total - 1 else minOf(endRaw.toLong(), total - 1)
+            if (end < start) EMPTY_RANGE else start to end
+        }
+    } catch (_: NumberFormatException) {
+        EMPTY_RANGE
+    }
+}
+
+/** Sentinel meaning "416 Range Not Satisfiable" (from > to). */
+private val EMPTY_RANGE = 1L to 0L

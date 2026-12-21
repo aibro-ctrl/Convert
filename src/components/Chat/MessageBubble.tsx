@@ -32,15 +32,14 @@ function CircleVideoMessage({ src }: { src: string }) {
     if (playing) { v.pause(); } else { void v.play().catch(() => setPlaying(false)); }
   };
   return (
-    <div className="cv-vnote-msg">
-      <video ref={ref} src={src} playsInline preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onClick={toggle} />
+    <>
+      <video ref={ref} src={src} playsInline preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); if (ref.current) ref.current.currentTime = 0; }} onClick={toggle} />
       {!playing && (
         <button type="button" className="cv-vnote-msg__play" onClick={toggle} aria-label="Воспроизвести видеосообщение">
           <PlayIcon />
         </button>
       )}
-      <span className="cv-vnote-msg__ring" aria-hidden="true" />
-    </div>
+    </>
   );
 }
 
@@ -643,17 +642,21 @@ export function MessageBubble({
           {/* Message bubble - обработчики long press только здесь */}
           <div
             ref={messageBubbleRef}
-            className={`relative overflow-hidden ${
-              message.type === 'video' ? 'p-0 rounded-2xl' : 'rounded-2xl px-4 py-2'
-            } ${
-              message.type === 'video'
-                ? ''
-                : isOwnMessage
-                  ? 'cv-bubble cv-bubble--own'
-                  : 'cv-bubble cv-bubble--in'
-            } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${
-              isMentioned && !isOwnMessage ? 'ring-2 ring-yellow-300 dark:ring-yellow-700' : ''
-            } transition-transform duration-200 ease-out group-hover:-translate-y-0.5`}
+            className={`relative ${
+              message.type === 'video_note'
+                ? `cv-bubble-circle ${isPinned ? 'is-pinned' : ''}`
+                : `overflow-hidden ${
+                    message.type === 'video' ? 'p-0 rounded-2xl' : 'rounded-2xl px-4 py-2'
+                  } ${
+                    message.type === 'video'
+                      ? ''
+                      : isOwnMessage
+                        ? 'cv-bubble cv-bubble--own'
+                        : 'cv-bubble cv-bubble--in'
+                  } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${
+                    isMentioned && !isOwnMessage ? 'ring-2 ring-yellow-300 dark:ring-yellow-700' : ''
+                  } transition-transform duration-200 ease-out group-hover:-translate-y-0.5`
+            }`}
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
             onMouseDown={handleMouseDown}
