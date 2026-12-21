@@ -46,10 +46,10 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 
 | Проверка | Результат |
 |---|---|
-| `./gradlew :backend:test` | PASS (включая RLS, звонки, идемпотентность) |
+| `./gradlew :backend:test` | PASS (2 теста: полный API-сценарий с RLS и отдельный тест приватности/идемпотентности закрепления, архива и черновиков) |
 | `./gradlew :shared:desktopTest` | PASS |
 | `npm run typecheck` | PASS |
-| `npm test` (Vitest) | 9/9 PASS |
+| `npm test` (Vitest) | 13/13 PASS (включая настройки чата, устройства, сообщение о rate limit) |
 | `npm run build` (Vite) | PASS |
 | `./gradlew :composeApp:assembleDebug` | PASS, APK ~22 МБ |
 | `./gradlew :composeApp:compileKotlinDesktop` | PASS |
@@ -57,7 +57,8 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 | `cd backend && gradle -c settings.standalone.gradle.kts installDist` (как в backend/Dockerfile) | PASS |
 | Установка APK на физический телефон (Samsung SM-A566B, Android 15) | PASS |
 | Реальный сценарий на телефоне через `adb reverse` к `backend:devServer`: регистрация → вход → поиск пользователя → открытие чата → отправка «Hello from Android» | PASS (UI и backend) |
-| `node scripts/e2e-smoke.mjs` к `backend:devServer` | 30/30 PASS |
+| `node scripts/e2e-smoke.mjs` к `backend:devServer` | 30/30 PASS (прогон до редизайна; существующий API-контракт не менялся, добавлены только новые поля и endpoint'ы) |
+| UI в браузере (Chromium, 800×600 CSS px): список чатов, фильтры, закреплённые, черновик, архив, чат с реальными сообщениями, composer, панель информации, настройки; тёмная и светлая темы | PASS (скриншоты в ходе сессии) |
 | Docker Compose config / сборка образов / полный VPS-стек | Не выполнялось в локальной среде (Docker отсутствует); проверяется в CI job `docker` и на VPS |
 | Реальные звонки между Android/Web/Windows через LiveKit + TURN | Не выполнялось (нужен развёрнутый LiveKit с публичным IP и TURN-сертификатом) |
 | Windows MSI/EXE | Не собиралось локально (macOS); job `windows` в CI |

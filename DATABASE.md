@@ -12,7 +12,7 @@
 | `friendships` | Заявки и дружба | PK `(requester_id, addressee_id)`; CHECK `requester <> addressee`; `status IN (pending, accepted)` |
 | `blocked_users` | Блокировки | PK `(blocker_id, blocked_id)`; CHECK не себя |
 | `conversations` | Чаты всех типов (`direct/group/public/private`) | PK `id`; UNIQUE `direct_key`; CHECK: direct требует `direct_key`, group требует `name`; FK `created_by`, `pinned_message_id` |
-| `conversation_members` | Участники, роли, read-state, mute | PK `(conversation_id, user_id)`; `role IN (owner,admin,moderator,member)`; `left_at` — мягкий выход |
+| `conversation_members` | Участники, роли, read-state, mute, личные настройки чата | PK `(conversation_id, user_id)`; `role IN (owner,admin,moderator,member)`; `left_at` — мягкий выход; `pinned_at`, `archived_at`, `draft` — персональные для каждого участника (миграция `V20261222000100__conversation_member_prefs.sql`) |
 | `messages` | Сообщения | PK `id`; UNIQUE `(sender_id, client_id) WHERE client_id IS NOT NULL`; FK `conversation_id`, `sender_id`, `reply_to_id`, `forwarded_from_id`; CHECK типа |
 | `message_attachments` | Метаданные файлов | PK `id`; FK `message_id` (NULL до привязки), `uploader_id`; CHECK `size_bytes >= 0` |
 | `message_reactions` | Реакции | PK `(message_id, user_id, emoji)`; CHECK длина emoji 1..32 |
@@ -36,6 +36,8 @@
 - `notifications_user_created_idx (user_id, created_at DESC) WHERE deleted_at IS NULL`.
 - `call_sessions_one_active_per_conversation_uidx`, `call_participants_user_active_idx`.
 - Частичный уникальный индекс `messages_sender_client_uidx` — идемпотентность отправки.
+- `conversation_members_pinned_idx (user_id, pinned_at DESC) WHERE pinned_at IS NOT NULL AND left_at IS NULL` и `conversation_members_archived_idx (user_id, archived_at) WHERE archived_at IS NOT NULL AND left_at IS NULL` — выборки закреплённых и архивных чатов.
+- `user_devices_user_seen_idx (user_id, last_seen_at DESC)` — список устройств пользователя.
 
 ## RLS и права
 
@@ -45,7 +47,7 @@ RLS включён на всех таблицах. Функции `is_conversati
 |---|---|---|---|---|
 | `profiles` | все authenticated (только публичные колонки) | только свой id | только свой id | нет |
 | `conversations` | участник или `public` | `created_by = auth.uid()` | owner/admin/moderator | нет (мягкое удаление через backend) |
-| `conversation_members` | участник чата | сам в `public` | сам (read/mute) или менеджер | сам или менеджер |
+| `conversation_members` | участник чата | сам в `public` | сам (read/mute/pin/archive/draft) или менеджер | сам или менеджер |
 | `messages` | участник, не удалённые | `sender_id = auth.uid()` и участник | автор или менеджер | автор или менеджер |
 | `message_attachments` | загрузивший или участник чата сообщения | `uploader_id = auth.uid()` | загрузивший | нет |
 | `message_reactions` | участник чата сообщения | сам и участник | нет | только свою |

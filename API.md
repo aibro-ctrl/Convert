@@ -35,7 +35,9 @@
 | GET | `/friends/requests` | Входящие заявки `{requests:[User]}` |
 | POST | `/friends/requests/{id}` | Отправить заявку (встречная принимается автоматически) |
 | POST | `/friends/requests/{id}/accept` / `reject` | Решение по заявке |
+| GET | `/devices` | Устройства текущего пользователя `{devices:[{id,platform,deviceName,hasPushToken,lastSeenAt,createdAt}]}` |
 | POST | `/devices` | `{platform:"android"|"windows"|"web",deviceName?,pushToken?}` |
+| DELETE | `/devices/{id}` | Удалить своё устройство (и его push-токен); чужие устройства недоступны |
 | POST | `/achievements/progress` | `{achievementId,increment}` — только для себя, whitelist ID |
 | POST | `/achievements/unlock` | `{achievementId}` → `{achievement,newUnlock}` |
 | GET | `/achievements/stats` | Реальная статистика сообщений |
@@ -44,7 +46,7 @@
 
 ## Чаты
 
-Типы: `direct`, `group`, `public`, `private`. В объекте `Conversation`: `id,type,name,description,avatarUrl,createdBy,createdAt,updatedAt,lastMessageAt,lastMessage,unreadCount,mentionsCount,members[],memberIds[],pinnedMessageId,pinnedMessageIds[],isFavorites,isMuted,lastReadAt,lastReadMessageId,otherUser,joined`.
+Типы: `direct`, `group`, `public`, `private`. В объекте `Conversation`: `id,type,name,description,avatarUrl,createdBy,createdAt,updatedAt,lastMessageAt,lastMessage,unreadCount,mentionsCount,members[],memberIds[],pinnedMessageId,pinnedMessageIds[],isFavorites,isMuted,isPinned,isArchived,pinnedAt,archivedAt,draft,lastReadAt,lastReadMessageId,otherUser,joined`. Закреплённые чаты идут первыми (`order by isPinned desc, pinnedAt desc, lastMessageAt desc`).
 
 | Метод | Путь | Описание |
 |---|---|---|
@@ -62,6 +64,7 @@
 | PATCH | `/conversations/{id}/members/{userId}` | `{role:"admin"|"moderator"|"member"}` |
 | POST | `/conversations/{id}/read` | `{messageId?}` — отмечает прочитанным до сообщения, возвращает `unreadCount` |
 | POST | `/conversations/{id}/mute` | `{muted:boolean}` |
+| PATCH | `/conversations/{id}/preferences` | `{pinned?,archived?,draft?}` — личные настройки чата для вызывающего: закрепление, архив, черновик (до 4000 символов). Закрепление снимает архив и наоборот; `draft:""` очищает черновик. Другие участники этих полей не видят. Возвращает `{conversation}`. |
 | GET | `/conversations/{id}/pins` | Закреплённые сообщения |
 | POST | `/conversations/{id}/pin` | `{messageId}` — глобальные admin/moderator/vip или роли чата |
 | DELETE | `/conversations/{id}/pin[/{messageId}]` | Открепить одно/все |
