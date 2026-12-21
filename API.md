@@ -10,7 +10,8 @@
 | Метод | Путь | Описание |
 |---|---|---|
 | POST | `/auth/register` | `{email,password,username,displayName?}`. Пароль 8–128, username `[A-Za-z0-9_.-]{3,32}`. Первый профиль в пустой БД получает роль `admin` (serialized advisory lock). Если подтверждение email включено, `accessToken=""`, `emailConfirmationRequired=true`. |
-| POST | `/auth/login` | `{email,password}` → `{user,accessToken,refreshToken,expiresIn}` |
+| POST | `/auth/login` | `{identifier,password}` → `{user,accessToken,refreshToken,expiresIn}`. `identifier` — email или имя пользователя (username резолвится в email на сервере, клиенту email не раскрывается); поле `email` по-прежнему принимается для совместимости. Неверные данные — 401 `INVALID_CREDENTIALS`/400 с понятным текстом. |
+| GET | `/auth/check-username?username=` | `{available,valid}` — доступность имени при регистрации (формат `[A-Za-z0-9_.-]{3,32}`). Rate limit группы `auth`. |
 | POST | `/auth/refresh` | `{refreshToken}` или `{refresh_token}` → новая пара токенов |
 | POST | `/auth/logout` | Отзывает сессию GoTrue, помечает offline |
 | GET | `/auth/me` | Текущий профиль `{user}` (email включён) |

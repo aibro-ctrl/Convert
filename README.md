@@ -6,13 +6,13 @@ Convert — мессенджер с текстовыми и групповыми
 
 ## Интерфейс
 
-Convert 2.0 использует единую дизайн-систему на Web, Android и Windows: индиго-акцент, светлая и тёмная темы (плюс автоматическая по системе), градиентные аватары, пузыри сообщений с галочками отправки/прочтения, панель информации о чате, архив и закрепление чатов, черновики, поиск людей и сообщений и настройки из 12 разделов. Полное описание токенов и компонентов — [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+**Convert Messenger** использует единую дизайн-систему на Web, Android и Windows: фиолетово-синий градиент и знак «C», светлая и тёмная темы (плюс автоматическая по системе), фото-аватары, пузыри сообщений с галочками отправки/прочтения, управление чатами свайпами (закрепить, архив, без звука, прочитано, удалить), панель информации о чате, черновики, поиск людей и сообщений, настройки из 12 разделов и отдельный современный экран входа/регистрации. Полное описание токенов и компонентов — [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 ## Что входит в проект
 
 | Компонент | Путь | Технологии |
 |---|---|---|
-| Web-клиент | `src/` | React 18, Vite, TypeScript, LiveKit Web SDK (вендорен) |
+| Web-клиент | `src/` | React 18, Vite, TypeScript, LiveKit Web SDK (вендорен), Inter |
 | Backend | `backend/` | Kotlin, Ktor 3, JDBC/HikariCP, Flyway, Supabase Auth/Storage |
 | Общая логика | `shared/` | Kotlin Multiplatform (Android + JVM), Ktor Client, WebSocket, SQLDelight |
 | Android | `composeApp/` (target android) | Jetpack Compose, Koin, EncryptedSharedPreferences, FCM (опционально), WebView LiveKit |
