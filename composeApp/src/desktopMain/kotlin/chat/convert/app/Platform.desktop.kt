@@ -1,5 +1,7 @@
 package chat.convert.app
 
+import androidx.compose.ui.graphics.toComposeImageBitmap
+
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -202,4 +204,15 @@ actual object PlatformBridge {
     }
 
     actual fun pushToken(): String? = null
+}
+
+actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        val connection = java.net.URL(url).openConnection()
+        connection.connectTimeout = 8000
+        connection.readTimeout = 8000
+        connection.setRequestProperty("Accept", "image/*")
+        val bytes = connection.getInputStream().use { it.readBytes() }
+        org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+    }.getOrNull()
 }

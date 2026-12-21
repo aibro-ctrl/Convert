@@ -35,3 +35,6 @@ expect fun rememberFilePicker(onPicked: (PickedFile?) -> Unit): () -> Unit
 
 @Composable
 expect fun PlatformCallScreen(url: String, onEnded: () -> Unit)
+
+/** Loads a remote image (avatars) into a Compose bitmap; returns null when unavailable. */
+expect suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap?

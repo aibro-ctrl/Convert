@@ -18,7 +18,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 @Serializable private data class RegisterBody(val email: String, val password: String, val username: String, val displayName: String? = null)
-@Serializable private data class LoginBody(val email: String, val password: String)
+@Serializable private data class LoginBody(val email: String = "", val identifier: String? = null, val password: String)
+@Serializable data class UsernameCheck(val available: Boolean = false, val valid: Boolean = false)
 @Serializable private data class RefreshBody(val refreshToken: String? = null, val refresh_token: String? = null)
 @Serializable private data class RecoverBody(val email: String)
 @Serializable private data class ResetBody(val accessToken: String, val newPassword: String)
@@ -173,8 +174,10 @@ class ConvertApi(
         return auth
     }
 
+    suspend fun checkUsername(username: String): UsernameCheck = get("/auth/check-username?username=${username.trim().encodeURLParameter()}")
+
     suspend fun login(email: String, password: String): AuthResponse {
-        val auth: AuthResponse = send(HttpMethod.Post, "/auth/login", LoginBody(email.trim(), password), retryOn401 = false)
+        val auth: AuthResponse = send(HttpMethod.Post, "/auth/login", LoginBody(identifier = email.trim(), password = password), retryOn401 = false)
         applyAuth(auth)
         return auth
     }
@@ -244,7 +247,7 @@ class ConvertApi(
     suspend fun markRead(id: String, messageId: String? = null): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/read", ReadBody(messageId))
     suspend fun setMuted(id: String, muted: Boolean): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/mute", MuteBody(muted))
     suspend fun setConversationPrefs(id: String, pinned: Boolean? = null, archived: Boolean? = null, draft: String? = null): Conversation =
-        send(HttpMethod.Patch, "/conversations/$id/preferences", ConversationPrefsBody(pinned, archived, draft))
+        send<ConversationPrefsBody, ConversationResponse>(HttpMethod.Patch, "/conversations/$id/preferences", ConversationPrefsBody(pinned, archived, draft)).conversation
     suspend fun pinnedMessages(id: String): List<Message> = get<MessagesResponse>("/conversations/$id/pins").messages
     suspend fun pinMessage(id: String, messageId: String): Conversation = send<PinBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/pin", PinBody(messageId)).conversation
     suspend fun unpinMessage(id: String, messageId: String? = null): Conversation = if (messageId == null) delete<ConversationResponse>("/conversations/$id/pin").conversation else delete<ConversationResponse>("/conversations/$id/pin/$messageId").conversation

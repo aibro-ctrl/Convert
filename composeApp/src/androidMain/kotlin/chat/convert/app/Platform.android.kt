@@ -1,5 +1,7 @@
 package chat.convert.app
 
+import androidx.compose.ui.graphics.asImageBitmap
+
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
@@ -216,4 +218,16 @@ actual object PlatformBridge {
     actual fun pushToken(): String? = appContext?.getSharedPreferences("convert_push", Context.MODE_PRIVATE)?.getString("fcm_token", null)
 
     private const val CHANNEL_ID = "convert_messages"
+}
+
+actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        val connection = java.net.URL(url).openConnection()
+        connection.connectTimeout = 8000
+        connection.readTimeout = 8000
+        connection.setRequestProperty("Accept", "image/*")
+        connection.getInputStream().use { stream ->
+            android.graphics.BitmapFactory.decodeStream(stream)?.asImageBitmap()
+        }
+    }.getOrNull()
 }

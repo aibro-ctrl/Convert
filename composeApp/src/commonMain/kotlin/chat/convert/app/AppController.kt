@@ -159,10 +159,11 @@ class AppController(
         }
     }
 
+    /** `identifier` may be an email or a username — the backend resolves usernames to the account email. */
     fun login(email: String, password: String) {
         scope.launch {
             _authError.value = null
-            Validation.email(email)?.let { _authError.value = it; return@launch }
+            if (email.isBlank()) { _authError.value = "Введите email или имя пользователя"; return@launch }
             if (password.isBlank()) { _authError.value = "Введите пароль"; return@launch }
             _authLoading.value = true
             try {
@@ -176,17 +177,18 @@ class AppController(
         }
     }
 
-    fun register(email: String, password: String, username: String, displayName: String) {
+    fun register(email: String, password: String, username: String, displayName: String, onEmailConfirmation: (String) -> Unit = {}) {
         scope.launch {
             _authError.value = null
             Validation.email(email)?.let { _authError.value = it; return@launch }
             Validation.username(username)?.let { _authError.value = it; return@launch }
             Validation.password(password)?.let { _authError.value = it; return@launch }
+            if (!email.contains('@') || !email.substringAfter('@').contains('.')) { _authError.value = "Некорректный email"; return@launch }
             _authLoading.value = true
             try {
-                val result = api.register(email, password, username, displayName.ifBlank { null })
+                val result = api.register(email.trim(), password, username.trim(), displayName.ifBlank { null })
                 if (result.emailConfirmationRequired) {
-                    _authError.value = "Аккаунт создан. Подтвердите email по ссылке из письма, затем войдите."
+                    onEmailConfirmation(email.trim())
                 } else {
                     onLoggedIn(result.user)
                 }
@@ -198,13 +200,26 @@ class AppController(
         }
     }
 
-    fun recover(email: String) {
+    /** Async username availability check used by the registration form. */
+    fun checkUsername(username: String, onResult: (Boolean, Boolean) -> Unit) {
+        scope.launch {
+            try {
+                val res = api.checkUsername(username)
+                onResult(res.available, res.valid)
+            } catch (e: Exception) {
+                onResult(false, false)
+            }
+        }
+    }
+
+    fun recover(email: String, onSent: () -> Unit = {}) {
         scope.launch {
             _authError.value = null
             Validation.email(email)?.let { _authError.value = it; return@launch }
             _authLoading.value = true
             try {
                 api.recover(email)
+                onSent()
                 emitInfo("Если аккаунт существует, письмо со ссылкой для сброса пароля отправлено")
             } catch (e: Exception) {
                 _authError.value = friendlyError(e)

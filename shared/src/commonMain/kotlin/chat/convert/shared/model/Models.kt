@@ -132,7 +132,18 @@ data class Conversation(
     val title: String get() = name?.trim()?.removePrefix("⭐")?.trim()?.takeIf { it.isNotBlank() } ?: otherUser?.displayNameOrUsername ?: if (type == "direct") "Личный чат" else "Чат"
     val isDirect: Boolean get() = type == "direct"
     val isGroup: Boolean get() = type == "group"
-    val preview: String get() = lastMessage?.let { m -> if (m.deleted) "Сообщение удалено" else m.content.lineSequence().firstOrNull().orEmpty().take(120) } ?: "Нет сообщений"
+    val preview: String get() = lastMessage?.let { m ->
+        if (m.deleted) "Сообщение удалено"
+        else when {
+            m.type == "voice" || m.type == "audio" -> "Голосовое сообщение"
+            m.type == "video" -> "Видео"
+            m.type == "image" -> "Изображение"
+            m.type == "poll" -> "Опрос"
+            m.type == "file" -> "Файл"
+            m.content.isBlank() && m.attachments.isNotEmpty() -> "Вложение"
+            else -> m.content.lineSequence().firstOrNull().orEmpty().take(120)
+        }
+    } ?: "Нет сообщений"
 }
 
 @Serializable
