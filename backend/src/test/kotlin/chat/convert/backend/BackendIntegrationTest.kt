@@ -29,6 +29,7 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.testApplication
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -456,6 +457,143 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    fun `e2ee key directory registers devices, hands out one-time prekeys atomically, tracks identity changes and stores opaque backups`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val alice = client.register(client, "e2ee-alice-$suffix@example.com", "e2ee_alice_$suffix")
+        val bob = client.register(client, "e2ee-bob-$suffix@example.com", "e2ee_bob_$suffix")
+
+        val identity1 = "QWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY="
+        val identity2 = "QWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo5ODc2NTQ="
+        val spkPub = "cHVibGljLXByZWtleS1wdWJsaWMta2V5LTAx"
+        val spkSig = "c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWduYXR1cmU="
+        fun otp(id: Int, key: String) = """{"keyId":$id,"publicKey":"$key"}"""
+        val otp1 = "b25ldGltZS1wcmVrZXktcHVibGljLTAx"
+        val otp2 = "b25ldGltZS1wcmVrZXktcHVibGljLTAy"
+        val otp3 = "b25ldGltZS1wcmVrZXktcHVibGljLTAz"
+
+        fun HttpRequestBuilder.bearer(token: String) { header(HttpHeaders.Authorization, "Bearer $token") }
+        suspend fun HttpResponse.json(): JsonObject = decode()
+
+        // Register Alice's primary device with signed prekey and two one-time prekeys.
+        val registerBody = """{"registrationId":1234,"identityKey":"$identity1","signedPrekey":{"keyId":7,"publicKey":"$spkPub","signature":"$spkSig"},"oneTimePrekeys":[${otp(1, otp1)},${otp(2, otp2)}]}"""
+        val registered = client.put("/api/v1/e2ee/devices/1") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody(registerBody)
+        }
+        assertEquals(HttpStatusCode.OK, registered.status, registered.bodyAsText())
+        val device = registered.json()["device"]!!.jsonObject
+        assertEquals(1, device["deviceId"]!!.jsonPrimitive.int)
+        assertEquals(2, device["oneTimePrekeyCount"]!!.jsonPrimitive.int)
+        assertEquals(identity1, device["identityKey"]!!.jsonPrimitive.content)
+
+        // Invalid keys and unauthenticated access are rejected.
+        val invalid = client.put("/api/v1/e2ee/devices/2") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"registrationId":1,"identityKey":"short","signedPrekey":{"keyId":1,"publicKey":"$spkPub","signature":"$spkSig"}}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, invalid.status)
+        assertEquals("INVALID_E2EE_KEY", invalid.json()["code"]!!.jsonPrimitive.content)
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/e2ee/users/${alice.user.id}/bundles").status)
+
+        // Bob fetches prekey bundles: each fetch consumes exactly one one-time prekey, in order, then null.
+        suspend fun fetchBundles(): JsonObject = client.get("/api/v1/e2ee/users/${alice.user.id}/bundles") { bearer(bob.accessToken) }.also {
+            assertEquals(HttpStatusCode.OK, it.status, it.bodyAsText())
+        }.json()
+        val bundle1 = fetchBundles()["bundles"]!!.jsonArray.single().jsonObject
+        assertEquals(identity1, bundle1["identityKey"]!!.jsonPrimitive.content)
+        assertEquals(7, bundle1["signedPrekey"]!!.jsonObject["keyId"]!!.jsonPrimitive.int)
+        assertEquals(otp1, bundle1["oneTimePrekey"]!!.jsonObject["publicKey"]!!.jsonPrimitive.content)
+        val bundle2 = fetchBundles()["bundles"]!!.jsonArray.single().jsonObject
+        assertEquals(2, bundle2["oneTimePrekey"]!!.jsonObject["keyId"]!!.jsonPrimitive.int)
+        val bundle3 = fetchBundles()["bundles"]!!.jsonArray.single().jsonObject
+        assertTrue(bundle3["oneTimePrekey"] == null || bundle3["oneTimePrekey"] is kotlinx.serialization.json.JsonNull)
+        // Server-side count reflects consumption.
+        val ownDevices = client.get("/api/v1/e2ee/devices") { bearer(alice.accessToken) }.json()["devices"]!!.jsonArray
+        assertEquals(0, ownDevices.single().jsonObject["oneTimePrekeyCount"]!!.jsonPrimitive.int)
+
+        // Replenishment makes a new key available.
+        val replenished = client.post("/api/v1/e2ee/devices/1/prekeys") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"oneTimePrekeys":[${otp(3, otp3)}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, replenished.status, replenished.bodyAsText())
+        assertEquals(3, fetchBundles()["bundles"]!!.jsonArray.single().jsonObject["oneTimePrekey"]!!.jsonObject["keyId"]!!.jsonPrimitive.int)
+
+        // Re-registering the same device with a different identity key records an identity_changed event.
+        val changed = client.put("/api/v1/e2ee/devices/1") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"registrationId":1234,"identityKey":"$identity2","signedPrekey":{"keyId":8,"publicKey":"$spkPub","signature":"$spkSig"}}""")
+        }
+        assertEquals(HttpStatusCode.OK, changed.status, changed.bodyAsText())
+        assertEquals(identity2, changed.json()["device"]!!.jsonObject["identityKey"]!!.jsonPrimitive.content)
+        val history = client.get("/api/v1/e2ee/users/${alice.user.id}/history") { bearer(bob.accessToken) }.json()["events"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("registered", "identity_changed"), history.map { it["event"]!!.jsonPrimitive.content })
+        assertEquals(listOf(identity1, identity2), history.map { it["identityKey"]!!.jsonPrimitive.content })
+
+        // Revoking removes the device from bundles, drops its prekeys and blocks further use of that deviceId.
+        assertEquals(HttpStatusCode.OK, client.delete("/api/v1/e2ee/devices/1") { bearer(alice.accessToken) }.status)
+        assertTrue(fetchBundles()["bundles"]!!.jsonArray.isEmpty())
+        val afterRevoke = client.put("/api/v1/e2ee/devices/1") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody(registerBody)
+        }
+        assertEquals(HttpStatusCode.Conflict, afterRevoke.status)
+        assertEquals("DEVICE_REVOKED", afterRevoke.json()["code"]!!.jsonPrimitive.content)
+        val prekeysAfterRevoke = client.post("/api/v1/e2ee/devices/1/prekeys") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"oneTimePrekeys":[${otp(4, otp3)}]}""")
+        }
+        assertEquals(HttpStatusCode.Conflict, prekeysAfterRevoke.status)
+        val historyAfterRevoke = client.get("/api/v1/e2ee/users/${alice.user.id}/history") { bearer(bob.accessToken) }.json()["events"]!!.jsonArray.map { it.jsonObject["event"]!!.jsonPrimitive.content }
+        assertEquals(listOf("registered", "identity_changed", "revoked"), historyAfterRevoke)
+
+        // A second device continues to work independently after the first is revoked.
+        val second = client.put("/api/v1/e2ee/devices/2") {
+            bearer(alice.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"registrationId":4321,"identityKey":"$identity1","signedPrekey":{"keyId":9,"publicKey":"$spkPub","signature":"$spkSig"},"oneTimePrekeys":[${otp(10, otp1)}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, second.status, second.bodyAsText())
+        val bundlesAfterSecond = fetchBundles()["bundles"]!!.jsonArray.single().jsonObject
+        assertEquals(2, bundlesAfterSecond["deviceId"]!!.jsonPrimitive.int)
+
+        // Encrypted key backup: stored verbatim, readable only by its owner, deletable.
+        val backupCiphertext = "Y2lwaGVydGV4dC1jaXBoZXJ0ZXh0LWNpcGhlcnRleHQtb25seS1jbGllbnQtY2FuLXJlYWQ="
+        val putBackup = client.put("/api/v1/e2ee/backup") {
+            bearer(bob.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"ciphertext":"$backupCiphertext","nonce":"bm9uY2Utbm9uY2Utbm9uY2U=","salt":"c2FsdC1zYWx0LXNhbHQtMDE=","kdf":"argon2id","iterations":60000}""")
+        }
+        assertEquals(HttpStatusCode.OK, putBackup.status, putBackup.bodyAsText())
+        val storedRaw = db.readOnly { c -> c.queryOne("select ciphertext from e2ee_key_backups where user_id = ?", UUID.fromString(bob.user.id)) { it.getString("ciphertext") } }
+        assertEquals(backupCiphertext, storedRaw)
+        val bobBackup = client.get("/api/v1/e2ee/backup") { bearer(bob.accessToken) }.json()["backup"]!!.jsonObject
+        assertEquals(backupCiphertext, bobBackup["ciphertext"]!!.jsonPrimitive.content)
+        assertEquals("argon2id", bobBackup["kdf"]!!.jsonPrimitive.content)
+        assertTrue(client.get("/api/v1/e2ee/backup") { bearer(alice.accessToken) }.json()["backup"] is kotlinx.serialization.json.JsonNull)
+        assertEquals(HttpStatusCode.BadRequest, client.put("/api/v1/e2ee/backup") {
+            bearer(bob.accessToken)
+            contentType(ContentType.Application.Json)
+            setBody("""{"ciphertext":"$backupCiphertext","nonce":"bm9uY2Utbm9uY2Utbm9uY2U=","salt":"c2FsdC1zYWx0LXNhbHQtMDE=","kdf":"md5","iterations":60000}""")
+        }.status)
+        assertEquals(HttpStatusCode.OK, client.delete("/api/v1/e2ee/backup") { bearer(bob.accessToken) }.status)
+        assertTrue(client.get("/api/v1/e2ee/backup") { bearer(bob.accessToken) }.json()["backup"] is kotlinx.serialization.json.JsonNull)
+
+        db.tx { c -> c.exec("delete from auth.users where id::text in (?, ?)", alice.user.id, bob.user.id) }
     }
 
     @Test

@@ -70,6 +70,7 @@ class ConvertApp(
     val achievements = AchievementsRepository(db)
     val calls = CallsRepository(db, messages, conversations)
     val sync = SyncRepository(db)
+    val e2ee = E2eeRepository(db)
     val hub = RealtimeHub()
     val livekit = LiveKitTokenService(config)
     /** Stage 1 mesh node (identity, signed directory, health). Null when MESH_ENABLED=false. */
@@ -372,6 +373,19 @@ fun Application.module(app: ConvertApp) {
                 post("/calls/{id}/end") { call.handleEndCall(app) }
                 post("/calls/{id}/leave") { call.handleLeaveCall(app) }
                 post("/calls/{id}/token") { call.handleCallToken(app) }
+
+                // ---- E2EE key directory (public keys; private keys never reach the server) ----
+                route("/e2ee") {
+                    get("/devices") { call.handleE2eeDevices(app) }
+                    put("/devices/{deviceId}") { call.handleE2eeRegister(app) }
+                    delete("/devices/{deviceId}") { call.handleE2eeRevoke(app) }
+                    post("/devices/{deviceId}/prekeys") { call.handleE2eePrekeys(app) }
+                    get("/users/{id}/bundles") { call.handleE2eeBundles(app) }
+                    get("/users/{id}/history") { call.handleE2eeHistory(app) }
+                    get("/backup") { call.handleE2eeBackupGet(app) }
+                    put("/backup") { call.handleE2eeBackupPut(app) }
+                    delete("/backup") { call.handleE2eeBackupDelete(app) }
+                }
 
                 // ---- admin ----
                 get("/admin/users") { call.handleAdminListUsers(app) }
@@ -1156,6 +1170,68 @@ private suspend fun ApplicationCall.handleCallToken(app: ConvertApp) {
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
     app.emitToUsers(recipients, "call.updated", jsonPayload(call), call.conversationId)
     respond(tokenFor(app, call, p))
+}
+
+// ---------------------------------------------------------------------------
+// E2EE key directory
+// ---------------------------------------------------------------------------
+
+private fun ApplicationCall.deviceIdParam(): Int =
+    parameters["deviceId"]?.toIntOrNull()?.takeIf { it in 1..1_000_000 } ?: throw ServiceException(400, "Некорректный идентификатор устройства", "INVALID_DEVICE_ID")
+
+private suspend fun ApplicationCall.handleE2eeDevices(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("devices", appJson.encodeToJsonElement(app.e2ee.listOwnDevices(p.id))) })
+}
+
+private suspend fun ApplicationCall.handleE2eeRegister(app: ConvertApp) {
+    val p = auth(app)
+    val deviceId = deviceIdParam()
+    val device = app.e2ee.registerDevice(p.id, deviceId, receive<RegisterE2eeDeviceRequest>())
+    respond(buildJsonObject { put("device", appJson.encodeToJsonElement(device)) })
+}
+
+private suspend fun ApplicationCall.handleE2eePrekeys(app: ConvertApp) {
+    val p = auth(app)
+    val deviceId = deviceIdParam()
+    val device = app.e2ee.addPrekeys(p.id, deviceId, receive<E2eePrekeysRequest>().oneTimePrekeys)
+    respond(buildJsonObject { put("device", appJson.encodeToJsonElement(device)) })
+}
+
+private suspend fun ApplicationCall.handleE2eeRevoke(app: ConvertApp) {
+    val p = auth(app)
+    val deviceId = deviceIdParam()
+    app.e2ee.revokeDevice(p.id, deviceId)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleE2eeBundles(app: ConvertApp) {
+    auth(app)
+    val target = parameters["id"]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "Некорректный пользователь")
+    respond(app.e2ee.bundlesFor(target))
+}
+
+private suspend fun ApplicationCall.handleE2eeHistory(app: ConvertApp) {
+    auth(app)
+    val target = parameters["id"]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "Некорректный пользователь")
+    respond(app.e2ee.historyFor(target))
+}
+
+private suspend fun ApplicationCall.handleE2eeBackupGet(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("backup", app.e2ee.backup(p.id)?.let { appJson.encodeToJsonElement(it) } ?: JsonNull) })
+}
+
+private suspend fun ApplicationCall.handleE2eeBackupPut(app: ConvertApp) {
+    val p = auth(app)
+    val saved = app.e2ee.saveBackup(p.id, receive<E2eeBackupRequest>())
+    respond(buildJsonObject { put("backup", appJson.encodeToJsonElement(saved)) })
+}
+
+private suspend fun ApplicationCall.handleE2eeBackupDelete(app: ConvertApp) {
+    val p = auth(app)
+    app.e2ee.deleteBackup(p.id)
+    respond(OkResponse())
 }
 
 // ---------------------------------------------------------------------------
