@@ -1,0 +1,805 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
+import { useTheme, themes } from '../../contexts/ThemeContext';
+import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
+import { roomsAPI, usersAPI } from '../../utils/api';
+import { toast } from '../ui/sonner';
+import { CvAvatar, CvSegmented, CvSwitch } from './ui';
+import {
+  IconCamera, IconGlobe, IconHardDrive, IconInfo, IconKey, IconLaptop, IconMonitor, IconMoon, IconPalette, IconShield, IconSmartphone, IconSun, IconMessageSquare, IconMic,
+} from '../ui/cv-icons';
+import { User as UserIcon, Mail, LogOut, Trash2, Check, Bell as IconBell } from '../ui/icons';
+import { formatBytes } from '../../contexts/UiPreferencesContext';
+
+type Section =
+  | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
+  | 'chats' | 'appearance' | 'language' | 'devices' | 'calls' | 'storage' | 'about';
+
+const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
+  {
+    group: 'Аккаунт',
+    items: [
+      { key: 'profile', label: 'Мой профиль', icon: <UserIcon /> },
+      { key: 'account', label: 'Аккаунт', icon: <Mail /> },
+      { key: 'privacy', label: 'Конфиденциальность', icon: <IconShield /> },
+      { key: 'security', label: 'Безопасность', icon: <IconKey /> },
+    ],
+  },
+  {
+    group: 'Приложение',
+    items: [
+      { key: 'notifications', label: 'Уведомления', icon: <IconBell /> },
+      { key: 'chats', label: 'Чаты', icon: <IconMessageSquare /> },
+      { key: 'appearance', label: 'Внешний вид', icon: <IconPalette /> },
+      { key: 'language', label: 'Язык', icon: <IconGlobe /> },
+      { key: 'devices', label: 'Устройства и сеансы', icon: <IconSmartphone /> },
+      { key: 'calls', label: 'Звонки и аудио', icon: <IconMic /> },
+      { key: 'storage', label: 'Хранилище', icon: <IconHardDrive /> },
+      { key: 'about', label: 'О приложении', icon: <IconInfo /> },
+    ],
+  },
+];
+
+function Row({ title, desc, children }: { title: string; desc?: string; children?: React.ReactNode }) {
+  return (
+    <div className="cv-row">
+      <div className="cv-row__main">
+        <div className="cv-row__title">{title}</div>
+        {desc && <div className="cv-row__desc">{desc}</div>}
+      </div>
+      {children && <div className="cv-row__control">{children}</div>}
+    </div>
+  );
+}
+
+export function SettingsPanel({ initialSection = 'profile' }: { initialSection?: Section }) {
+  const { user, refreshUser, signout } = useAuth();
+  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { prefs, update, reset } = useUiPreferences();
+  const [section, setSection] = useState<Section>(initialSection);
+
+  useEffect(() => { setSection(initialSection); }, [initialSection]);
+
+  // Ctrl+, / avatar shortcut may request a concrete section (profile, appearance).
+  useEffect(() => {
+    const onRequest = (event: Event) => {
+      const requested = (event as CustomEvent<string>).detail;
+      if (requested) setSection(requested as Section);
+    };
+    window.addEventListener('convert:settings-section', onRequest);
+    return () => window.removeEventListener('convert:settings-section', onRequest);
+  }, []);
+
+  return (
+    <div className="cv-settings">
+      <nav className="cv-settings__nav" aria-label="Разделы настроек">
+        <div className="cv-settings__nav-title">Настройки</div>
+        {NAV.map((group) => (
+          <div key={group.group}>
+            <div className="cv-settings__nav-group">{group.group}</div>
+            {group.items.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={`cv-settings__nav-item ${section === item.key ? 'is-active' : ''}`}
+                aria-current={section === item.key ? 'page' : undefined}
+                onClick={() => setSection(item.key)}
+              >
+                {item.icon}
+                {item.label}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+      <div className="cv-settings__content">
+        <div className="cv-settings__inner">
+          {section === 'profile' && <ProfileSection />}
+          {section === 'account' && <AccountSection />}
+          {section === 'privacy' && <PrivacySection />}
+          {section === 'security' && <SecuritySection />}
+          {section === 'notifications' && <NotificationsSection />}
+          {section === 'chats' && <ChatsSection prefs={prefs} update={update} />}
+          {section === 'appearance' && (
+            <AppearanceSection theme={theme} resolvedTheme={resolvedTheme} setTheme={setTheme} prefs={prefs} update={update} reset={reset} />
+          )}
+          {section === 'language' && <LanguageSection />}
+          {section === 'devices' && <DevicesSection />}
+          {section === 'calls' && <CallsSection />}
+          {section === 'storage' && <StorageSection />}
+          {section === 'about' && <AboutSection />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Heading({ title, desc }: { title: string; desc?: string }) {
+  return (
+    <div className="cv-settings__heading">
+      <div><h2>{title}</h2>{desc && <p>{desc}</p>}</div>
+    </div>
+  );
+}
+
+// ---------- Profile ----------
+function ProfileSection() {
+  const { user, refreshUser } = useAuth();
+  const [displayName, setDisplayName] = useState(user?.display_name || '');
+  const [statusText, setStatusText] = useState(user?.status_text || '');
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDisplayName(user?.display_name || '');
+    setStatusText(user?.status_text || '');
+  }, [user?.id, user?.display_name, user?.status_text]);
+
+  const save = async () => {
+    if (!displayName.trim()) { toast.error('Имя не может быть пустым'); return; }
+    setSaving(true);
+    try {
+      await roomsAPI.updateMe({ displayName: displayName.trim(), statusText: statusText.trim() });
+      await refreshUser();
+      toast.success('Профиль сохранён');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось сохранить профиль');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const upload = async (file?: File | null) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { toast.error('Выберите изображение'); return; }
+    if (file.size > 5 * 1024 * 1024) { toast.error('Аватар не больше 5 МБ'); return; }
+    setUploading(true);
+    try {
+      await usersAPI.uploadAvatar(file);
+      await refreshUser();
+      toast.success('Аватар обновлён');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось загрузить аватар');
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  return (
+    <>
+      <Heading title="Мой профиль" desc="Так вас видят другие пользователи Convert" />
+      <div className="cv-card">
+        <div className="cv-avatar-editor">
+          <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="lg" />
+          <div className="cv-avatar-editor__meta">
+            <div className="cv-avatar-editor__name">{displayName || user?.username}</div>
+            <div className="cv-avatar-editor__sub">@{user?.username} · {roleLabel(user?.role)}</div>
+          </div>
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => upload(e.target.files?.[0])} />
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
+            <IconCamera size={15} /> {uploading ? 'Загрузка…' : 'Изменить'}
+          </button>
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Личные данные</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-name">Отображаемое имя</label>
+            <input id="st-name" className="cv-input" value={displayName} maxLength={64} onChange={(e) => setDisplayName(e.target.value)} placeholder="Как вас называть" />
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-username">Имя пользователя</label>
+            <input id="st-username" className="cv-input" value={`@${user?.username || ''}`} disabled />
+            <span className="cv-field__hint">Логин используется в ссылках и упоминаниях через @ и пока не изменяется.</span>
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-status">Статус</label>
+            <input id="st-status" className="cv-input" value={statusText} maxLength={100} onChange={(e) => setStatusText(e.target.value)} placeholder="Например: «На связи до 18:00»" />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="cv-btn cv-btn--ghost" onClick={() => { setDisplayName(user?.display_name || ''); setStatusText(user?.status_text || ''); }}>Сбросить</button>
+            <button type="button" className="cv-btn cv-btn--primary" onClick={save} disabled={saving}>{saving ? 'Сохраняем…' : 'Сохранить'}</button>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function roleLabel(role?: string) {
+  if (role === 'admin') return 'Администратор';
+  if (role === 'moderator') return 'Модератор';
+  if (role === 'vip') return 'VIP';
+  return 'Участник';
+}
+
+// ---------- Account ----------
+function AccountSection() {
+  const { user, signout } = useAuth();
+  const [email, setEmail] = useState(user?.email || '');
+  const [password, setPassword] = useState('');
+  const [saving, setSaving] = useState(false);
+  const dirty = email.trim().toLowerCase() !== (user?.email || '').toLowerCase();
+
+  const changeEmail = async () => {
+    if (!dirty) return;
+    if (!password) { toast.error('Введите пароль для подтверждения'); return; }
+    setSaving(true);
+    try {
+      await usersAPI.changeEmail(email.trim(), password);
+      setPassword('');
+      toast.success('Email изменён');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось изменить email');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Heading title="Аккаунт" desc="Электронная почта и управление сеансом" />
+      <div className="cv-card">
+        <div className="cv-card__header">Электронная почта</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-email">Email</label>
+            <input id="st-email" type="email" className="cv-input" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-email-pass">Текущий пароль</label>
+            <input id="st-email-pass" type="password" className="cv-input" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" placeholder="Нужен для подтверждения смены email" />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="cv-btn cv-btn--primary" onClick={changeEmail} disabled={saving || !dirty || !password}>{saving ? 'Сохраняем…' : 'Изменить email'}</button>
+          </div>
+        </div>
+      </div>
+      <div className="cv-card cv-card--danger">
+        <div className="cv-card__header">Сеанс</div>
+        <Row title="Выйти из аккаунта" desc="Сессия будет отозвана на этом устройстве. Локальные настройки интерфейса сохранятся.">
+          <button type="button" className="cv-btn cv-btn--danger cv-btn--sm" onClick={() => signout()}><LogOut size={15} /> Выйти</button>
+        </Row>
+      </div>
+      <p className="cv-field__hint">Аккаунт создан {user?.created_at ? new Date(user.created_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'}.</p>
+    </>
+  );
+}
+
+// ---------- Privacy (persisted on the server in profiles) ----------
+function PrivacySection() {
+  const { user, refreshUser } = useAuth();
+  const [lastSeen, setLastSeen] = useState(user?.privacy_last_seen || 'everyone');
+  const [profile, setProfile] = useState(user?.privacy_profile || 'everyone');
+  const [receipts, setReceipts] = useState(user?.privacy_read_receipts !== false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setLastSeen(user?.privacy_last_seen || 'everyone');
+    setProfile(user?.privacy_profile || 'everyone');
+    setReceipts(user?.privacy_read_receipts !== false);
+  }, [user?.id]);
+
+  const save = async (patch: Record<string, unknown>) => {
+    setSaving(true);
+    try {
+      await roomsAPI.updateMe(patch as any);
+      await refreshUser();
+      toast.success('Настройки приватности сохранены');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось сохранить настройки');
+      setLastSeen(user?.privacy_last_seen || 'everyone');
+      setProfile(user?.privacy_profile || 'everyone');
+      setReceipts(user?.privacy_read_receipts !== false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const audience = [
+    { value: 'everyone', label: 'Все' },
+    { value: 'contacts', label: 'Контакты' },
+    { value: 'nobody', label: 'Никто' },
+  ];
+
+  return (
+    <>
+      <Heading title="Конфиденциальность" desc="Настройки сохраняются в вашем профиле на сервере" />
+      <div className="cv-card">
+        <div className="cv-card__header">Кто видит</div>
+        <Row title="Время посещения" desc="Когда вы были в сети: «в сети» или «был(а) недавно»">
+          <CvSegmented value={lastSeen as any} options={audience} label="Кто видит время посещения" onChange={(value) => { setLastSeen(value); if (!saving) save({ privacyLastSeen: value }); }} />
+        </Row>
+        <Row title="Профиль" desc="Отображаемое имя, аватар и статус в поиске и общих чатах">
+          <CvSegmented value={profile as any} options={audience} label="Кто видит профиль" onChange={(value) => { setProfile(value); if (!saving) save({ privacyProfile: value }); }} />
+        </Row>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Сообщения</div>
+        <Row title="Отчёты о прочтении" desc="Если отключить, вы не будете отправлять отметки о прочтении. Собеседники по-прежнему видят доставку.">
+          <CvSwitch checked={receipts} label="Отчёты о прочтении" onChange={(next) => { setReceipts(next); save({ privacyReadReceipts: next }); }} />
+        </Row>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__pad">
+          <div className="cv-field__hint">
+            Блокировка пользователей доступна из их профиля. Публичные чаты видны всем, приватные и групповые — только участникам.
+            Сервер не использует сквозное шифрование: сообщения хранятся на вашем сервере Convert и защищены TLS и правами доступа.
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ---------- Security ----------
+function SecuritySection() {
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (next.length < 8) { toast.error('Новый пароль — минимум 8 символов'); return; }
+    if (next !== confirm) { toast.error('Пароли не совпадают'); return; }
+    if (next === current) { toast.error('Новый пароль должен отличаться от текущего'); return; }
+    setSaving(true);
+    try {
+      await usersAPI.changePassword(current, next);
+      setCurrent(''); setNext(''); setConfirm('');
+      toast.success('Пароль изменён');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось изменить пароль');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <Heading title="Безопасность" desc="Пароль и активные сессии" />
+      <form className="cv-card" onSubmit={submit}>
+        <div className="cv-card__header">Смена пароля</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="sec-cur">Текущий пароль</label>
+            <input id="sec-cur" type="password" className="cv-input" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" required />
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="sec-new">Новый пароль</label>
+            <input id="sec-new" type="password" className="cv-input" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} required />
+            <span className="cv-field__hint">От 8 до 128 символов. Используйте менеджер паролей.</span>
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="sec-confirm">Повторите новый пароль</label>
+            <input id="sec-confirm" type="password" className="cv-input" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="cv-btn cv-btn--primary" disabled={saving || !current || !next || !confirm}>{saving ? 'Сохраняем…' : 'Изменить пароль'}</button>
+          </div>
+        </div>
+      </form>
+      <div className="cv-card">
+        <div className="cv-card__pad cv-field__hint">
+          Пароли хранятся в виде bcrypt-хешей в Supabase Auth и никогда не сохраняются в браузере.
+          Активные устройства и отзыв push-токенов — в разделе «Устройства и сеансы».
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ---------- Notifications ----------
+function NotificationsSection() {
+  const { prefs, update } = useUiPreferences();
+  const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>(
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+  );
+
+  const requestPermission = async () => {
+    if (typeof Notification === 'undefined') return;
+    const result = await Notification.requestPermission();
+    setPermission(result);
+    if (result === 'granted') toast.success('Системные уведомления включены');
+    else toast.error('Браузер не разрешил уведомления');
+  };
+
+  return (
+    <>
+      <Heading title="Уведомления" desc="Звуки, превью и системные оповещения" />
+      <div className="cv-card">
+        <Row title="Звук новых сообщений" desc="Короткий сигнал при входящем сообщении, когда вкладка открыта">
+          <CvSwitch checked={prefs.sounds} label="Звук новых сообщений" onChange={(v) => update('sounds', v)} />
+        </Row>
+        <Row title="Показывать текст сообщения" desc="Отключите, чтобы в уведомлениях отображалось только имя отправителя">
+          <CvSwitch checked={prefs.messagePreview} label="Показывать текст сообщения" onChange={(v) => update('messagePreview', v)} />
+        </Row>
+        <Row title="Системные уведомления браузера" desc={permission === 'granted' ? 'Разрешение выдано' : permission === 'denied' ? 'Запрещено в настройках браузера' : permission === 'unsupported' ? 'Не поддерживается этим браузером' : 'Запросите разрешение, чтобы получать уведомления о новых сообщениях'}>
+          {permission === 'default' ? (
+            <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={requestPermission}>Разрешить</button>
+          ) : (
+            <span className={`cv-badge-soft ${permission === 'granted' ? 'is-ok' : ''}`}>{permission === 'granted' ? 'Включены' : permission === 'denied' ? 'Запрещены' : 'Недоступно'}</span>
+          )}
+        </Row>
+      </div>
+      <p className="cv-field__hint">Отдельные чаты можно отключить: нажмите правой кнопкой по чату в списке → «Отключить уведомления».</p>
+    </>
+  );
+}
+
+// ---------- Chats ----------
+function ChatsSection({ prefs, update }: { prefs: UiPreferences; update: <K extends keyof UiPreferences>(k: K, v: UiPreferences[K]) => void }) {
+  return (
+    <>
+      <Heading title="Чаты" desc="Поведение ввода, медиа и списка переписок" />
+      <div className="cv-card">
+        <div className="cv-card__header">Ввод сообщений</div>
+        <Row title="Отправка по Enter" desc={prefs.enterToSend ? 'Enter отправляет, Shift+Enter переносит строку' : 'Enter переносит строку, Ctrl/⌘+Enter отправляет'}>
+          <CvSwitch checked={prefs.enterToSend} label="Отправка по Enter" onChange={(v) => update('enterToSend', v)} />
+        </Row>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Медиа</div>
+        <Row title="Автозагрузка медиа" desc="Загружать изображения и файлы при открытии чата. При отключении медиа открывается по нажатию.">
+          <CvSwitch checked={prefs.autoDownloadMedia} label="Автозагрузка медиа" onChange={(v) => update('autoDownloadMedia', v)} />
+        </Row>
+        <Row title="Автовоспроизведение видео" desc="Запускать видео без звука при появлении на экране">
+          <CvSwitch checked={prefs.autoplayVideo} label="Автовоспроизведение видео" onChange={(v) => update('autoplayVideo', v)} />
+        </Row>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Список чатов</div>
+        <Row title="Компактный список" desc="Меньше отступов между чатами — больше диалогов на экране">
+          <CvSwitch checked={prefs.compactChats} label="Компактный список" onChange={(v) => update('compactChats', v)} />
+        </Row>
+        <Row title="Показывать статус «в сети»" desc="Зелёный индикатор и время последнего посещения в списке и шапке чата">
+          <CvSwitch checked={prefs.showOnlineStatus} label="Показывать статус в сети" onChange={(v) => update('showOnlineStatus', v)} />
+        </Row>
+      </div>
+    </>
+  );
+}
+
+// ---------- Appearance ----------
+function AppearanceSection({
+  theme, resolvedTheme, setTheme, prefs, update, reset,
+}: {
+  theme: string; resolvedTheme: string; setTheme: (t: any) => void;
+  prefs: UiPreferences; update: <K extends keyof UiPreferences>(k: K, v: UiPreferences[K]) => void; reset: () => void;
+}) {
+  const themeIcon = (value: string) => value === 'light' ? <IconSun /> : value === 'dark' ? <IconMoon /> : <IconMonitor />;
+  return (
+    <>
+      <Heading title="Внешний вид" desc="Тема, размер текста, обои и анимации" />
+      <div className="cv-card">
+        <div className="cv-card__header">Тема · сейчас {resolvedTheme === 'dark' ? 'тёмная' : 'светлая'}</div>
+        <div className="cv-choice-grid">
+          {themes.map((option) => (
+            <button key={option.value} type="button" className={`cv-choice ${theme === option.value ? 'is-active' : ''}`} onClick={() => setTheme(option.value)} aria-pressed={theme === option.value}>
+              {theme === option.value && <Check className="cv-choice__check" />}
+              <span className={`cv-swatch cv-swatch--${option.value}`} />
+              <span className="cv-choice__label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{themeIcon(option.value)}{option.label}</span>
+              <span className="cv-choice__hint">{option.hint}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Читаемость</div>
+        <Row title="Размер текста сообщений">
+          <CvSegmented value={prefs.messageTextSize} label="Размер текста сообщений" onChange={(v) => update('messageTextSize', v)} options={[{ value: 'sm', label: 'Мелкий' }, { value: 'md', label: 'Обычный' }, { value: 'lg', label: 'Крупный' }]} />
+        </Row>
+        <Row title="Масштаб интерфейса" desc="Влияет на все панели и списки">
+          <CvSegmented value={prefs.uiScale} label="Масштаб интерфейса" onChange={(v) => update('uiScale', v)} options={[{ value: 'compact', label: 'Компактный' }, { value: 'normal', label: 'Обычный' }, { value: 'large', label: 'Крупный' }]} />
+        </Row>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Обои чатов</div>
+        <div className="cv-choice-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
+          {([
+            ['dots', 'Точки', 'radial-gradient(circle at 1px 1px, rgba(90,90,120,.28) 1px, transparent 0) 0 0 / 9px 9px, #eef0f7'],
+            ['plain', 'Однотонные', '#eef0f7'],
+            ['dusk', 'Сумерки', 'linear-gradient(160deg, #dcdcff, #eef0f7 50%, #e9dcff)'],
+            ['paper', 'Линии', 'repeating-linear-gradient(0deg, #eef0f7 0 9px, #e2e5ee 9px 10px)'],
+          ] as [UiPreferences['wallpaper'], string, string][]).map(([value, label, bg]) => (
+            <button key={value} type="button" className={`cv-choice ${prefs.wallpaper === value ? 'is-active' : ''}`} onClick={() => update('wallpaper', value)} aria-pressed={prefs.wallpaper === value}>
+              {prefs.wallpaper === value && <Check className="cv-choice__check" />}
+              <span className="cv-swatch" style={{ background: bg }} />
+              <span className="cv-choice__label" style={{ fontSize: 12.5 }}>{label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Движение</div>
+        <Row title="Анимации интерфейса" desc="Плавные переходы, появление сообщений и меню. Системная настройка «Уменьшить движение» всегда учитывается.">
+          <CvSwitch checked={prefs.animations} label="Анимации интерфейса" onChange={(v) => update('animations', v)} />
+        </Row>
+      </div>
+      <div>
+        <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => { reset(); toast.success('Настройки внешнего вида сброшены'); }}>Сбросить настройки внешнего вида</button>
+      </div>
+    </>
+  );
+}
+
+// ---------- Language ----------
+function LanguageSection() {
+  return (
+    <>
+      <Heading title="Язык" desc="Язык интерфейса Convert" />
+      <div className="cv-card">
+        <div className="cv-avatar-editor" style={{ paddingTop: 14 }}>
+          <CvAvatar name="RU" seed="lang-ru" size="sm" />
+          <div className="cv-avatar-editor__meta">
+            <div className="cv-avatar-editor__name" style={{ fontSize: 14 }}>Русский</div>
+            <div className="cv-avatar-editor__sub">Основной язык интерфейса</div>
+          </div>
+          <span className="cv-badge-soft is-ok">Выбран</span>
+        </div>
+      </div>
+      <p className="cv-field__hint">
+        Сейчас интерфейс доступен только на русском языке. Другие языки не переведены, поэтому переключатель не добавляется:
+        мы не показываем неработающие настройки.
+      </p>
+    </>
+  );
+}
+
+// ---------- Devices ----------
+interface DeviceItem { id: string; platform: string; deviceName?: string; hasPushToken: boolean; lastSeenAt: string; createdAt: string; }
+
+function DevicesSection() {
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await usersAPI.getDevices();
+      setDevices(res.devices);
+    } catch (err: any) {
+      setError(err?.message || 'Не удалось загрузить устройства');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { load(); }, []);
+
+  const registerThis = async () => {
+    setBusy(true);
+    try {
+      const ua = navigator.userAgent;
+      const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Браузер';
+      const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Web';
+      await usersAPI.registerDevice('web', `${browser} · ${os}`);
+      toast.success('Это устройство добавлено в список');
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось зарегистрировать устройство');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (device: DeviceItem) => {
+    if (!window.confirm(`Удалить устройство «${device.deviceName || device.platform}»? Push-уведомления на него перестанут приходить.`)) return;
+    try {
+      await usersAPI.removeDevice(device.id);
+      setDevices((prev) => prev.filter((d) => d.id !== device.id));
+      toast.success('Устройство удалено');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось удалить устройство');
+    }
+  };
+
+  const platformIcon = (p: string) => p === 'android' ? <IconSmartphone /> : p === 'windows' ? <IconLaptop /> : <IconMonitor />;
+
+  return (
+    <>
+      <Heading title="Устройства и сеансы" desc="Устройства, на которых выполнен вход, и push-уведомления" />
+      <div className="cv-card">
+        <div className="cv-card__header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <span>Устройства</span>
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={registerThis} disabled={busy}>{busy ? 'Добавляем…' : 'Добавить это устройство'}</button>
+        </div>
+        <div className="cv-card__body">
+          {loading ? (
+            <div className="cv-card__pad"><div className="cv-skeleton" style={{ height: 46 }} /></div>
+          ) : error ? (
+            <div className="cv-card__pad"><div className="cv-error-banner" style={{ margin: 0 }}>{error}<button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={load}>Повторить</button></div></div>
+          ) : devices.length === 0 ? (
+            <div className="cv-empty-inline">Пока нет зарегистрированных устройств. Android и Windows добавляют себя автоматически при входе.</div>
+          ) : (
+            devices.map((device) => (
+              <div key={device.id} className="cv-row">
+                <span className="cv-file-row__icon">{platformIcon(device.platform)}</span>
+                <div className="cv-row__main">
+                  <div className="cv-row__title">{device.deviceName || (device.platform === 'web' ? 'Веб-браузер' : device.platform === 'windows' ? 'Convert для Windows' : device.platform === 'android' ? 'Convert для Android' : 'Устройство')}</div>
+                  <div className="cv-row__desc">
+                    {device.hasPushToken ? 'Push-уведомления подключены' : 'Без push-уведомлений'} · активность {new Date(device.lastSeenAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                </div>
+                <div className="cv-row__control">
+                  <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => remove(device)} aria-label="Удалить устройство"><Trash2 style={{ width: 15, height: 15 }} /></button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+      <p className="cv-field__hint">
+        Список хранит устройства и push-токены. Сессии входа обслуживает Supabase Auth: они автоматически истекают, а смена пароля
+        завершает остальные сеансы. Удаление устройства здесь отключает его push-уведомления.
+      </p>
+    </>
+  );
+}
+
+// ---------- Calls & audio ----------
+function CallsSection() {
+  const [devices, setDevices] = useState<{ mics: MediaDeviceInfo[]; cams: MediaDeviceInfo[]; speakers: MediaDeviceInfo[] }>({ mics: [], cams: [], speakers: [] });
+  const [error, setError] = useState<string | null>(null);
+  const saved = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem('convert-call-devices') || '{}'); } catch { return {}; }
+  }, []);
+  const [mic, setMic] = useState(saved.mic || '');
+  const [cam, setCam] = useState(saved.cam || '');
+  const [speaker, setSpeaker] = useState(saved.speaker || '');
+
+  const refresh = async () => {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) { setError('Браузер не поддерживает список устройств'); return; }
+      const list = await navigator.mediaDevices.enumerateDevices();
+      setDevices({
+        mics: list.filter((d) => d.kind === 'audioinput'),
+        cams: list.filter((d) => d.kind === 'videoinput'),
+        speakers: list.filter((d) => d.kind === 'audiooutput'),
+      });
+      setError(null);
+    } catch (err: any) {
+      setError('Не удалось получить список устройств. Разрешите доступ к микрофону и камере.');
+    }
+  };
+
+  useEffect(() => { refresh(); }, []);
+
+  const save = (patch: { mic?: string; cam?: string; speaker?: string }) => {
+    const next = { mic, cam, speaker, ...patch };
+    setMic(next.mic); setCam(next.cam); setSpeaker(next.speaker);
+    localStorage.setItem('convert-call-devices', JSON.stringify(next));
+    toast.success('Устройство по умолчанию сохранено');
+  };
+
+  return (
+    <>
+      <Heading title="Звонки и аудио" desc="Устройства по умолчанию для аудио- и видеозвонков" />
+      {error && <div className="cv-error-banner" style={{ margin: 0 }}>{error}</div>}
+      <div className="cv-card">
+        <div className="cv-card__header">Устройства по умолчанию</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="call-mic">Микрофон</label>
+            <select id="call-mic" className="cv-select" value={mic} onChange={(e) => save({ mic: e.target.value })}>
+              <option value="">По умолчанию (система)</option>
+              {devices.mics.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Микрофон ${i + 1}`}</option>)}
+            </select>
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="call-cam">Камера</label>
+            <select id="call-cam" className="cv-select" value={cam} onChange={(e) => save({ cam: e.target.value })}>
+              <option value="">По умолчанию (система)</option>
+              {devices.cams.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Камера ${i + 1}`}</option>)}
+            </select>
+          </div>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="call-speaker">Устройство вывода звука</label>
+            <select id="call-speaker" className="cv-select" value={speaker} onChange={(e) => save({ speaker: e.target.value })}>
+              <option value="">По умолчанию (система)</option>
+              {devices.speakers.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `Динамик ${i + 1}`}</option>)}
+            </select>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={refresh}>Обновить список</button>
+          </div>
+        </div>
+      </div>
+      <p className="cv-field__hint">
+        Выбранные устройства применяются при старте нового звонка. Во время звонка микрофон, камеру и динамик можно переключить
+        прямо на экране вызова. Список устройств становится понятнее после первого разрешения на доступ к камере и микрофону.
+      </p>
+    </>
+  );
+}
+
+// ---------- Storage ----------
+function StorageSection() {
+  const [usage, setUsage] = useState<{ used?: number; quota?: number } | null>(null);
+  const [localSize, setLocalSize] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  const measure = async () => {
+    let size = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key) size += (localStorage.getItem(key) || '').length + key.length;
+    }
+    setLocalSize(size * 2);
+    try {
+      if (navigator.storage?.estimate) setUsage(await navigator.storage.estimate());
+    } catch { /* optional */ }
+  };
+  useEffect(() => { measure(); }, []);
+
+  const clearCaches = async () => {
+    setBusy(true);
+    try {
+      localStorage.removeItem('convert-message-cache');
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((key) => caches.delete(key)));
+      }
+      toast.success('Кэш очищен. Сессия и настройки сохранены.');
+      await measure();
+    } catch {
+      toast.error('Не удалось очистить кэш');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Heading title="Хранилище" desc="Данные, которые Convert хранит на этом устройстве" />
+      <div className="cv-card">
+        <Row title="Настройки и сессия в браузере" desc="Токены входа, выбранная тема и локальные параметры интерфейса" >
+          <span className="cv-badge-soft">{formatBytes(localSize)}</span>
+        </Row>
+        <Row title="Кэш браузера" desc="Изображения и другие ресурсы, сохранённые для быстрой загрузки">
+          <span className="cv-badge-soft">{usage?.used !== undefined ? formatBytes(usage.used) : '—'}</span>
+        </Row>
+        <Row title="Очистить кэш" desc="Медиа будет загружено заново. История чатов хранится на сервере и не пострадает.">
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={clearCaches} disabled={busy}><Trash2 style={{ width: 15, height: 15 }} /> Очистить</button>
+        </Row>
+      </div>
+      <p className="cv-field__hint">Файлы и сообщения хранятся на сервере. Локально остаются только настройки и кэш для ускорения работы.</p>
+    </>
+  );
+}
+
+// ---------- About ----------
+function AboutSection() {
+  return (
+    <>
+      <Heading title="О приложении" desc="Convert — кроссплатформенный мессенджер" />
+      <div className="cv-card">
+        <div className="cv-avatar-editor" style={{ paddingTop: 16 }}>
+          <span className="cv-rail__logo" style={{ margin: 0, width: 48, height: 48, borderRadius: 15 }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" /></svg>
+          </span>
+          <div className="cv-avatar-editor__meta">
+            <div className="cv-avatar-editor__name">Convert 2.0</div>
+            <div className="cv-avatar-editor__sub">Веб-версия · единый аккаунт с Android и Windows</div>
+          </div>
+        </div>
+      </div>
+      <div className="cv-card">
+        <Row title="Версия" desc="Сборка веб-клиента"><span className="cv-badge-soft">2.0.0</span></Row>
+        <Row title="Сервер" desc="Адрес API, к которому подключён клиент"><span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{import.meta.env.VITE_API_URL || window.location.origin}</span></Row>
+        <Row title="Шифрование" desc="Трафик защищён TLS, приватные чаты доступны только участникам. Сквозного шифрования (E2EE) в Convert нет — сервер видит содержимое сообщений для поиска и модерации." />
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__pad cv-field__hint">
+          Горячие клавиши: Ctrl/⌘+K — поиск, Ctrl/⌘+N — новый чат, Ctrl/⌘+, — настройки, Ctrl/⌘+F — поиск в открытом чате, Esc — закрыть панель или диалог.
+        </div>
+      </div>
+    </>
+  );
+}

@@ -208,9 +208,13 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
-  const [selectedCam, setSelectedCam] = useState('');
-  const [selectedMic, setSelectedMic] = useState('');
-  const [selectedSpeaker, setSelectedSpeaker] = useState('');
+  // Preferred devices are chosen in Settings → Звонки и аудио and applied to every new call.
+  const savedDevices = (() => {
+    try { return JSON.parse(localStorage.getItem('convert-call-devices') || '{}'); } catch { return {}; }
+  })();
+  const [selectedCam, setSelectedCam] = useState(savedDevices.cam || '');
+  const [selectedMic, setSelectedMic] = useState(savedDevices.mic || '');
+  const [selectedSpeaker, setSelectedSpeaker] = useState(savedDevices.speaker || '');
   const isVideo = active.call.kind === 'video';
 
   useEffect(() => {

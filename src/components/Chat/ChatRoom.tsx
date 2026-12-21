@@ -17,15 +17,22 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { toast } from '../ui/sonner';
 import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video } from '../ui/icons';
+import { IconInfo } from '../ui/cv-icons';
+import { CvAvatar, CvMenu, formatDayLabel, formatLastSeen } from '../Shell/ui';
 
 interface ChatRoomProps {
   room: Room;
   onBack: () => void;
   onUserClick?: (userId: string) => void;
   onOpenFriends?: () => void;
+  /** Opens the right-hand chat info panel. */
+  onToggleInfo?: () => void;
+  infoOpen?: boolean;
+  /** Called after actions that change conversation data (pin, leave, etc.). */
+  onRoomChanged?: () => void;
 }
 
-export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFriends }: ChatRoomProps) {
+export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFriends, onToggleInfo, infoOpen, onRoomChanged }: ChatRoomProps) {
   const { user, godModeEnabled } = useAuth();
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
@@ -54,6 +61,22 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const [lastReadMessageId, setLastReadMessageId] = useState<string | null>(null);
   const [showNewMessagesDivider, setShowNewMessagesDivider] = useState(false);
+  const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Ctrl/Cmd+F opens in-chat search; Escape closes the search bar.
+  useEffect(() => {
+    const openSearch = () => {
+      setShowSearch(true);
+      setTimeout(() => searchInputRef.current?.focus(), 30);
+    };
+    window.addEventListener('convert:find-in-chat', openSearch);
+    return () => window.removeEventListener('convert:find-in-chat', openSearch);
+  }, []);
+
+  useEffect(() => {
+    if (showSearch) setTimeout(() => searchInputRef.current?.focus(), 30);
+  }, [showSearch]);
 
   const handleForwardMessages = (message: Message) => {
     setForwardingMessage(message);
@@ -364,6 +387,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   };
 
   const handleLeaveRoom = async () => {
+    // parent list is refreshed after leaving through onRoomChanged
     try {
       // Проверяем, это Азкабан и пользователь забанен
       const isAzkaban = room.name === '🔒 Азкабан';
@@ -373,6 +397,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       }
       
       await roomsAPI.leave(room.id);
+      onRoomChanged?.();
       onBack();
     } catch (error: any) {
       console.error('Ошибка выхода:', error);
@@ -565,61 +590,80 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     return <RoomManagement room={currentRoom} onBack={() => setShowRoomManagement(false)} />;
   }
 
+  const filteredCount = searchQuery.trim()
+    ? messages.filter((msg) => msg && (
+        msg.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        msg.sender_username.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (msg.sender_display_name || '').toLowerCase().includes(searchQuery.toLowerCase())
+      )).length
+    : messages.length;
+
+  const chatTitle = room.type === 'dm' && dmOtherUser
+    ? ((dmOtherUser as any).display_name || dmOtherUser.username)
+    : (currentRoom.name || room.name);
+
   return (
-    <div className="h-full flex flex-col bg-gradient-to-br from-background via-background/95 to-background/90">
-      {/* Header - Sticky */}
-      <div className="sticky top-0 z-30 border-b px-4 py-4 flex items-center justify-between bg-background/80 backdrop-blur-xl supports-[backdrop-filter]:bg-background/60 shadow-sm transition-colors">
-        <div className="flex items-center gap-3">
-          <Button 
-            variant="ghost" 
-            size="icon" 
-            onClick={onBack}
-            disabled={isAzkaban && isBanned}
-            title={isAzkaban && isBanned ? 'Вы не можете покинуть Азкабан, пока забанены' : 'Назад'}
-          >
-            <ArrowLeft className="w-5 h-5 transition-transform duration-200 hover:-translate-x-0.5" />
-          </Button>
-          <div>
+    <div className="cv-chat h-full flex flex-col">
+      {/* Header */}
+      <div className="cv-chat__header sticky top-0 z-30 flex items-center justify-between gap-2">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={onBack}
+          disabled={isAzkaban && isBanned}
+          className="cv-mobile-back cv-icon-btn"
+          title={isAzkaban && isBanned ? 'Вы не можете покинуть Азкабан, пока забанены' : 'Назад'}
+          aria-label="Назад к списку чатов"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </Button>
+        <button
+          type="button"
+          className="cv-chat__identity"
+          onClick={() => onToggleInfo?.()}
+          title="Информация о чате"
+          aria-label="Открыть информацию о чате"
+        >
+          <CvAvatar
+            name={chatTitle}
+            src={room.type === 'dm' ? dmOtherUser?.avatar_url : currentRoom.avatar_url}
+            seed={room.type === 'dm' ? (dmOtherUser?.id || room.id) : room.id}
+            group={room.type !== 'dm'}
+            online={room.type === 'dm' && Boolean(dmOtherUser && (dmOtherUser as any).status === 'online')}
+          />
+          <span className="cv-chat__identity-text">
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
-              {room.type === 'dm' && dmOtherUser 
-                ? ((dmOtherUser as any).display_name || dmOtherUser.username)
-                : room.name}
-              {room.isGodMode && (
-                <Badge variant="secondary" className="text-xs animate-pulse">Режим наблюдения</Badge>
-              )}
-              {/* Отображение меншенов через '@' */}
+              <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{chatTitle}</span>
+              {room.isGodMode && <Badge variant="secondary" className="text-xs">Режим наблюдения</Badge>}
               {unreadMentions > 0 && !room.isGodMode && (
-                <Badge variant="default" className="bg-red-500 text-white border-2 border-red-600 flex items-center gap-1 text-xs">
-                  <AtSign className="w-3 h-3" />
-                  {unreadMentions}
-                </Badge>
+                <Badge variant="default" className="flex items-center gap-1 text-xs"><AtSign className="w-3 h-3" />{unreadMentions}</Badge>
               )}
             </h2>
-            {room.type === 'dm' ? (
-              <p className="text-sm text-muted-foreground">
-                Личные сообщения
-              </p>
-            ) : (
-              <button
-                onClick={() => {
-                  loadRoomMembers();
-                  setShowMembersModal(true);
-                }}
-                className="text-sm text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
-              >
-                {room.members.length} участников • {room.type === 'public' ? 'Публичная' : 'Приватная'}
-              </button>
-            )}
-          </div>
-        </div>
+            <span className={`cv-chat__sub ${room.type === 'dm' && dmOtherUser && (dmOtherUser as any).status === 'online' ? 'is-online' : ''}`}>
+              {room.type === 'dm' ? (
+                <>
+                  {dmOtherUser && (dmOtherUser as any).status === 'online' && <span className="cv-online-dot" />}
+                  {dmOtherUser ? formatLastSeen((dmOtherUser as any).last_activity || (dmOtherUser as any).last_seen_at, (dmOtherUser as any).status === 'online') : 'Личные сообщения'}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(event) => { event.stopPropagation(); loadRoomMembers(); setShowMembersModal(true); }}
+                  className="hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0 font-inherit"
+                  style={{ color: 'inherit', font: 'inherit' }}
+                >
+                  {room.members.length} участников · {room.type === 'public' ? 'публичный чат' : room.is_favorites ? 'избранное' : 'приватный чат'}
+                </button>
+              )}
+            </span>
+          </span>
+        </button>
 
-        <div className="flex gap-2">
+        <div className="cv-chat__actions flex gap-1">
           {room.type === 'private' && !room.isGodMode && (
             <Dialog open={showInvite} onOpenChange={setShowInvite}>
               <DialogTrigger asChild>
-                <Button variant="outline" size="icon">
-                  <UserPlus className="w-4 h-4" />
-                </Button>
+                <button type="button" className="cv-header-btn" title="Пригласить участника" aria-label="Пригласить участника"><UserPlus className="w-4 h-4" /></button>
               </DialogTrigger>
               <DialogContent>
                 <DialogHeader>
@@ -635,22 +679,14 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                     />
                     <Button onClick={handleSearchUsers}>Найти</Button>
                   </div>
-
                   <div className="space-y-2">
                     {searchResults.map((searchUser) => (
-                      <div
-                        key={searchUser.id}
-                        className="flex items-center justify-between p-2 border rounded"
-                      >
+                      <div key={searchUser.id} className="flex items-center justify-between p-2 border rounded">
                         <div>
                           <p>{searchUser.username}</p>
-                          <p className="text-sm text-muted-foreground">{searchUser.email}</p>
+                          <p className="text-sm text-muted-foreground">{searchUser.display_name || ''}</p>
                         </div>
-                        <Button
-                          size="sm"
-                          onClick={() => handleInviteUser(searchUser.id)}
-                          disabled={room.members.includes(searchUser.id)}
-                        >
+                        <Button size="sm" onClick={() => handleInviteUser(searchUser.id)} disabled={room.members.includes(searchUser.id)}>
                           {room.members.includes(searchUser.id) ? 'В комнате' : 'Пригласить'}
                         </Button>
                       </div>
@@ -661,103 +697,90 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             </Dialog>
           )}
 
-          <Button
-            variant="outline"
-            size="icon"
+          <button
+            type="button"
+            className="cv-header-btn"
             title="Аудиозвонок"
+            aria-label="Начать аудиозвонок"
             onClick={() => startCall(room.id, currentRoom.name || room.name, 'audio')}
             disabled={room.isGodMode || Boolean(user?.banned)}
           >
             <Phone className="w-4 h-4" />
-          </Button>
-
-          <Button
-            variant="outline"
-            size="icon"
+          </button>
+          <button
+            type="button"
+            className="cv-header-btn"
             title="Видеозвонок"
+            aria-label="Начать видеозвонок"
             onClick={() => startCall(room.id, currentRoom.name || room.name, 'video')}
             disabled={room.isGodMode || Boolean(user?.banned)}
           >
             <Video className="w-4 h-4" />
-          </Button>
-
-          <Button
-            variant="outline"
-            size="icon"
+          </button>
+          <button
+            type="button"
+            className={`cv-header-btn ${showSearch ? 'is-active' : ''}`}
+            title="Поиск в чате (Ctrl+F)"
+            aria-label="Поиск в чате"
             onClick={() => setShowSearch(!showSearch)}
           >
             <Search className="w-4 h-4" />
-          </Button>
-
+          </button>
           {!room.isGodMode && (
-            <Popover open={showRoomOptions} onOpenChange={setShowRoomOptions}>
-              <PopoverTrigger asChild>
-                <Button variant="outline" size="icon">
-                  <MoreVertical className="w-4 h-4" />
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent className="w-56 p-2" align="end">
-                <div className="space-y-1">
-                  {/* Меню для забаненных в Азкабане */}
-                  {isAzkaban && isBanned && (
-                    <>
-                      {onOpenFriends && (
-                        <Button
-                          variant="ghost"
-                          className="w-full justify-start"
-                          onClick={() => {
-                            setShowRoomOptions(false);
-                            if (onOpenFriends) onOpenFriends();
-                          }}
-                        >
-                          <MessageCircle className="w-4 h-4 mr-2" />
-                          Личные сообщения
-                        </Button>
-                      )}
-                    </>
-                  )}
-                  
-                  {/* Управление комнатой для модераторов (только не в Азкабане) */}
-                  {(canModerate || isCreator) && !isAzkaban && (
-                    <Button
-                      variant="ghost"
-                      className="w-full justify-start"
-                      onClick={() => {
-                        setShowRoomOptions(false);
-                        setShowRoomManagement(true);
-                      }}
-                    >
-                      <Settings className="w-4 h-4 mr-2" />
-                      Управление комнатой
-                    </Button>
-                  )}
-                  
-                  {/* Покинуть комнату (НЕ показываем в Азкабане для забаненных) */}
-                  {canLeaveRoom && (
-                    <Button
-                      variant="ghost"
-                      className="w-full justify-start text-destructive hover:text-destructive hover:bg-destructive/10"
-                      onClick={() => {
-                        setShowRoomOptions(false);
-                        handleLeaveRoom();
-                      }}
-                    >
-                      <LogOut className="w-4 h-4 mr-2" />
-                      Покинуть чат
-                    </Button>
-                  )}
-                </div>
-              </PopoverContent>
-            </Popover>
+            <>
+              <button
+                type="button"
+                className="cv-header-btn"
+                title="Ещё"
+                aria-label="Дополнительные действия"
+                aria-haspopup="menu"
+                onClick={(event) => {
+                  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+                  setMoreMenu({ x: rect.right - 220, y: rect.bottom + 6 });
+                }}
+              >
+                <MoreVertical className="w-4 h-4" />
+              </button>
+              {moreMenu && (
+                <CvMenu
+                  x={moreMenu.x}
+                  y={moreMenu.y}
+                  onClose={() => setMoreMenu(null)}
+                  items={[
+                    ...(onOpenFriends ? [{ label: 'Друзья и контакты', icon: <MessageCircle className="w-4 h-4" />, onClick: onOpenFriends }] : []),
+                    ...((canModerate || isCreator) && !isAzkaban ? [{ label: 'Управление чатом', icon: <Settings className="w-4 h-4" />, onClick: () => setShowRoomManagement(true) }] : []),
+                    ...(onToggleInfo ? [{ label: infoOpen ? 'Скрыть информацию' : 'Информация о чате', icon: <IconInfo className="w-4 h-4" />, onClick: () => onToggleInfo() }] : []),
+                    ...(canLeaveRoom ? [{ label: room.type === 'dm' ? 'Удалить чат из списка' : 'Покинуть чат', icon: <LogOut className="w-4 h-4" />, danger: true, separatorBefore: true, onClick: handleLeaveRoom }] : []),
+                  ]}
+                />
+              )}
+            </>
+          )}
+          {onToggleInfo && (
+            <button
+              type="button"
+              className={`cv-header-btn ${infoOpen ? 'is-active' : ''}`}
+              title="Информация о чате"
+              aria-label="Информация о чате"
+              onClick={() => onToggleInfo()}
+            >
+              <IconInfo className="w-4 h-4" />
+            </button>
           )}
         </div>
       </div>
 
       {/* Pinned Message - Sticky */}
       {pinnedMessage && (
-        <div className="sticky top-[73px] z-20 border-b p-3 bg-yellow-50 dark:bg-yellow-950/20 flex items-center justify-between">
+        <div className="cv-pinned sticky top-[64px] z-20" onClick={() => {
+          const el = document.getElementById(`message-${pinnedMessage.id}`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el?.classList.add('highlight-message');
+          setTimeout(() => el?.classList.remove('highlight-message'), 1700);
+        }}>
+          <span className="cv-pinned__bar" />
           <div className="flex items-center gap-2 flex-1 min-w-0">
-            <Pin className="w-4 h-4 text-yellow-600 flex-shrink-0" />
+            <Pin className="w-3.5 h-3.5 text-primary flex-shrink-0" />
             <div className="flex-1 min-w-0">
               <p className="text-sm truncate">
                 <span className="text-muted-foreground">{pinnedMessage.sender_display_name || pinnedMessage.sender_username}: </span>
@@ -809,22 +832,29 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             </div>
           </div>
           {user && ['admin', 'moderator', 'vip'].includes(user.role) && (
-            <Button variant="ghost" size="sm" onClick={handleUnpinMessage}>
+            <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={(event) => { event.stopPropagation(); handleUnpinMessage(); }}>
               Открепить
-            </Button>
+            </button>
           )}
         </div>
       )}
 
       {/* Search Bar - Sticky */}
       {showSearch && (
-        <div className="sticky top-[73px] z-20 border-b px-4 py-3 bg-muted/60 backdrop-blur-md">
-          <Input
+        <div className="cv-searchbar sticky top-[64px] z-20">
+          <Search className="w-4 h-4 text-muted-foreground" />
+          <input
+            ref={searchInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Поиск по сообщениям..."
-            className="bg-background/80 border-border/60 focus-visible:ring-primary/60 transition-colors"
+            placeholder="Поиск по сообщениям в этом чате…"
+            aria-label="Поиск по сообщениям"
+            onKeyDown={(e) => { if (e.key === 'Escape') { setShowSearch(false); setSearchQuery(''); } }}
           />
+          {searchQuery && <span className="text-xs text-muted-foreground whitespace-nowrap">{filteredCount} совп.</span>}
+          <button type="button" className="cv-icon-btn" style={{ width: 30, height: 30 }} onClick={() => { setShowSearch(false); setSearchQuery(''); }} aria-label="Закрыть поиск">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
         </div>
       )}
 
@@ -832,15 +862,21 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       <div className="flex-1 relative">
         <div
           ref={messagesContainerRef}
-          className="absolute inset-0 overflow-y-auto p-4 space-y-1 lg:space-y-1.5 bg-gradient-to-b from-background/40 via-background/70 to-background/95"
+          className="cv-messages absolute inset-0 overflow-y-auto p-4 space-y-1 lg:space-y-1.5"
         >
           {loading ? (
-            <div className="flex items-center justify-center h-full">
-              Загрузка сообщений...
+            <div className="mx-auto w-full max-w-2xl flex flex-col gap-3 pt-4">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <div key={i} className={`flex ${i % 2 ? 'justify-end' : 'justify-start'}`}>
+                  <div className="cv-skeleton" style={{ height: i % 3 === 0 ? 54 : 38, width: `${38 + ((i * 13) % 28)}%`, borderRadius: 16 }} />
+                </div>
+              ))}
             </div>
           ) : messages.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-muted-foreground">
-              Нет сообщений. Начните общение!
+            <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2 text-center">
+              <div className="cv-empty-list__icon"><MessageCircle /></div>
+              <strong className="text-foreground">Пока пусто</strong>
+              <span className="text-sm">Напишите первое сообщение — оно появится здесь.</span>
             </div>
           ) : (
             <>
@@ -864,8 +900,14 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                                        lastReadMessageId && 
                                        prevMessage?.id === lastReadMessageId;
                   
+                  const prevForDay = index > 0 ? messages[index - 1] : null;
+                  const showDayDivider = !searchQuery && (!prevForDay || new Date(prevForDay.created_at).toDateString() !== new Date(message.created_at).toDateString());
+
                   return (
                     <React.Fragment key={message.id}>
+                      {showDayDivider && (
+                        <div className="cv-day-divider"><span>{formatDayLabel(message.created_at)}</span></div>
+                      )}
                       {isFirstUnread && (
                         <div className="sticky top-0 z-10 flex items-center gap-2 my-2 py-2 bg-background/95 backdrop-blur-sm border-y border-primary/30">
                           <div className="flex-1 h-px bg-primary/30"></div>
@@ -953,8 +995,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         </div>
       </div>
 
-      {/* Input - Закреплен внизу */}
-      <div className="sticky bottom-0 z-20 bg-background border-t">
+      {/* Composer */}
+      <div className="cv-composer sticky bottom-0 z-20 border-t">
         {isBanned && !isAzkaban ? (
           <div className="p-4 bg-destructive/10 text-center">
             <p className="text-destructive">Вы заблокированы и находитесь в Азкабане</p>

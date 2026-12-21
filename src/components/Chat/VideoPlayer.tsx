@@ -6,9 +6,11 @@ import { fixMediaUrl } from '../../utils/urlFix';
 
 interface VideoPlayerProps {
   src: string;
+  /** Autoplay muted preview (Settings → Чаты → Автовоспроизведение видео). */
+  autoPlay?: boolean;
 }
 
-export function VideoPlayer({ src }: VideoPlayerProps) {
+export function VideoPlayer({ src, autoPlay = false }: VideoPlayerProps) {
   // Исправляем URL перед использованием
   const fixedSrc = useMemo(() => fixMediaUrl(src), [src]);
   const [showFullscreen, setShowFullscreen] = useState(false);
@@ -53,7 +55,8 @@ export function VideoPlayer({ src }: VideoPlayerProps) {
           src={fixedSrc}
           loop
           muted={isMuted}
-          autoPlay={false}
+          autoPlay={autoPlay}
+          playsInline
           className="w-full h-full rounded-full object-cover cursor-pointer"
           onClick={handleVideoClick}
           onPlay={() => setIsPlaying(true)}

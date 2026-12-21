@@ -173,4 +173,52 @@ describe('Convert Web API adapter', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Нет доступа к чату', code: 'FORBIDDEN' }, 403));
     await expect(messagesAPI.get('c1')).rejects.toThrow('Нет доступа к чату');
   });
-});
+
+  it('maps per-user chat preferences (pin, archive, draft) and sends them to the preferences endpoint', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      conversation: {
+        id: 'c1', type: 'group', name: 'Команда', createdBy: 'me-id', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        memberIds: ['me-id', 'u2'], isPinned: true, isArchived: false, pinnedAt: '2026-12-21T10:00:00Z', draft: 'черновик', isMuted: true,
+      },
+    }));
+    const res = await roomsAPI.setPreferences('c1', { pinned: true, draft: 'черновик' });
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/conversations\/c1\/preferences$/);
+    expect(fetchMock.mock.calls[0][1].method).toBe('PATCH');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ pinned: true, draft: 'черновик' });
+    expect(res.room.is_pinned).toBe(true);
+    expect(res.room.is_archived).toBe(false);
+    expect(res.room.is_muted).toBe(true);
+    expect(res.room.draft).toBe('черновик');
+  });
+
+  it('strips the legacy star emoji from the favorites title and exposes member details', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      conversations: [{
+        id: 'fav1', type: 'private', name: '⭐ Избранное', createdBy: 'me-id', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+        isFavorites: true, memberIds: ['me-id'],
+        members: [{ userId: 'me-id', username: 'alice', displayName: 'Алиса', role: 'owner', isOnline: true }],
+      }],
+    }));
+    const { rooms } = await roomsAPI.getAll();
+    expect(rooms[0].name).toBe('Избранное');
+    expect(rooms[0].is_favorites).toBe(true);
+    expect(rooms[0].members_info?.[0]).toMatchObject({ user_id: 'me-id', role: 'owner', is_online: true });
+  });
+
+  it('lists and removes devices through the API', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ devices: [{ id: 'd1', platform: 'web', deviceName: 'Chrome · macOS', hasPushToken: false, lastSeenAt: '2026-12-21T10:00:00Z', createdAt: '2026-12-21T09:00:00Z' }] }));
+    const { devices } = await usersAPI.getDevices();
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/devices$/);
+    expect(devices).toHaveLength(1);
+    expect(devices[0].deviceName).toBe('Chrome · macOS');
+    fetchMock.mockResolvedValueOnce(jsonResponse({ success: true }));
+    await usersAPI.removeDevice('d1');
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/v1\/devices\/d1$/);
+    expect(fetchMock.mock.calls[1][1].method).toBe('DELETE');
+  });
+
+  it('turns 429 responses into a friendly rate-limit message', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Too many requests' }, 429));
+    await expect(roomsAPI.getAll()).rejects.toThrow('Слишком много запросов');
+  });
+})

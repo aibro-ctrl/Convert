@@ -12,6 +12,7 @@ import { toast } from '../ui/sonner';
 import { compressImage, compressAudio, compressVideo } from '../../utils/imageCompression';
 import { CustomEmojiPicker } from './CustomEmojiPicker';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
+import { useUiPreferences } from '../../contexts/UiPreferencesContext';
 import { decryptMessageContent } from '../../utils/messageEncryption';
 import { usersAPI, User } from '../../utils/api';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
@@ -27,6 +28,7 @@ interface MessageInputProps {
 }
 
 export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit }: MessageInputProps) {
+  const { prefs: uiPrefs } = useUiPreferences();
   const [content, setContent] = useState('');
   const sessionCrypto = useSessionCrypto();
   
@@ -236,8 +238,14 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     }
 
     if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
+      // Enter sends by default; when disabled in Settings, Ctrl/Cmd+Enter sends instead.
+      const sendNow = uiPrefs.enterToSend
+        ? !e.ctrlKey && !e.metaKey && !e.altKey
+        : (e.ctrlKey || e.metaKey);
+      if (sendNow) {
+        e.preventDefault();
+        handleSend();
+      }
     }
   };
 

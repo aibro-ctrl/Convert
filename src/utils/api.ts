@@ -46,6 +46,10 @@ export interface User {
   };
   privacy_last_seen?: string;
   privacy_profile?: string;
+  status_text?: string;
+  privacy_read_receipts?: boolean;
+  settings?: Record<string, any>;
+  last_seen_at?: string;
 }
 
 export interface Room {
@@ -77,6 +81,25 @@ export interface Room {
   deleted?: boolean;
   description?: string;
   member_roles?: Record<string, string>;
+  avatar_url?: string;
+  is_pinned?: boolean;
+  is_archived?: boolean;
+  is_muted?: boolean;
+  pinned_at?: string;
+  archived_at?: string;
+  draft?: string;
+  other_user_id?: string;
+  other_user_online?: boolean;
+  other_user_last_seen?: string;
+  other_user_status?: string;
+  members_info?: Array<{
+    user_id: string;
+    username: string;
+    display_name?: string;
+    avatar_url?: string;
+    role: string;
+    is_online?: boolean;
+  }>;
 }
 
 export interface Message {
@@ -97,6 +120,16 @@ export interface Message {
   edited?: boolean;
   edited_at?: string;
   deleted?: boolean;
+  read_by?: string[];
+  reply_preview?: string;
+  forwarded_from?: string;
+  attachments?: Array<{
+    id: string;
+    file_name: string;
+    content_type: string;
+    size_bytes: number;
+    url?: string;
+  }>;
 }
 
 interface LegacyPoll {
@@ -146,6 +179,10 @@ function legacyUser(raw: any): User {
     privacySettings: privacy,
     privacy_last_seen: raw.privacyLastSeen,
     privacy_profile: raw.privacyProfile,
+    status_text: raw.statusText ?? raw.status_text,
+    privacy_read_receipts: raw.privacyReadReceipts ?? raw.privacy_read_receipts,
+    settings: settings,
+    last_seen_at: raw.lastSeenAt ?? raw.last_seen_at,
   };
 }
 
@@ -178,6 +215,16 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
     edited: raw.editedAt != null || raw.edited === true,
     edited_at: raw.editedAt ?? raw.edited_at,
     deleted: raw.deleted === true,
+    read_by: raw.readBy || [],
+    reply_preview: raw.replyToPreview ?? undefined,
+    forwarded_from: raw.forwardedFromId ?? undefined,
+    attachments: (raw.attachments || []).map((a: any) => ({
+      id: a.id,
+      file_name: a.fileName,
+      content_type: a.contentType,
+      size_bytes: a.sizeBytes,
+      url: a.url,
+    })),
   };
 }
 
@@ -192,7 +239,7 @@ function legacyRoom(raw: any, myId: string): Room {
   const last = raw.lastMessage ?? raw.last_message;
   return {
     id: raw.id,
-    name: raw.name || (raw.type === 'direct' ? 'Личный чат' : 'Чат'),
+    name: (raw.name || (raw.type === 'direct' ? 'Личный чат' : 'Чат')).replace(/^⭐\s*/, ''),
     type: roomType(raw),
     created_by: raw.createdBy ?? raw.created_by ?? '',
     created_at: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
@@ -221,6 +268,29 @@ function legacyRoom(raw: any, myId: string): Room {
     description: raw.description,
     member_roles: raw.members
       ? Object.fromEntries(raw.members.map((m: any) => [m.userId, m.role]))
+      : undefined,
+    avatar_url: raw.avatarUrl ?? undefined,
+    is_pinned: Boolean(raw.isPinned),
+    is_archived: Boolean(raw.isArchived),
+    is_muted: Boolean(raw.isMuted),
+    pinned_at: raw.pinnedAt ?? undefined,
+    archived_at: raw.archivedAt ?? undefined,
+    draft: raw.draft ?? undefined,
+    other_user_id: raw.otherUser?.id,
+    other_user_online: raw.otherUser?.status === 'online' || raw.otherUser?.lastSeenAt
+      ? new Date(raw.otherUser?.lastSeenAt ?? 0).getTime() > Date.now() - 3 * 60 * 1000
+      : undefined,
+    other_user_last_seen: raw.otherUser?.lastSeenAt ?? undefined,
+    other_user_status: raw.otherUser?.statusText ?? undefined,
+    members_info: raw.members
+      ? raw.members.map((m: any) => ({
+          user_id: m.userId,
+          username: m.username,
+          display_name: m.displayName,
+          avatar_url: m.avatarUrl,
+          role: m.role,
+          is_online: m.isOnline,
+        }))
       : undefined,
   };
 }
@@ -372,7 +442,12 @@ async function request(path: string, options: RequestInit = {}, retryOn401 = tru
       const text = await response.text().catch(() => '');
       payload = { error: text && text.length < 300 ? text : null };
     }
-    const err: any = new Error(payload?.error || `Ошибка сервера (${response.status})`);
+    const friendly = response.status === 429
+      ? 'Слишком много запросов. Подождите несколько секунд и повторите.'
+      : response.status >= 500
+        ? 'Сервер временно недоступен. Попробуйте ещё раз чуть позже.'
+        : null;
+    const err: any = new Error(friendly || payload?.error || `Ошибка сервера (${response.status})`);
     err.status = response.status;
     err.code = payload?.code;
     throw err;
@@ -493,6 +568,11 @@ export const usersAPI = {
     return { friends: (data.friends || []).map(legacyUser) };
   },
 
+  getFriendRequests: async () => {
+    const data: any = await request('/friends/requests');
+    return { requests: (data.requests || []).map((u: any) => ({ ...legacyUser(u), requestKey: `${u.id}:${JSON.parse(localStorage.getItem('user') || 'null')?.id || ''}` })) as Array<User & { requestKey: string }> };
+  },
+
   sendFriendRequest: (userId: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, { method: 'POST' }),
 
   checkFriendRequest: async (userId: string) => {
@@ -550,6 +630,20 @@ export const usersAPI = {
   blockUser: (userId: string) => request(`/users/${encodeURIComponent(userId)}/block`, { method: 'POST' }),
 
   unblockUser: (userId: string) => request(`/users/${encodeURIComponent(userId)}/block`, { method: 'DELETE' }),
+
+  getDevices: async () => {
+    const data: any = await request('/devices');
+    return {
+      devices: (data.devices || []) as Array<{
+        id: string; platform: string; deviceName?: string; hasPushToken: boolean; lastSeenAt: string; createdAt: string;
+      }>,
+    };
+  },
+
+  removeDevice: (deviceId: string) => request(`/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
+
+  registerDevice: (platform: 'android' | 'windows' | 'web' | 'unknown', deviceName?: string, pushToken?: string) =>
+    request('/devices', jsonBody({ platform, deviceName, pushToken })),
 
   // Legacy E2EE endpoints are not part of the new architecture (documented in SECURITY.md).
   updatePublicKey: async (_publicKey: string) => ({ success: true }),
@@ -686,6 +780,37 @@ export const roomsAPI = {
 
   clearHistory: (roomId: string) =>
     request(`/conversations/${encodeURIComponent(roomId)}/messages`, { method: 'DELETE' }),
+
+  setPreferences: async (
+    roomId: string,
+    prefs: { pinned?: boolean; archived?: boolean; draft?: string },
+  ) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/preferences`, {
+      method: 'PATCH',
+      body: JSON.stringify(prefs),
+    });
+    return { room: legacyRoom(data.conversation, me) };
+  },
+
+  createGroup: async (name: string, memberIds: string[], description?: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations', jsonBody({ type: 'group', name, memberIds, description }));
+    return { room: legacyRoom(data.conversation, me) };
+  },
+
+  updateMe: async (updates: {
+    displayName?: string;
+    statusText?: string;
+    avatarUrl?: string;
+    privacyLastSeen?: 'everyone' | 'contacts' | 'nobody';
+    privacyReadReceipts?: boolean;
+    privacyProfile?: 'everyone' | 'contacts' | 'nobody';
+    settings?: Record<string, unknown>;
+  }) => {
+    const data: any = await request('/users/me', { method: 'PATCH', body: JSON.stringify(updates) });
+    return { user: legacyUser(data.user) };
+  },
 };
 
 async function sendNewMessage(roomId: string, content: string, type: Message['type'], replyTo?: string) {

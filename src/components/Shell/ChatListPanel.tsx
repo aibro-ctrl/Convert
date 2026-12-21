@@ -1,0 +1,644 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Room, User, dmAPI, roomsAPI, usersAPI, messagesAPI } from '../../utils/api';
+import { useAuth } from '../../contexts/AuthContext';
+import { useUiPreferences } from '../../contexts/UiPreferencesContext';
+import { toast } from '../ui/sonner';
+import { CvAvatar, CvMenu, MenuItem, formatListTime, highlightParts } from './ui';
+import { IconArchive, IconBellOff, IconCheckCheck, IconInbox, IconStar, IconMessageSquare, IconSearch } from '../ui/cv-icons';
+import { MoreHorizontal, Pin, Plus, Search as SearchIcon, Trash2, Reply, Check } from '../ui/icons';
+
+type FilterKey = 'all' | 'direct' | 'groups' | 'channels' | 'favorites' | 'archive';
+
+interface ChatListPanelProps {
+  conversations: Room[];
+  loading: boolean;
+  error: string | null;
+  activeId: string | null;
+  onSelect: (room: Room) => void;
+  onRefresh: () => void;
+  onOpenSettings: () => void;
+  onOpenArchive?: () => void;
+}
+
+function previewText(room: Room, userId: string | undefined): string {
+  const last = room.last_message;
+  if (!last) return room.type === 'public' && room.joined === false ? 'Публичный чат — нажмите, чтобы присоединиться' : 'Нет сообщений';
+  if (last.type === 'voice' || last.type === 'audio') return 'Голосовое сообщение';
+  if (last.type === 'video') return 'Видео';
+  if (last.type === 'image') return 'Изображение';
+  if (last.type === 'file') return 'Файл';
+  if (last.type === 'poll') return 'Опрос';
+  if (!last.content) return 'Сообщение удалено';
+  const author = last.sender_id === userId ? '' : room.type === 'dm' ? '' : `${last.sender_username}: `;
+  return `${author}${last.content.replace(/\s+/g, ' ')}`;
+}
+
+function sortRooms(rooms: Room[]): Room[] {
+  return [...rooms].sort((a, b) => {
+    const ap = a.is_pinned ? 1 : 0;
+    const bp = b.is_pinned ? 1 : 0;
+    if (ap !== bp) return bp - ap;
+    if (a.is_pinned && b.is_pinned) {
+      return (b.pinned_at || '').localeCompare(a.pinned_at || '');
+    }
+    return (b.last_activity || b.created_at || '').localeCompare(a.last_activity || a.created_at || '');
+  });
+}
+
+export function ChatListPanel({
+  conversations,
+  loading,
+  error,
+  activeId,
+  onSelect,
+  onRefresh,
+  onOpenSettings,
+}: ChatListPanelProps) {
+  const { user } = useAuth();
+  const { prefs, reduceMotion } = useUiPreferences();
+  const [filter, setFilter] = useState<FilterKey>('all');
+  const [query, setQuery] = useState('');
+  const [menu, setMenu] = useState<{ x: number; y: number; room: Room } | null>(null);
+  const [showNewChat, setShowNewChat] = useState(false);
+  const [drafting, setDrafting] = useState<Room | null>(null);
+  const [userHits, setUserHits] = useState<User[]>([]);
+  const [searchingUsers, setSearchingUsers] = useState(false);
+  const [messageHits, setMessageHits] = useState<Array<{ room: Room; id: string; content: string; sender: string; createdAt: string }>>([]);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const searchSeq = useRef(0);
+
+  // Ctrl/Cmd+K focuses the sidebar search (global handler lives in App).
+  useEffect(() => {
+    const focus = () => searchRef.current?.focus();
+    const newChat = () => setShowNewChat(true);
+    window.addEventListener('convert:focus-search', focus);
+    window.addEventListener('convert:new-chat', newChat);
+    return () => {
+      window.removeEventListener('convert:focus-search', focus);
+      window.removeEventListener('convert:new-chat', newChat);
+    };
+  }, []);
+
+  const counts = useMemo(() => {
+    const joined = conversations.filter((c) => !c.is_archived && c.joined !== false);
+    return {
+      all: joined.length,
+      direct: joined.filter((c) => c.type === 'dm').length,
+      groups: joined.filter((c) => c.type === 'private' && !c.is_favorites).length,
+      channels: joined.filter((c) => c.type === 'public').length,
+      favorites: joined.filter((c) => c.is_favorites).length,
+      archive: conversations.filter((c) => c.is_archived).length,
+    };
+  }, [conversations]);
+
+  const filters: { key: FilterKey; label: string; count: number }[] = [
+    { key: 'all', label: 'Все', count: counts.all },
+    { key: 'direct', label: 'Личные', count: counts.direct },
+    { key: 'groups', label: 'Группы', count: counts.groups },
+    { key: 'channels', label: 'Каналы', count: counts.channels },
+    { key: 'favorites', label: 'Избранное', count: counts.favorites },
+    { key: 'archive', label: 'Архив', count: counts.archive },
+  ];
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    let list = conversations.filter((room) => {
+      const archived = Boolean(room.is_archived);
+      if (filter === 'archive') return archived;
+      if (archived) return false;
+      if (room.joined === false) return filter === 'all' || filter === 'channels' || q.length > 0;
+      if (filter === 'direct') return room.type === 'dm';
+      if (filter === 'groups') return room.type === 'private' && !room.is_favorites;
+      if (filter === 'channels') return room.type === 'public';
+      if (filter === 'favorites') return Boolean(room.is_favorites);
+      return true;
+    });
+    if (q) {
+      list = list.filter((room) =>
+        room.name.toLowerCase().includes(q) ||
+        (room.last_message?.content || '').toLowerCase().includes(q) ||
+        (room.draft || '').toLowerCase().includes(q),
+      );
+    }
+    if (filter === 'archive') {
+      return [...list].sort((a, b) => (b.archived_at || '').localeCompare(a.archived_at || ''));
+    }
+    return sortRooms(list);
+  }, [conversations, filter, query]);
+
+  const pinned = useMemo(() => (filter === 'all' && !query.trim() ? visible.filter((r) => r.is_pinned && r.joined !== false) : []), [visible, filter, query]);
+  const regular = useMemo(() => visible.filter((r) => !pinned.includes(r)), [visible, pinned]);
+  const publicRooms = useMemo(() => (filter === 'all' && !query.trim() ? regular.filter((r) => r.joined === false) : []), [regular, filter, query]);
+  const owned = useMemo(() => regular.filter((r) => r.joined !== false), [regular]);
+
+  // Live search: users on the server + messages in the most recent chats (bounded to 6 to keep it fast).
+  useEffect(() => {
+    const q = query.trim();
+    const seq = ++searchSeq.current;
+    if (q.length < 2) {
+      setUserHits([]);
+      setMessageHits([]);
+      setSearchingUsers(false);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingUsers(true);
+      try {
+        const usersPromise = usersAPI.search(q).then((r) => r.users.slice(0, 6)).catch(() => []);
+        const chatPool = sortRooms(conversations.filter((c) => c.joined !== false && !c.is_archived)).slice(0, 6);
+        const messagesPromise = Promise.all(
+          chatPool.map(async (room) => {
+            try {
+              const res = await messagesAPI.search(room.id, q);
+              return res.messages.slice(0, 4).map((m) => ({ room, id: m.id, content: m.content, sender: m.sender_display_name || m.sender_username, createdAt: m.created_at }));
+            } catch {
+              return [];
+            }
+          }),
+        ).then((groups) => groups.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12));
+        const [users, msgs] = await Promise.all([usersPromise, messagesPromise]);
+        if (seq !== searchSeq.current) return;
+        setUserHits(users.filter((u) => u.id !== user?.id));
+        setMessageHits(msgs);
+      } finally {
+        if (seq === searchSeq.current) setSearchingUsers(false);
+      }
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [query, conversations, user?.id]);
+
+  const setPrefs = async (room: Room, prefsPatch: { pinned?: boolean; archived?: boolean; draft?: string }, successMessage?: string) => {
+    try {
+      await roomsAPI.setPreferences(room.id, prefsPatch);
+      if (successMessage) toast.success(successMessage);
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось сохранить настройки чата');
+    }
+  };
+
+  const toggleMute = async (room: Room) => {
+    try {
+      await roomsAPI.mute(room.id, !room.is_muted);
+      toast.success(room.is_muted ? 'Уведомления включены' : 'Чат без звука');
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось изменить уведомления');
+    }
+  };
+
+  const markRead = async (room: Room) => {
+    try {
+      await roomsAPI.markAsRead(room.id);
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось отметить прочитанным');
+    }
+  };
+
+  const removeChat = async (room: Room) => {
+    const isDirect = room.type === 'dm';
+    const isPublic = room.type === 'public';
+    const text = isDirect
+      ? 'Удалить чат из списка? История сохранится, и диалог можно будет открыть снова.'
+      : isPublic
+        ? 'Покинуть публичный чат?'
+        : 'Удалить чат для всех участников? Это действие необратимо.';
+    if (!window.confirm(text)) return;
+    try {
+      if (room.joined === false) return;
+      await roomsAPI.delete(room.id);
+      toast.success(isDirect ? 'Чат удалён из списка' : isPublic ? 'Вы покинули чат' : 'Чат удалён');
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось удалить чат');
+    }
+  };
+
+  const openMenu = (event: React.MouseEvent, room: Room) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setMenu({ x: event.clientX, y: event.clientY, room });
+  };
+
+  const menuItems = (room: Room): MenuItem[] => {
+    const joined = room.joined !== false;
+    if (!joined) {
+      return [{ label: 'Присоединиться к чату', icon: <Reply />, onClick: () => joinPublic(room) }];
+    }
+    const items: MenuItem[] = [];
+    if (room.is_archived) {
+      items.push({ label: 'Вернуть из архива', icon: <IconArchive />, onClick: () => setPrefs(room, { archived: false }, 'Чат возвращён из архива') });
+    } else {
+      items.push({ label: room.is_pinned ? 'Открепить' : 'Закрепить', icon: <Pin />, onClick: () => setPrefs(room, { pinned: !room.is_pinned }, room.is_pinned ? 'Чат откреплён' : 'Чат закреплён') });
+      items.push({ label: 'В архив', icon: <IconArchive />, onClick: () => setPrefs(room, { archived: true }, 'Чат в архиве') });
+    }
+    items.push({ label: room.is_muted ? 'Включить уведомления' : 'Отключить уведомления', icon: <IconBellOff />, onClick: () => toggleMute(room) });
+    if ((room.unread_count?.[user?.id || ''] || 0) > 0) {
+      items.push({ label: 'Отметить прочитанным', icon: <IconCheckCheck />, onClick: () => markRead(room) });
+    }
+    items.push({ label: room.type === 'dm' || room.type === 'public' ? 'Удалить из списка' : 'Удалить чат', icon: <Trash2 />, danger: true, separatorBefore: true, onClick: () => removeChat(room) });
+    return items;
+  };
+
+  const joinPublic = async (room: Room) => {
+    try {
+      await roomsAPI.join(room.id);
+      toast.success(`Вы присоединились к «${room.name}»`);
+      onRefresh();
+      onSelect({ ...room, joined: true });
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось присоединиться');
+    }
+  };
+
+  const saveDraft = async () => {
+    if (!drafting) return;
+    await setPrefs(drafting, { draft: drafting.draft || '' }, drafting.draft ? 'Черновик сохранён' : 'Черновик удалён');
+    setDrafting(null);
+  };
+
+  const renderItem = (room: Room, index: number) => {
+    const unread = room.unread_count?.[user?.id || ''] || 0;
+    const mentions = room.unread_mentions?.[user?.id || ''] || 0;
+    const ownLast = room.last_message?.sender_id === user?.id;
+    const draft = room.draft?.trim();
+    const preview = draft ? draft : previewText(room, user?.id);
+    const isGroup = room.type === 'private' && !room.is_favorites;
+    const isPublic = room.type === 'public';
+    const seed = room.type === 'dm' ? room.other_user_id || room.id : room.id;
+    return (
+      <div
+        key={room.id}
+        role="button"
+        tabIndex={0}
+        className={`cv-chat-item ${room.id === activeId ? 'is-active' : ''} ${unread > 0 ? 'is-unread' : ''}`}
+        style={reduceMotion ? undefined : { animationDelay: `${Math.min(index, 8) * 14}ms` }}
+        onClick={() => onSelect(room)}
+        onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(room); } }}
+        onContextMenu={(event) => openMenu(event, room)}
+        aria-label={`${room.name}${unread > 0 ? `, ${unread} непрочитанных` : ''}`}
+      >
+        <CvAvatar
+          name={room.name}
+          src={room.avatar_url}
+          seed={seed}
+          group={isGroup || isPublic || room.is_favorites}
+          online={room.type === 'dm' && prefs.showOnlineStatus && room.other_user_online}
+        />
+        <div className="cv-chat-item__body">
+          <div className="cv-chat-item__top">
+            {room.is_favorites && <IconStar className="cv-mini-icon is-accent" />}
+            {isPublic && <span className="cv-mini-icon" title="Публичный чат">{room.joined === false ? '◎' : '#'}</span>}
+            <span className="cv-chat-item__name">{highlightParts(room.name, query)}</span>
+            {room.is_muted && <IconBellOff className="cv-mini-icon" />}
+            <span className="cv-chat-item__time">{formatListTime(room.last_activity)}</span>
+          </div>
+          <div className="cv-chat-item__bottom">
+            {room.is_pinned && <Pin className="cv-mini-icon is-accent" />}
+            {draft ? (
+              <span className="cv-chat-item__preview"><span className="cv-preview-draft">Черновик: </span>{highlightParts(draft, query)}</span>
+            ) : (
+              <span className="cv-chat-item__preview">
+                {ownLast && room.last_message && <Check className="cv-mini-icon" style={{ display: 'inline', width: 13, height: 13, marginRight: 3, verticalAlign: '-2px' }} />}
+                {highlightParts(preview, query)}
+              </span>
+            )}
+            {room.joined === false ? null : unread > 0 ? (
+              <span className={`cv-unread ${mentions > 0 ? 'is-mention' : ''} ${room.is_muted ? 'is-muted' : ''}`} aria-label={`${unread} непрочитанных`}>
+                {unread > 99 ? '99+' : unread}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        {room.joined !== false && (
+          <button
+            type="button"
+            className="cv-chat-item__more"
+            aria-label={`Действия с чатом ${room.name}`}
+            onClick={(event) => openMenu(event, room)}
+          >
+            <MoreHorizontal />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="cv-sidebar__header">
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="cv-sidebar__title">Сообщения</div>
+        </div>
+        <button type="button" className="cv-icon-btn" onClick={onRefresh} title="Обновить" aria-label="Обновить список чатов">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>
+        </button>
+        <button type="button" className="cv-icon-btn is-active" onClick={() => setShowNewChat(true)} title="Новый чат (Ctrl+N)" aria-label="Новый чат">
+          <Plus />
+        </button>
+      </div>
+
+      <div className="cv-search-wrap">
+        <div className="cv-search">
+          <SearchIcon />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Поиск чатов, людей и сообщений"
+            aria-label="Поиск"
+            onKeyDown={(event) => { if (event.key === 'Escape') { setQuery(''); searchRef.current?.blur(); } }}
+          />
+          {query && (
+            <button type="button" className="cv-search__clear" onClick={() => setQuery('')} aria-label="Очистить поиск">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="cv-chips" role="tablist" aria-label="Фильтры чатов">
+        {filters.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={filter === item.key}
+            className={`cv-chip ${filter === item.key ? 'is-active' : ''}`}
+            onClick={() => setFilter(item.key)}
+          >
+            {item.label}
+            {item.count > 0 && <span className="cv-chip__count">{item.count}</span>}
+          </button>
+        ))}
+      </div>
+
+      {error && <div className="cv-error-banner" role="alert">{error}</div>}
+
+      <div className="cv-chatlist" role="list">
+        {loading && conversations.length === 0 ? (
+          Array.from({ length: 6 }).map((_, index) => (
+            <div key={index} className="cv-skeleton-row">
+              <div className="cv-skeleton" />
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div className="cv-skeleton" style={{ height: 12, width: '52%' }} />
+                <div className="cv-skeleton" style={{ height: 11, width: '82%' }} />
+              </div>
+            </div>
+          ))
+        ) : visible.length === 0 && !query.trim() ? (
+          <div className="cv-empty-list">
+            <div className="cv-empty-list__icon"><IconInbox /></div>
+            <strong>{filter === 'archive' ? 'Архив пуст' : filter === 'favorites' ? 'В избранном пока пусто' : 'Пока нет чатов'}</strong>
+            <span>{filter === 'archive' ? 'Сюда попадают чаты, которые вы archived.' : 'Начните личный диалог или создайте группу.'}</span>
+            <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" style={{ marginTop: 6 }} onClick={() => setShowNewChat(true)}>
+              <Plus /> Новый чат
+            </button>
+          </div>
+        ) : (
+          <>
+            {query.trim().length >= 2 && (
+              <div className="cv-result-group">
+                <div className="cv-list-label">Люди {searchingUsers && '· поиск…'}</div>
+                {userHits.length === 0 && !searchingUsers && <div className="cv-empty-inline">Пользователи не найдены</div>}
+                {userHits.map((hit) => (
+                  <div
+                    key={hit.id}
+                    role="button"
+                    tabIndex={0}
+                    className="cv-chat-item"
+                    onClick={async () => {
+                      try {
+                        const res = await dmAPI.create(hit.id);
+                        const room = (res.room || res) as Room;
+                        onRefresh();
+                        onSelect(room);
+                        setQuery('');
+                      } catch (err: any) {
+                        toast.error(err?.message || 'Не удалось открыть диалог');
+                      }
+                    }}
+                  >
+                    <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} />
+                    <div className="cv-chat-item__body">
+                      <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
+                      <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username}</span></div>
+                    </div>
+                    <IconMessageSquare className="cv-mini-icon" />
+                  </div>
+                ))}
+
+                <div className="cv-list-label">Сообщения</div>
+                {messageHits.length === 0 && !searchingUsers && <div className="cv-empty-inline">Совпадений в последних чатах нет</div>}
+                {messageHits.map((hit) => (
+                  <button
+                    key={`${hit.room.id}-${hit.id}`}
+                    type="button"
+                    className="cv-search-hit"
+                    onClick={() => { onSelect(hit.room); setQuery(''); }}
+                  >
+                    <span className="cv-search-hit__title">{hit.room.name} <span style={{ color: 'var(--cv-text-3)', fontWeight: 500 }}>· {hit.sender}</span></span>
+                    <span className="cv-search-hit__text">{highlightParts(hit.content, query)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {query.trim().length >= 2 || filter !== 'all' ? (
+              visible.length === 0 ? (
+                <div className="cv-empty-list">
+                  <div className="cv-empty-list__icon"><IconSearch /></div>
+                  <strong>{query.trim() ? 'Ничего не найдено' : 'Нет чатов в этом разделе'}</strong>
+                  <span>{query.trim() ? 'Попробуйте изменить запрос.' : 'Выберите другой фильтр.'}</span>
+                </div>
+              ) : (
+                visible.map((room, index) => renderItem(room, index))
+              )
+            ) : (
+              <>
+                {pinned.length > 0 && (
+                  <>
+                    <div className="cv-list-label">Закреплённые</div>
+                    {pinned.map((room, index) => renderItem(room, index))}
+                  </>
+                )}
+                {owned.length > 0 && (
+                  <>
+                    {pinned.length > 0 && <div className="cv-list-label">Все чаты</div>}
+                    {owned.map((room, index) => renderItem(room, index + pinned.length))}
+                  </>
+                )}
+                {publicRooms.length > 0 && (
+                  <>
+                    <div className="cv-list-label">Открытые чаты</div>
+                    {publicRooms.map((room, index) => renderItem(room, index))}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      {menu && <CvMenu x={menu.x} y={menu.y} items={menuItems(menu.room)} onClose={() => setMenu(null)} />}
+
+      {showNewChat && (
+        <NewChatDialog
+          onClose={() => setShowNewChat(false)}
+          onCreated={(room) => {
+            setShowNewChat(false);
+            onRefresh();
+            onSelect(room);
+          }}
+        />
+      )}
+
+      {drafting && (
+        <div className="cv-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDrafting(null); }}>
+          <div className="cv-dialog" role="dialog" aria-modal="true" aria-label="Черновик">
+            <div className="cv-dialog__header">
+              <div className="cv-dialog__title">Черновик · {drafting.name}</div>
+              <button type="button" className="cv-icon-btn" onClick={() => setDrafting(null)} aria-label="Закрыть">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+              </button>
+            </div>
+            <div className="cv-dialog__body">
+              <textarea
+                className="cv-textarea"
+                autoFocus
+                maxLength={4000}
+                value={drafting.draft || ''}
+                placeholder="Текст черновика — он сохранится на сервере и будет виден только вам"
+                onChange={(e) => setDrafting({ ...drafting, draft: e.target.value })}
+              />
+            </div>
+            <div className="cv-dialog__footer">
+              <button type="button" className="cv-btn cv-btn--ghost" onClick={() => setDrafting(null)}>Отмена</button>
+              <button type="button" className="cv-btn cv-btn--primary" onClick={saveDraft}>Сохранить</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (room: Room) => void }) {
+  const [mode, setMode] = useState<'direct' | 'group'>('direct');
+  const [query, setQuery] = useState('');
+  const [hits, setHits] = useState<User[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [selected, setSelected] = useState<User[]>([]);
+  const [creating, setCreating] = useState(false);
+  const seq = useRef(0);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 1) { setHits([]); return; }
+    const timer = setTimeout(async () => {
+      const current = ++seq.current;
+      setLoading(true);
+      try {
+        const res = await usersAPI.search(q);
+        if (current === seq.current) setHits(res.users.slice(0, 20));
+      } catch {
+        if (current === seq.current) setHits([]);
+      } finally {
+        if (current === seq.current) setLoading(false);
+      }
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  const startDirect = async (target: User) => {
+    setCreating(true);
+    try {
+      const res = await dmAPI.create(target.id);
+      onCreated((res.room || res) as Room);
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось создать диалог');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const createGroup = async () => {
+    const name = groupName.trim();
+    if (!name) { toast.error('Введите название группы'); return; }
+    setCreating(true);
+    try {
+      const res = await roomsAPI.createGroup(name, selected.map((u) => u.id));
+      toast.success('Группа создана');
+      onCreated(res.room);
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось создать группу');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div className="cv-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="cv-dialog cv-dialog--wide" role="dialog" aria-modal="true" aria-label="Новый чат">
+        <div className="cv-dialog__header">
+          <div className="cv-dialog__title">Новый чат</div>
+          <button type="button" className="cv-icon-btn" onClick={onClose} aria-label="Закрыть">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+        <div className="cv-dialog__body">
+          <div className="cv-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={mode === 'direct'} className={`cv-tab ${mode === 'direct' ? 'is-active' : ''}`} onClick={() => setMode('direct')}>Личный диалог</button>
+            <button type="button" role="tab" aria-selected={mode === 'group'} className={`cv-tab ${mode === 'group' ? 'is-active' : ''}`} onClick={() => setMode('group')}>Группа</button>
+          </div>
+          {mode === 'group' && (
+            <div className="cv-field">
+              <label className="cv-field__label" htmlFor="cv-group-name">Название группы</label>
+              <input id="cv-group-name" className="cv-input" value={groupName} maxLength={100} onChange={(e) => setGroupName(e.target.value)} placeholder="Например, «Команда дизайна»" autoFocus />
+            </div>
+          )}
+          {mode === 'group' && selected.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {selected.map((u) => (
+                <button key={u.id} type="button" className="cv-chip is-active" onClick={() => setSelected(selected.filter((s) => s.id !== u.id))} title="Убрать из группы">
+                  {u.display_name || u.username} ×
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="cv-search" style={{ background: 'var(--cv-surface-2)' }}>
+            <SearchIcon />
+            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Имя или @username" aria-label="Поиск пользователей" autoFocus={mode === 'direct'} />
+          </div>
+          <div style={{ maxHeight: 300, overflowY: 'auto', margin: '0 -8px' }}>
+            {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя пользователя, чтобы найти собеседника</div>}
+            {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли</div>}
+            {hits.map((hit) => {
+              const picked = selected.some((s) => s.id === hit.id);
+              return (
+                <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit])}>
+                  <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} online={hit.status === 'online'} />
+                  <div className="cv-chat-item__body">
+                    <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
+                    <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username}{hit.status_text ? ` · ${hit.status_text}` : ''}</span></div>
+                  </div>
+                  <span className={`cv-btn cv-btn--sm ${picked ? 'cv-btn--primary' : 'cv-btn--soft'}`}>{mode === 'group' ? (picked ? 'Добавлен' : 'Добавить') : 'Написать'}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        {mode === 'group' && (
+          <div className="cv-dialog__footer">
+            <button type="button" className="cv-btn cv-btn--ghost" onClick={onClose}>Отмена</button>
+            <button type="button" className="cv-btn cv-btn--primary" disabled={creating || !groupName.trim()} onClick={createGroup}>
+              {creating ? 'Создаём…' : `Создать группу${selected.length ? ` · ${selected.length + 1}` : ''}`}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

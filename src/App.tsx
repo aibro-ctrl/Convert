@@ -1,6 +1,7 @@
-import React, { useState, useEffect, lazy, Suspense, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, lazy, Suspense, useRef, useCallback } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { ThemeProvider } from './contexts/ThemeContext';
+import { ThemeProvider, useTheme } from './contexts/ThemeContext';
+import { UiPreferencesProvider, useUiPreferences, playIncomingSound } from './contexts/UiPreferencesContext';
 import { ConnectionProvider, useConnection } from './contexts/ConnectionContext';
 import { AchievementsProvider } from './contexts/AchievementsContext';
 import { SessionCryptoProvider } from './contexts/SessionCryptoContext';
@@ -9,31 +10,37 @@ import { Login } from './components/Auth/Login';
 import { Register } from './components/Auth/Register';
 import { ResetPassword } from './components/Auth/ResetPassword';
 import { NotificationToast } from './components/Profile/NotificationToast';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
-import { Badge } from './components/ui/badge';
-import { Room, DirectMessage, roomsAPI, dmAPI, notificationsAPI, usersAPI } from './utils/api';
-import { MessageCircle, Users, User, WifiOff, Wifi, Mail } from './components/ui/icons';
+import { Room, DirectMessage, roomsAPI } from './utils/api';
 import { validateAndCleanToken } from './utils/tokenUtils';
-import logoEnvelope from 'figma:asset/28456c23b87e910377ba6ff1bfaf8a2b2f85670a.png';
-import logoText from 'figma:asset/358c3d7b52371e48c9dc5b2ec3f5b14609eb7b5e.png';
+import { ChatListPanel } from './components/Shell/ChatListPanel';
+import { ContactsPanel } from './components/Shell/ContactsPanel';
+import { NotificationsList } from './components/Shell/NotificationsList';
+import { SettingsPanel } from './components/Shell/SettingsPanel';
+import { InfoPanel } from './components/Shell/InfoPanel';
+import {
+  IconBell, IconInbox, IconMessageSquare, IconMonitor, IconMoon, IconSun,
+} from './components/ui/cv-icons';
+import { Settings as SettingsIcon, WifiOff, Plus } from './components/ui/icons';
 
-// Lazy loading для тяжелых компонентов
-const RoomList = lazy(() => import('./components/Chat/RoomList').then(m => ({ default: m.RoomList })));
-const ChatRoom = lazy(() => import('./components/Chat/ChatRoom').then(m => ({ default: m.ChatRoom })));
-const DirectMessagesList = lazy(() => import('./components/Chat/DirectMessagesList').then(m => ({ default: m.DirectMessagesList })));
-const DirectMessageChat = lazy(() => import('./components/Chat/DirectMessageChat').then(m => ({ default: m.DirectMessageChat })));
-const UserProfile = lazy(() => import('./components/Profile/UserProfile').then(m => ({ default: m.UserProfile })));
+const ChatRoom = lazy(() => import('./components/Chat/ChatRoom').then((m) => ({ default: m.ChatRoom })));
+const UserProfile = lazy(() => import('./components/Profile/UserProfile').then((m) => ({ default: m.UserProfile })));
 
-// Validate token on app startup - this runs before React renders
+// Validate/clean stale tokens before React renders (keeps deep-link / reset-password flows intact).
 validateAndCleanToken();
+
+const BRAND_GLYPH = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
+    <path d="M8.5 9.5h7M8.5 13h4.5" />
+  </svg>
+);
 
 function AuthScreen() {
   const [showLogin, setShowLogin] = useState(true);
   const [showResetPassword, setShowResetPassword] = useState(false);
 
   useEffect(() => {
-    // Check if URL has reset password hash
     const hash = window.location.hash;
     const path = window.location.pathname;
     if (path === '/reset-password' || (hash && (hash.includes('type=recovery') || hash.includes('reset-password')))) {
@@ -41,38 +48,79 @@ function AuthScreen() {
     }
   }, []);
 
-  const handleResetSuccess = () => {
-    setShowResetPassword(false);
-    setShowLogin(true);
-    // Clear hash
-    window.history.replaceState(null, '', window.location.pathname);
-  };
-
-  const handleResetCancel = () => {
-    setShowResetPassword(false);
-    setShowLogin(true);
-    // Clear hash
+  const clearRecoveryUrl = () => {
     window.history.replaceState(null, '', window.location.pathname);
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-gray-900 dark:to-gray-800 p-4">
-      <div className="w-full max-w-md space-y-4">
-        <div className="text-center mb-8">
-          <h1 className="text-4xl mb-2">💬 Конверт</h1>
+    <div className="cv-auth">
+      <aside className="cv-auth__brand" aria-hidden="true">
+        <div className="cv-auth__brand-logo">
+          <span className="cv-auth__glyph">{BRAND_GLYPH}</span>
+          Convert
         </div>
+        <div className="cv-auth__brand-copy">
+          <h1>Спокойное общение<br />на всех устройствах</h1>
+          <p>Единый аккаунт для веба, Android и Windows. Личные и групповые чаты, файлы, звонки и уведомления — в одном лёгком интерфейсе.</p>
+        </div>
+        <div className="cv-auth__brand-points">
+          <div className="cv-auth__brand-point">
+            <span className="cv-auth__dot"><IconMessageSquare /></span>
+            Личные и групповые чаты с синхронизацией в реальном времени
+          </div>
+          <div className="cv-auth__brand-point">
+            <span className="cv-auth__dot"><IconMonitor /></span>
+            Web, Android и Windows с единым аккаунтом
+          </div>
+          <div className="cv-auth__brand-point">
+            <span className="cv-auth__dot"><IconBell /></span>
+            Аудио- и видеозвонки, вложения и уведомления
+          </div>
+        </div>
+      </aside>
+      <main className="cv-auth__panel">
+        <div className="cv-auth__card">
+          <div className="cv-auth__mobile-logo">
+            <span className="cv-auth__glyph">{BRAND_GLYPH}</span>
+            Convert
+          </div>
+          {showResetPassword ? (
+            <ResetPassword onSuccess={() => { setShowResetPassword(false); setShowLogin(true); clearRecoveryUrl(); }} onCancel={() => { setShowResetPassword(false); setShowLogin(true); clearRecoveryUrl(); }} />
+          ) : showLogin ? (
+            <Login onSwitchToRegister={() => setShowLogin(false)} />
+          ) : (
+            <Register onSwitchToLogin={() => setShowLogin(true)} />
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
 
-        {showResetPassword ? (
-          <ResetPassword 
-            onSuccess={handleResetSuccess}
-            onCancel={handleResetCancel}
-          />
-        ) : showLogin ? (
-          <Login onSwitchToRegister={() => setShowLogin(false)} />
-        ) : (
-          <Register onSwitchToLogin={() => setShowLogin(true)} />
-        )}
+type Section = 'chats' | 'contacts' | 'notifications' | 'settings';
+
+function EmptyState({ onNewChat }: { onNewChat: () => void }) {
+  return (
+    <div className="cv-empty">
+      <div className="cv-empty__mark">{BRAND_GLYPH}</div>
+      <h2>Добро пожаловать в Convert</h2>
+      <p>Выберите чат слева или начните новый разговор. Сообщения синхронизируются между вебом, Android и Windows.</p>
+      <div className="cv-empty__hints">
+        <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={onNewChat}><Plus style={{ width: 15, height: 15 }} /> Новый чат</button>
       </div>
+      <div className="cv-empty__hints">
+        <span className="cv-kbd"><kbd>Ctrl</kbd><kbd>K</kbd> поиск</span>
+        <span className="cv-kbd"><kbd>Ctrl</kbd><kbd>N</kbd> новый чат</span>
+        <span className="cv-kbd"><kbd>Ctrl</kbd><kbd>,</kbd> настройки</span>
+      </div>
+    </div>
+  );
+}
+
+function LoadingPane() {
+  return (
+    <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--cv-canvas)' }}>
+      <div className="cv-skeleton" style={{ width: 46, height: 46, borderRadius: 14 }} />
     </div>
   );
 }
@@ -80,157 +128,201 @@ function AuthScreen() {
 function MainApp() {
   const { user, loading } = useAuth();
   const { isOnline } = useConnection();
-  const [selectedRoom, setSelectedRoom] = useState<Room | null>(null);
-  const [selectedDM, setSelectedDM] = useState<DirectMessage | null>(null);
-  const [activeTab, setActiveTab] = useState('rooms');
+  const { resolvedTheme, toggleTheme } = useTheme();
+  const { prefs, reduceMotion } = useUiPreferences();
+
+  const [section, setSection] = useState<Section>('chats');
+  const [conversations, setConversations] = useState<Room[]>([]);
+  const [convLoading, setConvLoading] = useState(true);
+  const [convError, setConvError] = useState<string | null>(null);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
-  const [unreadRooms, setUnreadRooms] = useState(0);
-  const [unreadDMs, setUnreadDMs] = useState(0);
-  const [unreadFriends, setUnreadFriends] = useState(0);
-  const [friendsCount, setFriendsCount] = useState(0);
-  
-  // Setup toast listener
+  const [notifUnread, setNotifUnread] = useState(0);
+  const lastSeenRef = useRef<Map<string, string>>(new Map());
+  const primedRef = useRef(false);
+  const activeIdRef = useRef<string | null>(null);
+  const prefsRef = useRef(prefs);
+  activeIdRef.current = activeId;
+  prefsRef.current = prefs;
+
   useToastListener();
 
-  const handleOpenFriends = () => {
-    setSelectedRoom(null);
-    setSelectedDM(null);
-    setViewingUserId(null);
-    setActiveTab('friends');
+  const notifyIncoming = useCallback((rooms: Room[]) => {
+    if (!user) return;
+    const seen = lastSeenRef.current;
+    if (!primedRef.current) {
+      rooms.forEach((room) => { if (room.last_message?.id) seen.set(room.id, room.last_message.id); });
+      primedRef.current = true;
+      return;
+    }
+    rooms.forEach((room) => {
+      const last = room.last_message;
+      if (!last?.id) return;
+      if (seen.get(room.id) === last.id) return;
+      seen.set(room.id, last.id);
+      if (room.is_muted || room.is_archived || room.joined === false) return;
+      if (last.sender_id === user.id) return;
+      if (room.id === activeIdRef.current && !document.hidden) return;
+      const current = prefsRef.current;
+      const from = {
+        id: last.sender_id || '',
+        email: '',
+        username: last.sender_username || 'unknown',
+        display_name: last.sender_username || 'Пользователь',
+        role: 'user' as const,
+        status: 'online' as const,
+        created_at: new Date().toISOString(),
+      };
+      const previewText = last.type === 'voice' || last.type === 'audio' ? 'Голосовое сообщение' : last.type === 'video' ? 'Видео' : last.type === 'image' ? 'Изображение' : last.type === 'file' ? 'Файл' : last.content;
+      // @ts-ignore legacy toast bridge
+      window.showNotificationToast?.({ type: 'message', from, content: previewText, room });
+      if (current.sounds) playIncomingSound();
+      if (current.messagePreview && typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+        try {
+          const title = room.type === 'dm' ? (room.name || from.display_name || from.username) : `${room.name} · ${from.display_name || from.username}`;
+          const body = current.messagePreview ? previewText.slice(0, 140) : 'Новое сообщение';
+          new Notification(title, { body, tag: `convert-${room.id}` });
+        } catch { /* notifications are optional */ }
+      }
+    });
+  }, [user]);
+
+  const refreshConversations = useCallback(async (silent = false) => {
+    if (!user) return;
+    if (!silent) setConvLoading((prev) => prev);
+    try {
+      const { rooms } = await roomsAPI.getAll();
+      const list = rooms.filter((room) => room.type !== 'dm' || room.joined !== false);
+      setConversations(list);
+      setConvError(null);
+      notifyIncoming(list);
+    } catch (err: any) {
+      setConvError(err?.message || 'Не удалось загрузить чаты');
+    } finally {
+      setConvLoading(false);
+    }
+  }, [user, notifyIncoming]);
+
+  // Reset state when the signed-in account changes.
+  useEffect(() => {
+    if (!user) {
+      setConversations([]);
+      setActiveId(null);
+      setInfoOpen(false);
+      setViewingUserId(null);
+      lastSeenRef.current = new Map();
+      primedRef.current = false;
+      return;
+    }
+    setConvLoading(true);
+    primedRef.current = false;
+    refreshConversations();
+    const interval = setInterval(() => refreshConversations(true), 4000);
+    return () => clearInterval(interval);
+  }, [user?.id, refreshConversations]);
+
+  const ensureJoined = async (room: Room): Promise<Room | null> => {
+    if (room.joined === false) {
+      try {
+        const res = await roomsAPI.join(room.id);
+        await refreshConversations(true);
+        return res.room || res;
+      } catch (err: any) {
+        setConvError(err?.message || 'Не удалось присоединиться к чату');
+        return null;
+      }
+    }
+    return room;
   };
 
-  // Обновление счетчиков непрочитанных и уведомления с мемоизацией
+  const selectRoom = useCallback(async (room: Room) => {
+    const joined = await ensureJoined(room);
+    if (!joined) return;
+    setActiveId(room.id);
+    setViewingUserId(null);
+    setSection('chats');
+    setInfoOpen(false);
+  }, []);
+
+  const openRoomById = useCallback(async (roomId: string) => {
+    const found = conversations.find((c) => c.id === roomId);
+    if (found) { selectRoom(found); return; }
+    try {
+      const { rooms } = await roomsAPI.getAll();
+      setConversations(rooms);
+      const match = rooms.find((c) => c.id === roomId);
+      if (match) await selectRoom(match);
+    } catch { /* ignore */ }
+  }, [conversations, selectRoom]);
+
+  const active = conversations.find((c) => c.id === activeId) || null;
+
+  // Refresh the open conversation object (pin state, members, etc.) while polling.
+  useEffect(() => {
+    if (activeId && !active) {
+      // chat was deleted or we left it
+      setActiveId(null);
+      setInfoOpen(false);
+    }
+  }, [activeId, active]);
+
+  // Global keyboard shortcuts: Ctrl/⌘+K, Ctrl/⌘+N, Ctrl/⌘+,, Ctrl/⌘+F, Esc.
   useEffect(() => {
     if (!user) return;
-
-    let previousRooms: Room[] = [];
-    let previousDMs: DirectMessage[] = [];
-    let updateTimeout: NodeJS.Timeout;
-
-    const updateUnreadCounts = async () => {
-      try {
-        // Подсчет непрочитанных в комнатах
-        const { rooms } = await roomsAPI.getAll();
-        let roomCount = 0;
-        
-        rooms.forEach((room: Room) => {
-          // Пропускаем DM комнаты (они теперь в отдельной системе)
-          if (room.type === 'dm') return;
-          
-          const count = room.unread_count?.[user.id] || 0;
-          const mentions = room.unread_mentions?.[user.id] || 0;
-          const reactions = room.unread_reactions?.[user.id] || 0;
-          const total = count + mentions + reactions;
-          
-          if (total > 0) {
-            roomCount += total;
-          }
-        });
-
-        // Подсчет непрочитанных в личных сообщениях
-        const { dms } = await dmAPI.getAll();
-        let dmCount = 0;
-        
-        // Проверяем новые DM и показываем уведомления
-        dms.forEach((dm: DirectMessage) => {
-          const count = dm.unread_count?.[user.id] || 0;
-          if (count > 0) {
-            dmCount += count;
-            
-            // Показываем уведомление о новом личном сообщении
-            const previousDM = previousDMs.find((prevDm: DirectMessage) => prevDm.id === dm.id);
-            const previousCount = previousDM?.unread_count?.[user.id] || 0;
-            
-            // Есть новое непрочитанное сообщение
-            if (count > previousCount && isOnline && window.showNotificationToast && dm.last_message) {
-              const notifKey = `shown_dm_${dm.id}_${dm.last_message.id}`;
-              if (!sessionStorage.getItem(notifKey)) {
-                sessionStorage.setItem(notifKey, 'true');
-                
-                // Получаем информацию об отправителе
-                const otherUserId = dm.participants.find(id => id !== user.id);
-                if (otherUserId && dm.last_message.sender_id === otherUserId) {
-                  import('./utils/api').then(({ usersAPI }) => {
-                    usersAPI.getById(otherUserId).then(({ user: sender }) => {
-                      window.showNotificationToast?.({
-                        type: 'dm',
-                        from: sender,
-                        content: dm.last_message!.content,
-                        dm: dm,
-                      });
-                    }).catch(console.error);
-                  });
-                }
-              }
-            }
-          }
-        });
-
-        previousRooms = rooms;
-        previousDMs = dms;
-
-        // Подсчет непрочитанных уведомлений и проверка на новые запросы в друзья
-        const notifications = await notificationsAPI.getAll();
-        const unreadNotifications = notifications.notifications.filter((n: any) => !n.read && n.type === 'friend_request');
-        
-        // Показываем уведомление о новых запросах в друзья
-        unreadNotifications.forEach((notif: any) => {
-          if (notif.type === 'friend_request' && isOnline && window.showNotificationToast) {
-            // Проверяем, не показывали ли мы уже это уведомление
-            const notifKey = `shown_${notif.id}`;
-            if (!sessionStorage.getItem(notifKey)) {
-              sessionStorage.setItem(notifKey, 'true');
-              
-              import('./utils/api').then(({ usersAPI }) => {
-                usersAPI.getById(notif.from_user_id).then(({ user: sender }) => {
-                  window.showNotificationToast?.({
-                    type: 'friend_request',
-                    from: sender,
-                  });
-                }).catch(console.error);
-              });
-            }
-          }
-        });
-
-        // Подсчет общего количества друзей
-        try {
-          const friendsData = await usersAPI.getFriends();
-          setFriendsCount(friendsData.friends?.length || 0);
-        } catch (error) {
-          console.error('Failed to load friends count:', error);
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && key === 'k') {
+        event.preventDefault();
+        setSection('chats');
+        setViewingUserId(null);
+        setTimeout(() => window.dispatchEvent(new Event('convert:focus-search')), 0);
+      } else if (mod && key === 'n') {
+        event.preventDefault();
+        setSection('chats');
+        setViewingUserId(null);
+        setTimeout(() => window.dispatchEvent(new Event('convert:new-chat')), 0);
+      } else if (mod && key === ',') {
+        event.preventDefault();
+        setViewingUserId(null);
+        setSection('settings');
+      } else if (mod && key === 'f') {
+        if (activeIdRef.current && section === 'chats' && !viewingUserId) {
+          event.preventDefault();
+          window.dispatchEvent(new Event('convert:find-in-chat'));
         }
-
-        setUnreadRooms(roomCount);
-        setUnreadDMs(dmCount);
-        setUnreadFriends(unreadNotifications.length);
-      } catch (error) {
-        console.error('Failed to update unread counts:', error);
-        // При ошибке не обновляем счетчики, но и не выкидываем пользователя
       }
     };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [user, section, viewingUserId]);
 
-    // Real-time обновление счетчиков непрочитанных - как в Telegram (10 секунд)
-    // Это важно для отображения актуальных счетчиков, но не так часто как сообщения
-    updateUnreadCounts();
-    const interval = setInterval(updateUnreadCounts, 10000); // 10 секунд для счетчиков
-    
-    return () => {
-      clearInterval(interval);
-      clearTimeout(updateTimeout);
+  useEffect(() => {
+    if (!infoOpen) return;
+    const onEsc = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (document.querySelector('.cv-overlay, .cv-menu')) return;
+      setInfoOpen(false);
     };
-  }, [user, isOnline]);
+    document.addEventListener('keydown', onEsc);
+    return () => document.removeEventListener('keydown', onEsc);
+  }, [infoOpen]);
 
-  // Убрали лишнее логирование для оптимизации
-  // console.log('MainApp render - loading:', loading, 'user:', user ? `${user.username} (${user.id})` : 'null');
+  useEffect(() => {
+    if (!infoOpen) return;
+    const onResize = () => { if (window.innerWidth <= 860) setInfoOpen(false); };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [infoOpen]);
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-          <p className="text-muted-foreground">Загрузка...</p>
-        </div>
+      <div className="cv-empty" style={{ height: '100vh' }}>
+        <div className="cv-skeleton" style={{ width: 64, height: 64, borderRadius: 20 }} />
+        <p>Загружаем Convert…</p>
       </div>
     );
   }
@@ -239,231 +331,169 @@ function MainApp() {
     return <AuthScreen />;
   }
 
-  // Loading fallback для lazy components
-  const LoadingFallback = () => (
-    <div className="flex items-center justify-center h-full">
-      <div className="text-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-2"></div>
-        <p className="text-sm text-muted-foreground">Загрузка...</p>
-      </div>
-    </div>
-  );
+  const unreadChats = conversations
+    .filter((c) => c.joined !== false && !c.is_archived && !c.is_muted)
+    .reduce((sum, c) => sum + (c.unread_count?.[user.id] || 0), 0);
+  const mobileView = section === 'chats' && activeId && !viewingUserId ? 'chat' : 'list';
+  const hasSidebar = section !== 'settings';
 
-  // If viewing another user's profile (or own profile from chat)
-  if (viewingUserId) {
-    // Если это текущий пользователь, возвращаемся в чат при onBack
-    const isViewingSelf = viewingUserId === user?.id;
-    
-    return (
-      <div className="h-screen">
-        <Suspense fallback={<LoadingFallback />}>
-          <UserProfile 
-            userId={viewingUserId} 
-            onBack={() => {
-              setViewingUserId(null);
-              // Если это был свой профиль из чата, возвращаемся в чат
-              if (isViewingSelf && selectedRoom) {
-                // selectedRoom уже установлен, просто очищаем viewingUserId
-              }
-            }}
-            onOpenChat={(room) => {
-              setViewingUserId(null);
-              setSelectedRoom(room);
-            }}
-          />
-        </Suspense>
-        <Toaster />
-      </div>
-    );
-  }
+  const openSettings = (sectionName: 'profile' | 'appearance' = 'profile') => {
+    setViewingUserId(null);
+    setSection('settings');
+    setTimeout(() => window.dispatchEvent(new CustomEvent('convert:settings-section', { detail: sectionName })), 0);
+  };
 
-  // If a room is selected, show the chat room
-  if (selectedRoom) {
-    return (
-      <div className="h-screen">
-        <Suspense fallback={<LoadingFallback />}>
-          <ChatRoom 
-            key={selectedRoom.id}
-            room={selectedRoom} 
-            onBack={() => setSelectedRoom(null)}
-            onUserClick={(userId) => {
-              // Если кликнули на текущего пользователя, открываем свой профиль
-              // но не закрываем чат - можно вернуться назад
-              if (userId === user?.id) {
-                setViewingUserId(userId);
-                // Не закрываем selectedRoom, чтобы можно было вернуться
-              } else {
-                // Для других пользователей - стандартное поведение
-                setSelectedRoom(null);
-                setViewingUserId(userId);
-              }
-            }}
-            onOpenFriends={handleOpenFriends}
-          />
-        </Suspense>
-        <NotificationToast 
-          onOpenChat={(room) => setSelectedRoom(room)}
-          onOpenDM={(dm) => setSelectedDM(dm)}
-          onOpenFriendRequests={handleOpenFriends}
-          currentUserId={user?.id || ''}
-        />
-        <Toaster />
-      </div>
-    );
-  }
+  const railItems: { key: Section; label: string; icon: React.ReactNode; badge?: number; title: string }[] = [
+    { key: 'chats', label: 'Чаты', icon: <IconMessageSquare />, badge: unreadChats, title: 'Чаты' },
+    { key: 'contacts', label: 'Контакты', icon: <IconInbox />, title: 'Контакты' },
+    { key: 'notifications', label: 'Уведомления', icon: <IconBell />, badge: notifUnread, title: 'Уведомления' },
+    { key: 'settings', label: 'Настройки', icon: <SettingsIcon />, title: 'Настройки (Ctrl+,)' },
+  ];
 
-  // If a DM is selected, show the DM chat
-  if (selectedDM) {
-    return (
-      <div className="h-screen">
-        <Suspense fallback={<LoadingFallback />}>
-          <DirectMessageChat 
-            key={selectedDM.id}
-            dm={selectedDM} 
-            onBack={() => setSelectedDM(null)}
-            onUserClick={(userId) => {
-              setSelectedDM(null);
-              setViewingUserId(userId);
-            }}
-          />
-        </Suspense>
-        <NotificationToast 
-          onOpenChat={(room) => setSelectedRoom(room)}
-          onOpenDM={(dm) => setSelectedDM(dm)}
-          onOpenFriendRequests={handleOpenFriends}
-          currentUserId={user?.id || ''}
-        />
-        <Toaster />
-      </div>
-    );
-  }
-
-  // Main dashboard with tabs
   return (
-    <div className="h-screen flex flex-col">
-      {/* Header */}
-      <div className="border-b p-4 bg-background">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <img src={logoEnvelope} alt="Конверт" className="h-8 w-auto" />
-              <img src={logoText} alt="Конверт" className="h-8 w-auto" />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm text-muted-foreground">{user.username}</span>
-              <span className="px-2 py-1 bg-primary/10 text-primary text-xs rounded">
-                {user.role === 'admin' && '👑 Админ'}
-                {user.role === 'moderator' && '🛡️ Модератор'}
-                {user.role === 'vip' && '⭐ VIP'}
-                {user.role === 'user' && '👤 Пользователь'}
-              </span>
-            </div>
-          </div>
-          
-          {/* Connection status */}
-          <div className="flex items-center gap-2">
-            {!isOnline ? (
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-yellow-100 dark:bg-yellow-900 text-yellow-800 dark:text-yellow-200 rounded-full text-xs">
-                <WifiOff className="w-4 h-4" />
-                <span>Соединение...</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 px-3 py-1.5 bg-green-100 dark:bg-green-900 text-green-800 dark:text-green-200 rounded-full text-xs">
-                <Wifi className="w-4 h-4" />
-                <span>В сети</span>
-              </div>
-            )}
-          </div>
+    <div className="cv-app" data-mobile-view={mobileView}>
+      <nav className="cv-rail" aria-label="Основная навигация">
+        <button type="button" className="cv-rail__logo" title="Convert" aria-label="Convert — на главную" onClick={() => { setSection('chats'); setViewingUserId(null); }}>
+          {BRAND_GLYPH}
+        </button>
+        <div className="cv-rail__nav">
+          {railItems.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={`cv-rail__item ${section === item.key && !viewingUserId ? 'is-active' : ''}`}
+              title={item.title}
+              aria-label={item.badge ? `${item.label}, ${item.badge} непрочитанных` : item.label}
+              aria-current={section === item.key ? 'page' : undefined}
+              onClick={() => { setSection(item.key); if (item.key !== 'chats' && window.innerWidth <= 860) setActiveId(activeId); }}
+            >
+              {item.icon}
+              {item.badge ? <span className="cv-badge">{item.badge > 99 ? '99+' : item.badge}</span> : null}
+            </button>
+          ))}
         </div>
-      </div>
+        <div className="cv-rail__spacer" />
+        <button
+          type="button"
+          className="cv-rail__item"
+          title={`Тема: ${resolvedTheme === 'dark' ? 'тёмная' : 'светлая'} · нажмите, чтобы переключить`}
+          aria-label="Переключить тему"
+          onClick={toggleTheme}
+        >
+          {resolvedTheme === 'dark' ? <IconSun /> : <IconMoon />}
+        </button>
+        <button type="button" className="cv-rail__avatar" title={`${user.display_name || user.username} — настройки профиля`} aria-label="Открыть настройки профиля" onClick={() => openSettings('profile')}>
+          {user.avatar_url ? <img src={user.avatar_url} alt="" /> : (user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
+        </button>
+      </nav>
 
-      {/* Main Content */}
-      <div className="flex-1 overflow-hidden flex flex-col">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="h-full flex flex-col">
-          {/* Закрепленные вкладки */}
-          <div className="sticky top-0 z-40 bg-background">
-            <TabsList className="w-full rounded-none border-b h-14">
-              <TabsTrigger value="rooms" className="flex-1 text-base py-3 relative">
-                <MessageCircle className="w-5 h-5 mr-2" />
-                Комнаты
-                {unreadRooms > 0 && (
-                  <Badge variant="destructive" className="ml-2 px-1.5 py-0 h-5 min-w-[20px] text-xs">
-                    {unreadRooms > 99 ? '99+' : unreadRooms}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="messages" className="flex-1 text-base py-3 relative">
-                <Mail className="w-5 h-5 mr-2" />
-                Личные
-                {unreadDMs > 0 && (
-                  <Badge variant="destructive" className="ml-2 px-1.5 py-0 h-5 min-w-[20px] text-xs">
-                    {unreadDMs > 99 ? '99+' : unreadDMs}
-                  </Badge>
-                )}
-              </TabsTrigger>
-              <TabsTrigger value="friends" className="flex-1 text-base py-3 relative">
-                <Users className="w-5 h-5 mr-2" />
-                Друзья
-                <div className="flex items-center gap-1 ml-2">
-                  {friendsCount > 0 && (
-                    <Badge variant="outline" className="px-1.5 py-0 h-5 min-w-[20px] text-xs">
-                      {friendsCount}
-                    </Badge>
-                  )}
-                  {unreadFriends > 0 && (
-                    <Badge variant="destructive" className="px-1.5 py-0 h-5 min-w-[20px] text-xs">
-                      {unreadFriends > 99 ? '99+' : unreadFriends}
-                    </Badge>
-                  )}
-                </div>
-              </TabsTrigger>
-              <TabsTrigger value="profile" className="flex-1 text-base py-3">
-                <User className="w-5 h-5 mr-2" />
-                Профиль
-              </TabsTrigger>
-            </TabsList>
+      {hasSidebar && (
+        <section className="cv-sidebar" aria-label="Боковая панель">
+          {section === 'chats' && (
+            <ChatListPanel
+              conversations={conversations}
+              loading={convLoading}
+              error={convError}
+              activeId={activeId}
+              onSelect={selectRoom}
+              onRefresh={() => refreshConversations(true)}
+              onOpenSettings={() => openSettings('profile')}
+            />
+          )}
+          {section === 'contacts' && (
+            <ContactsPanel
+              onOpenRoom={(room) => selectRoom(room)}
+              onOpenUser={(userId) => { setViewingUserId(userId); setSection('chats'); setActiveId(null); }}
+            />
+          )}
+          {section === 'notifications' && (
+            <NotificationsList
+              onOpenRoom={(roomId) => { setViewingUserId(null); setSection('chats'); openRoomById(roomId); }}
+              onOpenUser={(userId) => { setViewingUserId(userId); setSection('chats'); setActiveId(null); }}
+              onUnreadChange={setNotifUnread}
+            />
+          )}
+          {/* Mobile-only bottom navigation replaces the desktop rail on small screens. */}
+          <div className="cv-bottom-nav" role="navigation" aria-label="Навигация">
+            {railItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                className={`cv-bottom-nav__item ${section === item.key ? 'is-active' : ''}`}
+                onClick={() => { setSection(item.key); setViewingUserId(null); }}
+                aria-label={item.label}
+              >
+                <span style={{ position: 'relative', display: 'inline-flex' }}>
+                  {item.icon}
+                  {item.badge ? <span className="cv-badge" style={{ top: -7, right: -12, boxShadow: '0 0 0 2px var(--cv-sidebar)' }}>{item.badge > 99 ? '99+' : item.badge}</span> : null}
+                </span>
+                {item.label}
+              </button>
+            ))}
           </div>
+        </section>
+      )}
 
-          <div className="flex-1 overflow-hidden">
-            <TabsContent value="rooms" className="h-full m-0">
-              <Suspense fallback={<LoadingFallback />}>
-                <RoomList onSelectRoom={(room) => setSelectedRoom(room)} />
-              </Suspense>
-            </TabsContent>
-
-            <TabsContent value="messages" className="h-full m-0">
-              <Suspense fallback={<LoadingFallback />}>
-                <DirectMessagesList onSelectDM={(dm) => setSelectedDM(dm)} />
-              </Suspense>
-            </TabsContent>
-
-            <TabsContent value="friends" className="h-full m-0">
-              <Suspense fallback={<LoadingFallback />}>
-                <UserProfile 
-                  showFriendsTab={true}
-                  onOpenChat={(room) => setSelectedRoom(room)}
-                  onOpenDM={(dm) => setSelectedDM(dm)}
+      {section === 'settings' ? (
+        <SettingsPanel />
+      ) : (
+        <main className="cv-main" aria-label="Область чата">
+          {viewingUserId ? (
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: 'var(--cv-canvas)' }}>
+              <Suspense fallback={<LoadingPane />}>
+                <UserProfile
+                  userId={viewingUserId}
+                  onBack={() => setViewingUserId(null)}
+                  onOpenChat={(room) => selectRoom(room)}
+                  onOpenDM={async (dm: DirectMessage) => { setViewingUserId(null); await openRoomById(dm.id); }}
                   onViewUser={(userId) => setViewingUserId(userId)}
                 />
               </Suspense>
-            </TabsContent>
-
-            <TabsContent value="profile" className="h-full m-0">
-              <Suspense fallback={<LoadingFallback />}>
-                <UserProfile />
+            </div>
+          ) : active ? (
+            <>
+              <Suspense fallback={<LoadingPane />}>
+                <ChatRoom
+                  key={active.id}
+                  room={active}
+                  onBack={() => { setInfoOpen(false); setActiveId(null); }}
+                  onUserClick={(userId) => { if (userId !== user.id) setViewingUserId(userId); else openSettings('profile'); }}
+                  onOpenFriends={() => { setSection('contacts'); setActiveId(null); }}
+                  onToggleInfo={() => setInfoOpen((v) => !v)}
+                  infoOpen={infoOpen}
+                  onRoomChanged={() => refreshConversations(true)}
+                />
               </Suspense>
-            </TabsContent>
-          </div>
-        </Tabs>
-      </div>
+              {infoOpen && (
+                <InfoPanel
+                  room={active}
+                  onClose={() => setInfoOpen(false)}
+                  onOpenUser={(userId) => { setViewingUserId(userId); }}
+                  onRefresh={() => refreshConversations(true)}
+                  onLeft={() => { setInfoOpen(false); setActiveId(null); }}
+                />
+              )}
+            </>
+          ) : (
+            <EmptyState onNewChat={() => { setSection('chats'); window.dispatchEvent(new Event('convert:new-chat')); }} />
+          )}
+        </main>
+      )}
 
-      <NotificationToast 
-        onOpenChat={(room) => setSelectedRoom(room)}
-        onOpenDM={(dm) => setSelectedDM(dm)}
-        onOpenFriendRequests={handleOpenFriends}
-        currentUserId={user?.id || ''}
+      <NotificationToast
+        onOpenChat={(room) => { setSection('chats'); selectRoom(room); }}
+        onOpenDM={async (dm) => { setSection('chats'); await openRoomById(dm.id); }}
+        onOpenFriendRequests={() => { setSection('contacts'); setActiveId(null); }}
+        currentUserId={user.id}
       />
-      <Toaster />
+
+      {!isOnline && (
+        <div style={{ position: 'fixed', left: '50%', bottom: 18, transform: 'translateX(-50%)', zIndex: 100, pointerEvents: 'none' }}>
+          <div className="cv-kbd" style={{ background: 'var(--cv-surface)', color: 'var(--cv-warning)', boxShadow: 'var(--cv-shadow-2)', pointerEvents: 'auto' }}>
+            <WifiOff style={{ width: 15, height: 15 }} /> Переподключение к серверу…
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -472,17 +502,20 @@ export default function App() {
   return (
     <ToastProvider>
       <ThemeProvider>
-        <ConnectionProvider>
-          <AuthProvider>
-            <AchievementsProvider>
-              <SessionCryptoProvider>
-                <CallProvider>
-                  <MainApp />
-                </CallProvider>
-              </SessionCryptoProvider>
-            </AchievementsProvider>
-          </AuthProvider>
-        </ConnectionProvider>
+        <UiPreferencesProvider>
+          <ConnectionProvider>
+            <AuthProvider>
+              <AchievementsProvider>
+                <SessionCryptoProvider>
+                  <CallProvider>
+                    <MainApp />
+                    <Toaster />
+                  </CallProvider>
+                </SessionCryptoProvider>
+              </AchievementsProvider>
+            </AuthProvider>
+          </ConnectionProvider>
+        </UiPreferencesProvider>
       </ThemeProvider>
     </ToastProvider>
   );

@@ -16,6 +16,7 @@ import { PollMessage } from './PollMessage';
 import { SimpleAudioPlayer } from './SimpleAudioPlayer';
 import { VideoPlayer } from './VideoPlayer';
 import { fixMediaUrl } from '../../utils/urlFix';
+import { useUiPreferences } from '../../contexts/UiPreferencesContext';
 import { CustomEmojiPicker } from './CustomEmojiPicker';
 
 interface MessageBubbleProps {
@@ -43,6 +44,10 @@ export function MessageBubble({
   onForward,
   onStartEdit
 }: MessageBubbleProps) {
+  const { prefs: uiPrefs } = useUiPreferences();
+  const [showMediaAnyway, setShowMediaAnyway] = useState(false);
+  const allowMedia = uiPrefs.autoDownloadMedia || showMediaAnyway;
+
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
   const [showActions, setShowActions] = useState(false);
@@ -341,6 +346,19 @@ export function MessageBubble({
     }
   };
 
+  // When auto-download is disabled in Settings, images and videos load only after an explicit tap.
+  const mediaPlaceholder = (label: string) => (
+    <button
+      type="button"
+      onClick={() => setShowMediaAnyway(true)}
+      className="cv-media-locked"
+      aria-label={`Загрузить ${label}`}
+    >
+      <span>{label} не загружено автоматически</span>
+      <strong>Показать</strong>
+    </button>
+  );
+
   // Функция для рендеринга контента с изображениями и упоминаниями
   const renderContent = (content: string) => {
     // Проверяем, является ли это изображением в формате markdown
@@ -350,6 +368,7 @@ export function MessageBubble({
     if (imageMatch) {
       const imageUrl = imageMatch[1];
       const fixedImageUrl = fixMediaUrl(imageUrl);
+      if (!allowMedia) return mediaPlaceholder('Изображение');
       return (
         <img 
           src={fixedImageUrl} 
@@ -369,6 +388,7 @@ export function MessageBubble({
     const hasInlineImages = content.match(inlineImageRegex);
     
     if (hasInlineImages) {
+      if (!allowMedia) return mediaPlaceholder('Изображение');
       const parts: React.ReactNode[] = [];
       let lastIndex = 0;
       let match;
@@ -589,16 +609,11 @@ export function MessageBubble({
               message.type === 'video'
                 ? ''
                 : isOwnMessage
-                  ? 'shadow-lg'
-                  : 'bg-muted/90 border border-border/70 shadow-sm text-foreground'
+                  ? 'cv-bubble cv-bubble--own'
+                  : 'cv-bubble cv-bubble--in'
             } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${
               isMentioned && !isOwnMessage ? 'ring-2 ring-yellow-300 dark:ring-yellow-700' : ''
             } transition-transform duration-200 ease-out group-hover:-translate-y-0.5`}
-            style={
-              message.type !== 'video' && isOwnMessage
-                ? { backgroundColor: 'var(--primary)', color: '#000000' }
-                : undefined
-            }
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
             onMouseDown={handleMouseDown}
@@ -651,10 +666,12 @@ export function MessageBubble({
                 ) : message.type === 'voice' ? (
                   <SimpleAudioPlayer src={fixMediaUrl(message.content)} />
                 ) : message.type === 'video' ? (
-                  <div className="space-y-2">
-                    <p className="text-sm opacity-70">🎥 Видео</p>
-                    <VideoPlayer src={fixMediaUrl(message.content)} />
-                  </div>
+                  !allowMedia ? mediaPlaceholder('Видео') : (
+                    <div className="space-y-2">
+                      <p className="text-sm opacity-70">🎥 Видео</p>
+                      <VideoPlayer src={fixMediaUrl(message.content)} autoPlay={uiPrefs.autoplayVideo} />
+                    </div>
+                  )
                 ) : isEmojiOnly ? (
                   <div className="whitespace-pre-wrap break-words text-4xl md:text-5xl leading-none animate-emoji-pop">
                     {decryptedContent}
@@ -664,12 +681,23 @@ export function MessageBubble({
                     {renderContent(decryptedContent)}
                   </div>
                 )}
-                <div className="text-[6px] mt-1 text-foreground/60">
-                  {new Date(message.created_at).toLocaleTimeString('ru-RU', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                  {message.edited && <span className="ml-1">(изменено)</span>}
+                <div className={`cv-bubble__meta ${isOwnMessage ? 'is-own' : ''}`}>
+                  {message.edited && <span className="cv-bubble__edited">изменено</span>}
+                  <span>
+                    {new Date(message.created_at).toLocaleTimeString('ru-RU', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                  {isOwnMessage && (
+                    <span
+                      className={`cv-ticks ${message.read_by && message.read_by.some((id) => id !== user?.id) ? 'is-read' : ''}`}
+                      title={message.read_by && message.read_by.some((id) => id !== user?.id) ? 'Прочитано' : 'Отправлено'}
+                      aria-label={message.read_by && message.read_by.some((id) => id !== user?.id) ? 'Прочитано' : 'Отправлено'}
+                    >
+                      {message.read_by && message.read_by.some((id) => id !== user?.id) ? '✓✓' : '✓'}
+                    </span>
+                  )}
                 </div>
               </>
             )}
