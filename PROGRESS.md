@@ -213,6 +213,24 @@
 
 **Статус:** только проектирование. Код установщиков, федерации, директории серверов, E2EE, шифрования вложений и медиа не реализован; приложение по-прежнему не заявляет E2EE. Все пункты критериев готовности остаются невыполненными до этапов 1–7 (см. `UNIVERSAL_INSTALLATION.md`).
 
+## Convert Mesh — Stage 1: Discovery & Routing Core (реализовано ядро)
+
+Подробный контракт и ограничения: `protocol/MESH_PROTOCOL.md`.
+
+- **Backend (`backend/.../mesh/`)**: постоянная идентичность узла Ed25519 (`MESH_IDENTITY_FILE`, права 0600, приватный ключ не публикуется и не логируется); канонические line-based подписи записи сервера и health-отчёта; эндпоинты `GET /api/v1/mesh/node`, `GET /api/v1/mesh/health`, `GET /api/v1/mesh/directory`, `POST /api/v1/mesh/register`; миграция `V20261224000100__mesh_directory.sql`.
+- **Health**: многсигнальные проверки `api/auth/db/realtime/storage/media/federation`, CPU/память/диск/соединения, пороги отказа/восстановления, статусы `ONLINE/DEGRADED/OVERLOADED/OFFLINE/MAINTENANCE/UNVERIFIED`. Реальные пробы: SQL `SELECT 1`, GoTrue `/auth/v1/health`, upload+download+delete в storage, HTTP к LiveKit, счётчик WebSocket-соединений.
+- **Репликация**: каждый узел хранит свою копию директории с write-once fingerprint; фоновый цикл опрашивает bootstrap/известных пиров, проверяет подписи и health, регистрирует узел, сливает проверенные записи, игнорирует подмену ключей и невалидные подписи.
+- **Клиентские движки**: Kotlin shared (`shared/.../mesh/`, Ed25519 через JDK на desktop и Google Tink на Android) и TypeScript (`src/services/mesh/`, `@noble/ed25519`): `ServerIdentityVerifier` (TOFU-пиннинг), `ServerSelectionEngine` (фильтрация статусов/протухшего health/несовместимых capability, скоринг latency+регион+нагрузка, гистерезис 150 мс и min connection 60 с), `ServerHealthTracker` (пороги), `OfflineMessageQueue` (идемпотентность по `clientMessageId`, retry с экспоненциальным backoff и jitter, FAILED без потери, JSON-персистентность), `MeshConnectionManager` (discovery → verify → probe → select → authenticate/session restore → sync cursor → flush, немедленный failover, cooldown, восстановление).
+- **Общие фикстуры и conformance**: `protocol/generate_fixtures.mjs` генерирует `valid-directory.json`, `tampered-directory.json`, `key-change-record.json`, `selection-scenarios.json` независимой реализацией Ed25519; одни и те же сценарии проверяются в Kotlin и TypeScript.
+- **Тесты**: backend `MeshIntegrationTest` — три независимых узла (отдельные порты, PostgreSQL, identity-файлы, storage и fake LiveKit) находят друг друга по HTTP, все записи и health подписаны и проверяются, испорченные записи/health/подмена ключа отклоняются, приватный ключ не утекает, мёртвый media-сервис переводит узел в `DEGRADED`; shared `desktopTest` — 21 тест (conformance + выбор + failover + очередь); Web Vitest — 17 новых mesh-тестов (conformance + connection + queue), всего 34 теста.
+- **Осознанно не сделано в Stage 1**: федеративная доставка сообщений и серверный `/sync`, реальный HTTP-адаптер `MeshGatewayTransport` и подключение движков к UI входа/настроек, trust anchors кроме TOFU и allow-list регистрации, relay для NAT, push, E2EE, установщики. Приложение по-прежнему не заявляет E2EE.
+
+## Администрирование: единственный защищённый суперадминистратор
+
+- Bootstrap-суперадминистратор задаётся **только переменной окружения** `SUPERADMIN_USERNAME` (в репозитории нет конкретного ника и нет упоминаний удалённого legacy-режима). При первом же аутентифицированном запросе роль принудительно становится `admin`; снять её, забанить, замутить или удалить такой аккаунт нельзя (даже другому админу или напрямую через БД — роль восстановится на следующем запросе). Суперадминистратор может модерировать других администраторов.
+- В тестовой БД запущенного dev-сервера аккаунт создателя получил роль `admin` точечным обновлением; для постоянного закрепления при следующем запуске задайте `SUPERADMIN_USERNAME` в окружении (в `deployment/.env` он уже поддержан, пример пустой переменной — в `.env.example`).
+- Удалены все legacy-упоминания скрытого режима и сам каталог `legacy/edge-function/` (история сохранена в Git), из UI убраны неиспользуемые переключатели и поля.
+
 ## Что не работает / не проверено (честный список)
 
 1. **Полный серверный стек на VPS** не запускался: нет Docker в среде. Возможны правки при первом реальном `install.sh` (теги образов Supabase, маршруты Envoy, здоровье сервисов).

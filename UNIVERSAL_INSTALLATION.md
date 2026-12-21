@@ -1,6 +1,6 @@
 # Convert Mesh — универсальная установка и федеративная инфраструктура
 
-> **Статус: проектирование (Stage 0).** В этом репозитории пока нет федерации, E2EE, установщиков ConvertSetup.exe / ConvertServerInstaller.exe и полноценного mesh-рантайма. Документ фиксирует целевую архитектуру, честную матрицу готовности и этапы реализации. Ни один пункт не считается выполненным без интеграционных испытаний.
+> **Статус: Stage 0 + Stage 1 (ядро Discovery & Routing).** Реализованы идентичность узла Ed25519, подписанные записи директории, health-пробы, репликация директории между узлами и клиентские движки выбора сервера/очереди/failover (Kotlin shared + TypeScript) с тестами. Федеративной доставки сообщений, E2EE, установщиков ConvertSetup.exe / ConvertServerInstaller.exe, Windows-службы и UI-интеграции новых экранов по-прежнему нет. Документ фиксирует целевую архитектуру, честную матрицу готовности и этапы. Ни один пункт не считается выполненным без интеграционных испытаний.
 
 ## Что уже есть в репозитории
 
@@ -8,8 +8,9 @@
 - Web-клиент (React/Vite, `src/`) и Compose-клиенты Android/Desktop (`composeApp/`), общий сетевой слой (`shared/`).
 - Одноузловой установщик VPS `deployment/install.sh` (Ubuntu/Debian, Docker Compose + Supabase-стек, Caddy, LiveKit, TURN) и скрипты `update.sh`, `backup.sh`, `restore.sh`, `status.sh`, `uninstall.sh` в `deployment/`.
 - Локальный LiveKit для разработки и проверенный тестовый видеозвонок ПК↔телефон (см. `PROGRESS.md`).
+- **Stage 1 Convert Mesh**: `backend/.../mesh/` (`/api/v1/mesh/{node,health,directory,register}`, идентичность узла, репликация, health), `shared/.../mesh/` и `src/services/mesh/` (верификация, выбор сервера с гистерезисом, durable-очередь, failover-менеджер), общие фикстуры `protocol/fixtures/` и интеграционные тесты трёх узлов. Контракт: `protocol/MESH_PROTOCOL.md`.
 
-Эти скрипты **не являются** Convert Mesh: они не создают идентичность узла, не регистрируют его в директории, не поднимают федерацию и не реализуют E2EE.
+Скрипты `deployment/` **не являются** Convert Mesh: они не создают идентичность узла, не регистрируют его в директории, не поднимают федерацию и не реализуют E2EE.
 
 ## Целевая архитектура (кратко)
 
@@ -29,9 +30,9 @@
 | Windows Service, автозапуск, восстановление, обновление, backup | не реализовано |
 | Windows VPS Installer (GUI, SSH, 24 этапа, resume) | не реализовано |
 | Linux/macOS установщик узла Convert Mesh | не реализовано (есть только `deployment/` для одноузлового стека) |
-| Идентичность узла, подписанные записи директории | не реализовано |
-| Федерация (маршрутизация, доставка, retry, replay protection) | не реализовано |
-| Global Server Directory, health monitoring, geo-routing, failover | не реализовано |
+| Идентичность узла, подписанные записи директории | **Stage 1: реализовано** (backend, shared, Web; тесты) |
+| Федерация (маршрутизация, доставка, retry, replay protection) | не реализовано; Stage 1 даёт только директорию, health, выбор gateway и клиентскую очередь |
+| Global Server Directory, health monitoring, geo-routing, failover | **Stage 1: ядро реализовано** (TOFU-пиннинг, репликация без консенсуса, движки выбора и failover); HTTP-транспорт и UI-интеграция — следующие шаги |
 | E2EE переписок (Signal/MLS) | **не реализовано; приложение не заявляет E2EE** |
 | Шифрование вложений на клиенте | не реализовано |
 | E2EE звонков через SFU | не реализовано (сейчас только транспортное шифрование WebRTC DTLS-SRTP) |
@@ -41,7 +42,7 @@
 ## Этапы реализации
 
 1. **Stage 0 — архитектура и контракты (этот коммит).** Документация, честная матрица, проект протокола.
-2. **Stage 1 — ядро Discovery & Routing.** Идентичность узла (Ed25519), подписанные записи директории, `GET /api/v1/mesh/{node,directory,health}`, реальные health-пробы, `ServerSelectionEngine` (Kotlin + TS) с гистерезисом, offline-очередь и failover на уровне `ConnectionManager`, интеграционные тесты с 3 симулированными узлами.
+2. **Stage 1 — ядро Discovery & Routing (выполнено, см. `protocol/MESH_PROTOCOL.md`).** Идентичность узла (Ed25519), подписанные записи директории, `GET /api/v1/mesh/{node,directory,health}`, `POST /api/v1/mesh/register`, реальные health-пробы, `ServerSelectionEngine` (Kotlin + TS) с гистерезисом, offline-очередь и failover на уровне `ConnectionManager`, интеграционные тесты с 3 независимыми узлами. Осталось для полноты раздела: HTTP-транспорт, `/sync`, UI-интеграция, trust anchors.
 3. **Stage 2 — Linux/macOS установщик узла.** `install.sh/update.sh/backup.sh/restore.sh/status.sh/uninstall.sh` в корне, systemd/launchd, генерация идентичности, регистрация в директории, relay-режим для NAT.
 4. **Stage 3 — Windows Service + ConvertSetup.exe.** Отдельный сервисный процесс, WinSW/собственная обёртка, два режима установки, мониторинг, backup/restore, автообновление.
 5. **Stage 4 — ConvertServerInstaller.exe.** SSH-развёртывание с проверкой host key, журналом этапов и resume; отдельный сценарий Windows Server.

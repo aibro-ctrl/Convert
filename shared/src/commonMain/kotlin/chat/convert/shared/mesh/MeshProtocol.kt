@@ -18,7 +18,7 @@ object MeshProtocol {
     val statuses: Set<String> = setOf("ONLINE", "DEGRADED", "OVERLOADED", "OFFLINE", "MAINTENANCE", "UNVERIFIED")
 
     @OptIn(ExperimentalEncodingApi::class)
-    internal val base64 = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_ORIGIN)
+    internal val base64 = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
 
     @OptIn(ExperimentalEncodingApi::class)
     fun b64(bytes: ByteArray): String = base64.encode(bytes)

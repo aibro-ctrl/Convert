@@ -1,0 +1,455 @@
+{
+  "nowMs": 1800000000000,
+  "candidatesFromDirectory": "valid-directory.json",
+  "scenarios": [
+    {
+      "name": "lowest latency wins without region preference; incompatible server is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 25,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 120,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-media-only",
+          "latencyMs": 5,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-us",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "preferred region applies a proximity penalty before switching continents",
+      "preferredRegion": "europe",
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 70,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 30,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 120,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "offline server is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 30,
+          "status": "OFFLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "overloaded server is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 10,
+          "status": "OVERLOADED",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "unverified server is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 10,
+          "status": "UNVERIFIED",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "maintenance server is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 10,
+          "status": "MAINTENANCE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "stale health report is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 10,
+          "status": "ONLINE",
+          "healthAgeMs": 300000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "server above latency budget is excluded",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 500,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 400,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 2500,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-us",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "degraded server is excluded by default",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 10,
+          "status": "DEGRADED",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "load penalty makes a slightly slower but idle server preferable",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 20,
+          "status": "ONLINE",
+          "healthAgeMs": 1000,
+          "load": {
+            "cpuPermille": 900,
+            "memoryPermille": 900,
+            "diskPermille": 900,
+            "activeConnections": 195,
+            "maxConnections": 200,
+            "queueDepth": 100
+          }
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000,
+          "load": {
+            "cpuPermille": 60,
+            "memoryPermille": 90,
+            "diskPermille": 90,
+            "activeConnections": 1,
+            "maxConnections": 200,
+            "queueDepth": 0
+          }
+        }
+      ],
+      "expectedSelected": "srv-us",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "hysteresis keeps current server when improvement is below threshold",
+      "preferredRegion": null,
+      "currentServerId": "srv-us",
+      "connectedSinceMs": 1799999880000,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 50,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 190,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-us",
+      "expectedReason": "HYSTERESIS_IMPROVEMENT",
+      "expectedSwitched": false
+    },
+    {
+      "name": "switches when improvement exceeds threshold and connection is old enough",
+      "preferredRegion": null,
+      "currentServerId": "srv-us",
+      "connectedSinceMs": 1799999880000,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 20,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 250,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BETTER_SCORE",
+      "expectedSwitched": true
+    },
+    {
+      "name": "minimum connection duration blocks latency-driven switch",
+      "preferredRegion": null,
+      "currentServerId": "srv-us",
+      "connectedSinceMs": 1799999990000,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 10,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 300,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-us",
+      "expectedReason": "HYSTERESIS_MIN_DURATION",
+      "expectedSwitched": false
+    },
+    {
+      "name": "immediate failover when current server is no longer eligible",
+      "preferredRegion": null,
+      "currentServerId": "srv-us",
+      "connectedSinceMs": 1799999999000,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 80,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 30,
+          "status": "OFFLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "CURRENT_UNHEALTHY",
+      "expectedSwitched": true
+    },
+    {
+      "name": "deterministic tie-break by server id",
+      "preferredRegion": null,
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-us",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 100,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "preferred region wins a tie between equally close servers",
+      "preferredRegion": "europe",
+      "currentServerId": null,
+      "connectedSinceMs": null,
+      "candidates": [
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 60,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": "srv-eu",
+      "expectedReason": "BEST_SCORE",
+      "expectedSwitched": false
+    },
+    {
+      "name": "no suitable server yields no selection",
+      "preferredRegion": "europe",
+      "currentServerId": "srv-us",
+      "connectedSinceMs": 1799999880000,
+      "candidates": [
+        {
+          "serverId": "srv-eu",
+          "latencyMs": 30,
+          "status": "OFFLINE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-us",
+          "latencyMs": 30,
+          "status": "OVERLOADED",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-apac",
+          "latencyMs": 30,
+          "status": "MAINTENANCE",
+          "healthAgeMs": 1000
+        },
+        {
+          "serverId": "srv-media-only",
+          "latencyMs": 30,
+          "status": "ONLINE",
+          "healthAgeMs": 1000
+        }
+      ],
+      "expectedSelected": null,
+      "expectedReason": null,
+      "expectedSwitched": false
+    }
+  ]
+}

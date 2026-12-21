@@ -1,0 +1,239 @@
+{
+  "protocolVersion": 1,
+  "issuedAt": "2027-01-15T08:00:00.000Z",
+  "entries": [
+    {
+      "record": {
+        "serverId": "srv-eu",
+        "name": "Convert Europe",
+        "baseUrl": "https://eu.mesh.example",
+        "region": "europe",
+        "publicKey": "SuBW3frMnCp4pCZ0WMBxVPvZEWHdYXw200BQHDP1ylw",
+        "fingerprint": "sha256:9763d219db455651faa2ac4e9e89033e6a6c0219eab7fcd127dfc8229780b45b",
+        "softwareVersion": "2.1.0-mesh",
+        "protocolVersion": 1,
+        "capabilities": [
+          "federation",
+          "media",
+          "messaging",
+          "relay",
+          "storage"
+        ],
+        "services": [
+          "api",
+          "auth",
+          "federation",
+          "media",
+          "realtime",
+          "storage"
+        ],
+        "certificateFingerprint": "",
+        "publicDiscovery": true,
+        "updatedAt": "2027-01-15T07:59:58.000Z",
+        "signature": "7HP4z9oksDHVQRrXaRyptJioauevxAmvePQglr-HAgjz1G0cMV4jAORcIog_MtwMPcqZY451xPv4rgPMIRxxAA"
+      },
+      "health": {
+        "serverId": "srv-eu",
+        "status": "ONLINE",
+        "checks": {
+          "api": true,
+          "auth": true,
+          "db": true,
+          "federation": true,
+          "media": true,
+          "realtime": true,
+          "storage": true
+        },
+        "cpuPermille": 120,
+        "memoryPermille": 300,
+        "diskPermille": 450,
+        "activeConnections": 5,
+        "maxConnections": 200,
+        "queueDepth": 0,
+        "deliveryLagMs": 0,
+        "updatedAt": "2027-01-15T07:59:59.000Z",
+        "signature": "aXH-JwpdVv4tMYdaW0LW89Bxmj2t0rNLueLZI4EKQ5NfAub4Y5UNr8BIh_MmMr-I1QxWCaVZfls0XtNDdPM3Ag"
+      },
+      "source": "peer",
+      "observedStatus": "ONLINE",
+      "observedAt": "2027-01-15T07:59:59.000Z",
+      "lastSeenAt": "2027-01-15T07:59:59.000Z",
+      "latencyMs": 40,
+      "lastError": null
+    },
+    {
+      "record": {
+        "serverId": "srv-us",
+        "name": "Convert North America",
+        "baseUrl": "https://us.mesh.example",
+        "region": "north-america",
+        "publicKey": "DM1P--pjBJYplnTTIeDMLx7gjeNd8QYo4eewxWe_1JM",
+        "fingerprint": "sha256:ce079bd58e31ad53e6333d353b57b964b0b78dd2ad8d50b91ebfa4aef2f29a19",
+        "softwareVersion": "2.1.0-mesh",
+        "protocolVersion": 1,
+        "capabilities": [
+          "federation",
+          "media",
+          "messaging",
+          "relay",
+          "storage"
+        ],
+        "services": [
+          "api",
+          "auth",
+          "federation",
+          "media",
+          "realtime",
+          "storage"
+        ],
+        "certificateFingerprint": "",
+        "publicDiscovery": true,
+        "updatedAt": "2027-01-15T07:59:58.000Z",
+        "signature": "594YrRVROV3zde7oaI1kOQ894xvGrDOzWsLc3O3DMiKEIK86s233sM4K6Z4hWKo1eqzjFbe0dDboL7G8Bgh5Cw"
+      },
+      "health": {
+        "serverId": "srv-us",
+        "status": "ONLINE",
+        "checks": {
+          "api": true,
+          "auth": true,
+          "db": true,
+          "federation": true,
+          "media": true,
+          "realtime": true,
+          "storage": true
+        },
+        "cpuPermille": 120,
+        "memoryPermille": 300,
+        "diskPermille": 450,
+        "activeConnections": 5,
+        "maxConnections": 200,
+        "queueDepth": 0,
+        "deliveryLagMs": 0,
+        "updatedAt": "2027-01-15T07:59:59.000Z",
+        "signature": "nsVeFVu6oxwhbyhYZDCiyP8US7_YmKXbCxOuUQRsYF1XhzhvIfZ1sXkssDLxXxlW4vgnA36bgtYysts2ZFRwBA"
+      },
+      "source": "peer",
+      "observedStatus": "ONLINE",
+      "observedAt": "2027-01-15T07:59:59.000Z",
+      "lastSeenAt": "2027-01-15T07:59:59.000Z",
+      "latencyMs": 40,
+      "lastError": null
+    },
+    {
+      "record": {
+        "serverId": "srv-apac",
+        "name": "Convert Asia Pacific",
+        "baseUrl": "https://apac.mesh.example",
+        "region": "asia-pacific",
+        "publicKey": "vMV7QYYpAPR9ROgcQQKPLMPfxydr3LA5FJU-IC7liS8",
+        "fingerprint": "sha256:948a1a0c8d58f24a7d6f8c02b6d9161e6cb79bb09dc7e00433f8c4712e34a2eb",
+        "softwareVersion": "2.1.0-mesh",
+        "protocolVersion": 1,
+        "capabilities": [
+          "federation",
+          "media",
+          "messaging",
+          "relay",
+          "storage"
+        ],
+        "services": [
+          "api",
+          "auth",
+          "federation",
+          "media",
+          "realtime",
+          "storage"
+        ],
+        "certificateFingerprint": "",
+        "publicDiscovery": true,
+        "updatedAt": "2027-01-15T07:59:58.000Z",
+        "signature": "54Es1Rvcap6eqiJqEyrtZgqzYsU2xIq4U_sgpB-nyosgRuzFj_QoHHsPADTpgQpEOw8o6lM0xDMPRCP-uOI4Dg"
+      },
+      "health": {
+        "serverId": "srv-apac",
+        "status": "ONLINE",
+        "checks": {
+          "api": true,
+          "auth": true,
+          "db": true,
+          "federation": true,
+          "media": true,
+          "realtime": true,
+          "storage": true
+        },
+        "cpuPermille": 120,
+        "memoryPermille": 300,
+        "diskPermille": 450,
+        "activeConnections": 5,
+        "maxConnections": 200,
+        "queueDepth": 0,
+        "deliveryLagMs": 0,
+        "updatedAt": "2027-01-15T07:59:59.000Z",
+        "signature": "OfgszPRlHoVNXlbRKdLYj_ZFeTap_hcIbX-8hMj6oeCUAgodNCMDJ5tUJGXiermZrF-xijdLijBUhas-PlSACQ"
+      },
+      "source": "peer",
+      "observedStatus": "ONLINE",
+      "observedAt": "2027-01-15T07:59:59.000Z",
+      "lastSeenAt": "2027-01-15T07:59:59.000Z",
+      "latencyMs": 40,
+      "lastError": null
+    },
+    {
+      "record": {
+        "serverId": "srv-media-only",
+        "name": "Convert Media Only",
+        "baseUrl": "https://media.mesh.example",
+        "region": "europe",
+        "publicKey": "mIj96O3xG_4_fa35tbjGCS2-HNNOC6zZjCVn1alLPm8",
+        "fingerprint": "sha256:28ec790dcbf55d2989c5bb69befb4abcbc01ede3cbeff3e583058ada46154dea",
+        "softwareVersion": "2.1.0-mesh",
+        "protocolVersion": 1,
+        "capabilities": [
+          "media",
+          "storage"
+        ],
+        "services": [
+          "api",
+          "auth",
+          "federation",
+          "media",
+          "realtime",
+          "storage"
+        ],
+        "certificateFingerprint": "",
+        "publicDiscovery": true,
+        "updatedAt": "2027-01-15T07:59:58.000Z",
+        "signature": "Ti5gccstv8U7Wf3JU2V9GI3RVOzFvo7W0mfNIl9_cMAd7gOzYkQCcF_RUh7bNTXamjB6GK3R0VePJOPNadyzBg"
+      },
+      "health": {
+        "serverId": "srv-media-only",
+        "status": "ONLINE",
+        "checks": {
+          "api": true,
+          "auth": true,
+          "db": true,
+          "federation": true,
+          "media": true,
+          "realtime": true,
+          "storage": true
+        },
+        "cpuPermille": 120,
+        "memoryPermille": 300,
+        "diskPermille": 450,
+        "activeConnections": 5,
+        "maxConnections": 200,
+        "queueDepth": 0,
+        "deliveryLagMs": 0,
+        "updatedAt": "2027-01-15T07:59:59.000Z",
+        "signature": "ZcpXYhtgrNP1Ltj4yK1JpK2fBi1XQPgxcT2rZ_CWoB5X2ozL3T699fY3CvLisLsu_gfBYTzto22eh3soP5KRAw"
+      },
+      "source": "peer",
+      "observedStatus": "ONLINE",
+      "observedAt": "2027-01-15T07:59:59.000Z",
+      "lastSeenAt": "2027-01-15T07:59:59.000Z",
+      "latencyMs": 40,
+      "lastError": null
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Global Server Discovery, Health Monitoring, Geo-Routing & Failover
 
-> **Статус: проектирование, не реализовано.** Раздел описывает целевую систему для всех клиентов Convert (Android, Windows, macOS, Web, iOS) и узлов.
+> **Статус: Stage 1 (ядро) реализован, см. `protocol/MESH_PROTOCOL.md`.** Готово: идентичность узла, подписанные записи/health, `/api/v1/mesh/*`, репликация и мониторинг пиров, `ServerSelectionEngine`, `OfflineMessageQueue`, `ConnectionManager` (Kotlin + TS) и тесты на 3 узлах. Не готово: HTTP-транспорт и `/sync` в рантайме, UI-интеграция, trust anchors/allow-list, федеративная доставка, push. Остальной документ описывает целевую систему.
 
 ## 1. Global Server Directory
 

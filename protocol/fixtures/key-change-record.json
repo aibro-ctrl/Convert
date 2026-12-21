@@ -1,0 +1,53 @@
+{
+  "record": {
+    "serverId": "srv-us",
+    "name": "Impostor US",
+    "baseUrl": "https://us.mesh.example",
+    "region": "north-america",
+    "publicKey": "vMV7QYYpAPR9ROgcQQKPLMPfxydr3LA5FJU-IC7liS8",
+    "fingerprint": "sha256:948a1a0c8d58f24a7d6f8c02b6d9161e6cb79bb09dc7e00433f8c4712e34a2eb",
+    "softwareVersion": "2.1.0-mesh",
+    "protocolVersion": 1,
+    "capabilities": [
+      "federation",
+      "media",
+      "messaging",
+      "relay",
+      "storage"
+    ],
+    "services": [
+      "api",
+      "auth",
+      "federation",
+      "media",
+      "realtime",
+      "storage"
+    ],
+    "certificateFingerprint": "",
+    "publicDiscovery": true,
+    "updatedAt": "2027-01-15T07:59:58.000Z",
+    "signature": "BaOWdlAxogTxASGxvLV11GI0VD4jOoka40pWpXjfDlNriOcoeFbUH102pTVb32_kza4lRXy0ceZ0V0YVZfp2Aw"
+  },
+  "health": {
+    "serverId": "srv-us",
+    "status": "ONLINE",
+    "checks": {
+      "api": true,
+      "auth": true,
+      "db": true,
+      "federation": true,
+      "media": true,
+      "realtime": true,
+      "storage": true
+    },
+    "cpuPermille": 1,
+    "memoryPermille": 1,
+    "diskPermille": 1,
+    "activeConnections": 0,
+    "maxConnections": 200,
+    "queueDepth": 0,
+    "deliveryLagMs": 0,
+    "updatedAt": "2027-01-15T07:59:59.000Z",
+    "signature": "31sE41FuNrezTBXsMxRL9tl1JHNg5Cy11iz6HqccLu8WqKvkqM6YIOxxZFCwbtPD15hgbQiV7TfPg39hBwshDA"
+  }
+}
