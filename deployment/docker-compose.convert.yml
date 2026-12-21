@@ -1,0 +1,97 @@
+# Convert 2.0 infrastructure overlay. This file is merged into docker-compose.yml by install.sh
+# (docker-compose.yml is the vendored Supabase self-hosting stack plus these services).
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+    container_name: convert-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PORT: "8080"
+      DATABASE_URL: jdbc:postgresql://db:5432/postgres
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      SUPABASE_URL: http://api-gw:8000
+      SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      PUBLIC_URL: https://${DOMAIN}
+      STORAGE_MODE: supabase
+      STORAGE_BUCKET: convert-media
+      LIVEKIT_URL: wss://${LIVEKIT_DOMAIN}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      CORS_ORIGINS: https://${DOMAIN},https://www.${DOMAIN}
+      FIRST_USER_ADMIN: "true"
+      ADMIN_EMAILS: ${ADMIN_EMAIL}
+    expose:
+      - "8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+      storage:
+        condition: service_started
+      api-gw:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    container_name: convert-livekit
+    restart: unless-stopped
+    command: --config /etc/livekit/livekit.yaml
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./livekit.yaml:/etc/livekit/livekit.yaml:ro
+      - ./certs:/etc/livekit/certs:ro
+    ports:
+      - "7881:7881/tcp"
+      - "3478:3478/udp"
+      - "5349:5349/tcp"
+      - "50101-50200:50101-50200/udp"
+      - "50000-50100:50000-50100/udp"
+
+  caddy:
+    image: caddy:2.11.9
+    container_name: convert-caddy
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_started
+      livekit:
+        condition: service_started
+      api-gw:
+        condition: service_started
+      web:
+        condition: service_started
+
+  web:
+    build:
+      context: ..
+      dockerfile: deployment/web.Dockerfile
+    container_name: convert-web
+    restart: unless-stopped
+    expose:
+      - "80"
+
+volumes:
+  caddy_data:
+  caddy_config:

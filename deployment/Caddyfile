@@ -1,0 +1,43 @@
+{
+	email {$ACME_EMAIL}
+	storage file_system /data/caddy
+	admin localhost:2019
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	@backend path /api/* /health /call /call/*
+	handle @backend {
+		reverse_proxy backend:8080
+	}
+	handle {
+		reverse_proxy web:80
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+}
+
+{$LIVEKIT_DOMAIN} {
+	reverse_proxy livekit:7880
+}
+
+{$SUPABASE_DOMAIN} {
+	basic_auth {
+		{$DASHBOARD_USERNAME} {$DASHBOARD_PASSWORD_HASH}
+	}
+	reverse_proxy api-gw:8000
+	header {
+		X-Frame-Options "SAMEORIGIN"
+		-Server
+	}
+}
+
+{$TURN_DOMAIN} {
+	tls {$ACME_EMAIL}
+	respond "Convert TURN endpoint" 200
+}

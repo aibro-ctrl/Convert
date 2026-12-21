@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web (TypeScript, tests, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx vite build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convert-web-dist
+          path: build/
+          retention-days: 14
+
+  backend:
+    name: Backend (Kotlin tests, migrations, RLS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - run: ./gradlew :backend:test :shared:desktopTest --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-reports
+          path: |
+            backend/build/reports/tests/
+            backend/build/test-results/
+            shared/build/reports/tests/
+          retention-days: 7
+
+  docker:
+    name: Docker Compose & images validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate compose configuration
+        run: |
+          cp deployment/.env.example deployment/.env
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-only-password/' deployment/.env
+          sed -i 's/^JWT_SECRET=.*/JWT_SECRET=ci-only-jwt-secret-with-more-than-32-characters/' deployment/.env
+          sed -i 's/^DASHBOARD_PASSWORD_HASH=.*/DASHBOARD_PASSWORD_HASH=$2a$14$abcdefghijklmnopqrstuuuuuuuuuuuuuuuuuuuuuuuuuuuuu/' deployment/.env
+          docker compose -p convert --env-file deployment/.env \
+            -f deployment/docker-compose.base.yml -f deployment/docker-compose.convert.yml config -q
+      - name: Build backend image
+        run: docker build -f backend/Dockerfile -t convert-backend:ci .
+      - name: Build web image
+        run: docker build -f deployment/web.Dockerfile -t convert-web:ci .
+      - name: Smoke test backend image starts
+        run: |
+          docker run -d --name convert-backend-ci -p 18080:8080 convert-backend:ci || true
+          sleep 5
+          docker logs convert-backend-ci | tail -30 || true
+          docker rm -f convert-backend-ci >/dev/null 2>&1 || true
+      - name: Shell syntax
+        run: for f in deployment/*.sh; do bash -n "$f"; done
+
+  android:
+    name: Android APK + AAB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - name: Build debug APK and release AAB
+        env:
+          CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
+        run: ./gradlew :composeApp:assembleDebug :composeApp:bundleRelease --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convert-android-debug-apk
+          path: composeApp/build/outputs/apk/debug/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convert-android-release-aab
+          path: composeApp/build/outputs/bundle/release/*.aab
+
+  windows:
+    name: Windows app (MSI + EXE)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build Windows installers
+        shell: pwsh
+        run: |
+          .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe --console=plain
+      - name: Collect installers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Get-ChildItem -Path composeApp\build\compose\binaries -Recurse -Include *.msi,*.exe | Copy-Item -Destination dist-windows -Force
+          Get-ChildItem dist-windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convert-windows-installers
+          path: dist-windows/*

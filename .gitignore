@@ -1,5 +1,50 @@
-node_modules
-.env
-.DS_Store
+# Dependencies / builds
+node_modules/
 build/
+**/build/
+.gradle/
+.kotlin/
+local.properties
 *.log
+*.hprof
+.DS_Store
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+deployment/.env
+deployment/config/generated/
+deployment/backups/
+deployment/logs/
+keystore.properties
+*.jks
+*.keystore
+google-services.json
+*.p12
+*.pem
+*.key
+
+# IDE / OS (keep repository .vscode)
+.idea/
+*.iml
+.vscode/launch.json
+.vscode/settings.json
+.vscode/extensions.json
+
+# Web build output
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# Native / packaging
+*.exe
+*.msi
+*.dmg
+*.apk
+*.aab
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+!deployment/scripts/*.jar
