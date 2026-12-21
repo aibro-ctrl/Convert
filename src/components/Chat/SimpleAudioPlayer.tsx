@@ -1,124 +1,94 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Button } from '../ui/button';
-import { Slider } from '../ui/slider';
-import { Play, Pause, Volume2 } from '../ui/icons';
+import { Play, Pause } from '../ui/icons';
 import { fixMediaUrl } from '../../utils/urlFix';
+import { formatDuration } from '../../utils/messagePreview';
 
 interface SimpleAudioPlayerProps {
   src: string;
 }
 
+const WAVE_BARS = [6, 10, 16, 9, 20, 13, 7, 17, 22, 12, 8, 15, 19, 11, 6, 14, 18, 9, 13, 7, 16, 10, 6];
+
+/** Compact voice-note player: round play button, clickable waveform, time and playback speed. */
 export function SimpleAudioPlayer({ src }: SimpleAudioPlayerProps) {
-  // Исправляем URL перед использованием
   const fixedSrc = useMemo(() => fixMediaUrl(src), [src]);
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [volume, setVolume] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [rate, setRate] = useState(1);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
-
-    audio.volume = volume;
-
-    const updateTime = () => setCurrentTime(audio.currentTime);
-    const updateDuration = () => setDuration(audio.duration);
-
-    audio.addEventListener('timeupdate', updateTime);
-    audio.addEventListener('loadedmetadata', updateDuration);
-    audio.addEventListener('durationchange', updateDuration);
-
+    const onTime = () => setCurrentTime(audio.currentTime);
+    const onMeta = () => setDuration(isFinite(audio.duration) ? audio.duration : 0);
+    audio.addEventListener('timeupdate', onTime);
+    audio.addEventListener('loadedmetadata', onMeta);
+    audio.addEventListener('durationchange', onMeta);
     return () => {
-      audio.removeEventListener('timeupdate', updateTime);
-      audio.removeEventListener('loadedmetadata', updateDuration);
-      audio.removeEventListener('durationchange', updateDuration);
+      audio.removeEventListener('timeupdate', onTime);
+      audio.removeEventListener('loadedmetadata', onMeta);
+      audio.removeEventListener('durationchange', onMeta);
     };
-  }, [volume]);
+  }, [fixedSrc]);
 
-  const togglePlayPause = () => {
+  const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio) return;
-
     if (isPlaying) {
       audio.pause();
     } else {
-      audio.play();
+      audio.playbackRate = rate;
+      void audio.play().catch(() => setIsPlaying(false));
     }
-    setIsPlaying(!isPlaying);
   };
 
-  const handleVolumeChange = (value: number[]) => {
-    setVolume(value[0]);
+  const cycleRate = () => {
+    const next = rate === 1 ? 1.5 : rate === 1.5 ? 2 : 1;
+    setRate(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
   };
 
-  const handleSeek = (value: number[]) => {
+  const seekFromEvent = (e: React.MouseEvent<HTMLDivElement>) => {
     const audio = audioRef.current;
-    if (!audio) return;
-    audio.currentTime = value[0];
-    setCurrentTime(value[0]);
+    if (!audio || !duration) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    audio.currentTime = ratio * duration;
+    setCurrentTime(ratio * duration);
   };
 
-  const formatTime = (seconds: number) => {
-    if (!isFinite(seconds)) return '0:00';
-    const mins = Math.floor(seconds / 60);
-    const secs = Math.floor(seconds % 60);
-    return `${mins}:${secs.toString().padStart(2, '0')}`;
-  };
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const activeBars = Math.round(progress * WAVE_BARS.length);
 
   return (
-    <div className="flex items-center gap-3 p-3 bg-primary rounded-2xl min-w-[280px] shadow-lg">
+    <div className="cv-voice">
       <audio
         ref={audioRef}
         src={fixedSrc}
-        onEnded={() => setIsPlaying(false)}
+        preload="metadata"
+        onEnded={() => { setIsPlaying(false); setCurrentTime(0); }}
         onPause={() => setIsPlaying(false)}
         onPlay={() => setIsPlaying(true)}
-        onError={(e) => {
-          console.error('Audio playback error:', e, 'URL:', fixedSrc);
-        }}
+        onError={(e) => console.error('Audio playback error:', e, 'URL:', fixedSrc)}
       />
-      
-      {/* Кнопка Play/Pause */}
-      <Button
-        variant="ghost"
-        size="icon"
-        onClick={togglePlayPause}
-        className="h-12 w-12 shrink-0 rounded-full bg-white/20 hover:bg-white/30 text-white transition-colors"
-      >
-        {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
-      </Button>
-
-      {/* Воспроизведение */}
-      <div className="flex-1 space-y-2">
-        <div className="flex items-center gap-2">
-          <span className="text-white text-xs font-mono min-w-[35px]">{formatTime(currentTime)}</span>
-          <Slider
-            value={[currentTime]}
-            min={0}
-            max={duration || 100}
-            step={0.1}
-            onValueChange={handleSeek}
-            className="flex-1"
-          />
-          <span className="text-white text-xs font-mono min-w-[35px] text-right">{formatTime(duration)}</span>
+      <button type="button" className="cv-voice__play" onClick={togglePlay} aria-label={isPlaying ? 'Пауза' : 'Воспроизвести голосовое'}>
+        {isPlaying ? <Pause /> : <Play />}
+      </button>
+      <div className="cv-voice__body">
+        <div className="cv-voice__wave" onClick={seekFromEvent} role="slider" aria-label="Позиция воспроизведения" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(currentTime)} tabIndex={0}>
+          {WAVE_BARS.map((h, i) => (
+            <span key={i} className={`cv-voice__bar${i < activeBars ? ' is-played' : ''}`} style={{ height: h }} />
+          ))}
         </div>
-
-        {/* Громкость */}
-        <div className="flex items-center gap-2">
-          <Volume2 className="w-3 h-3 shrink-0 text-white/80" />
-          <Slider
-            value={[volume]}
-            min={0}
-            max={1}
-            step={0.1}
-            onValueChange={handleVolumeChange}
-            className="flex-1 h-1"
-          />
-          <span className="text-white text-[10px] font-mono min-w-[35px] text-right">{Math.round(volume * 100)}%</span>
+        <div className="cv-voice__meta">
+          <span>{formatDuration(currentTime)} / {formatDuration(duration)}</span>
+          <span className="cv-voice__dot">·</span>
+          <span>Голосовое</span>
         </div>
       </div>
+      <button type="button" className="cv-voice__rate" onClick={cycleRate} aria-label={`Скорость воспроизведения ${rate}×`}>{rate}×</button>
     </div>
   );
 }

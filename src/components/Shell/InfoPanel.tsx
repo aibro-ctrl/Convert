@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { isAttachmentLike } from '../../utils/messagePreview';
 import { Message, Room, messagesAPI, roomsAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCalls } from '../../contexts/CallContext';
@@ -89,6 +90,7 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
   const links = useMemo(() => {
     const found = new Map<string, { url: string; messageId: string; sender: string; at: string }>();
     for (const m of messages) {
+      if (isAttachmentLike(m)) continue;
       for (const match of m.content.matchAll(URL_RE)) {
         const url = match[0].replace(/[).,;!]+$/, '');
         if (!found.has(url)) found.set(url, { url, messageId: m.id, sender: m.sender_display_name || m.sender_username, at: m.created_at });

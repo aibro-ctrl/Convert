@@ -6,6 +6,7 @@ import { toast } from '../ui/sonner';
 import { CvAvatar, CvMenu, MenuItem, formatListTime, highlightParts } from './ui';
 import { IconArchive, IconBellOff, IconCheckCheck, IconInbox, IconStar, IconMessageSquare, IconSearch } from '../ui/cv-icons';
 import { MoreHorizontal, Pin, Plus, Search as SearchIcon, Trash2, Reply, Check } from '../ui/icons';
+import { previewOf } from '../../utils/messagePreview';
 
 type FilterKey = 'all' | 'direct' | 'groups' | 'channels' | 'favorites' | 'archive';
 
@@ -23,14 +24,10 @@ interface ChatListPanelProps {
 function previewText(room: Room, userId: string | undefined): string {
   const last = room.last_message;
   if (!last) return room.type === 'public' && room.joined === false ? 'Публичный чат — нажмите, чтобы присоединиться' : 'Нет сообщений';
-  if (last.type === 'voice' || last.type === 'audio') return 'Голосовое сообщение';
-  if (last.type === 'video') return 'Видео';
-  if (last.type === 'image') return 'Изображение';
-  if (last.type === 'file') return 'Файл';
-  if (last.type === 'poll') return 'Опрос';
-  if (!last.content) return 'Сообщение удалено';
+  const text = previewOf(last);
+  if (text === 'Сообщение удалено') return text;
   const author = last.sender_id === userId ? '' : room.type === 'dm' ? '' : `${last.sender_username}: `;
-  return `${author}${last.content.replace(/\s+/g, ' ')}`;
+  return `${author}${text}`;
 }
 
 function sortRooms(rooms: Room[]): Room[] {

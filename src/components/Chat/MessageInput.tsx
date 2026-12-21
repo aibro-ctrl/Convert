@@ -17,6 +17,7 @@ import { decryptMessageContent } from '../../utils/messageEncryption';
 import { usersAPI, User } from '../../utils/api';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { fixMediaUrl } from '../../utils/urlFix';
+import { previewOf } from '../../utils/messagePreview';
 
 interface MessageInputProps {
   onSend: (content: string, type: Message['type'], replyTo?: string, editingMessageId?: string) => void;
@@ -308,24 +309,15 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     if (!attachButtonRef.current) return {};
     
     const buttonRect = attachButtonRef.current.getBoundingClientRect();
-    const menuWidth = 200;
-    const menuHeight = 120; // Примерная высота меню
-    
-    // Позиционируем меню выше кнопки, по центру
-    let top = buttonRect.top - menuHeight - 12;
-    let left = buttonRect.left - (menuWidth / 2) + (buttonRect.width / 2);
-    
-    // Проверяем границы экрана
-    if (top < 10) {
-      // Если не помещается сверху, показываем снизу
-      top = buttonRect.bottom + 8;
-    }
-    
-    if (left < 10) {
-      left = 10;
-    } else if (left + menuWidth > window.innerWidth - 10) {
-      left = window.innerWidth - menuWidth - 10;
-    }
+    const menuWidth = 256;
+    const measured = attachMenuRef.current?.offsetHeight || 292;
+    const menuHeight = Math.max(measured, 120);
+    // Open above the composer when there is room, otherwise clamp to the viewport.
+    let top = buttonRect.top - menuHeight - 10;
+    let left = buttonRect.left;
+    if (top < 10) top = Math.max(10, Math.min(buttonRect.bottom + 8, window.innerHeight - menuHeight - 10));
+    if (left + menuWidth > window.innerWidth - 10) left = window.innerWidth - menuWidth - 10;
+    if (left < 10) left = 10;
     
     return {
       top: `${top}px`,
@@ -441,7 +433,9 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       audioStreamRef.current = stream;
-      const mediaRecorder = new MediaRecorder(stream);
+      const preferredMimes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      const mimeType = preferredMimes.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(m)) || '';
+      const mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       audioRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
 
@@ -458,11 +452,13 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           return;
         }
         
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const recordedType = (mediaRecorder.mimeType || mimeType || 'audio/webm').split(';')[0];
+        const audioBlob = new Blob(audioChunksRef.current, { type: recordedType });
+        const ext = recordedType.includes('mp4') ? 'm4a' : recordedType.includes('ogg') ? 'ogg' : 'webm';
         
         try {
           // Создаем файл из blob
-          const audioFile = new File([audioBlob], `voice-${Date.now()}.webm`, { type: 'audio/webm' });
+          const audioFile = new File([audioBlob], `voice-${Date.now()}.${ext}`, { type: recordedType });
           
           // Загружаем в Supabase Storage
           setUploadProgress({ show: true, message: 'Загрузка голосового сообщения...' });
@@ -625,10 +621,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           setUploadProgress({ show: true, message: 'Загрузка видео...' });
           const { url } = await storageAPI.uploadFile(videoFile);
           
-          // Отправляем видео сообщение
-          onSend(url, 'video', replyingTo?.id);
+          // Отправляем видеосообщение-кружок
+          onSend(url, 'video_note', replyingTo?.id);
           setUploadProgress({ show: false, message: '' });
-          toast.success('Видео отправлено');
+          toast.success('Кружок отправлен');
         } catch (error: any) {
           console.error('Error uploading video:', error);
           setUploadProgress({ show: false, message: '' });
@@ -1026,176 +1022,82 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     }
   };
 
+  const menuStyle = computeMenuPosition();
+  const waveHeights = [10, 17, 24, 14, 21, 11, 19, 25, 15, 22, 12, 18, 23, 13, 20];
+
   return (
-    <div className="border-t p-4 pb-8 bg-background relative">
-      {/* Индикатор загрузки */}
+    <div className="cv-composer relative">
+      <input ref={fileInputRef} type="file" className="hidden" onChange={handleFileChange} accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.zip" />
+      <input ref={cameraInputRef} type="file" className="hidden" onChange={handleFileChange} accept="image/*" capture="environment" />
+
       {uploadProgress.show && (
-        <div className="mb-3 flex items-center gap-3 bg-blue-50 dark:bg-blue-950 rounded-lg px-4 py-3 border border-blue-200 dark:border-blue-800">
-          <div className="flex items-center gap-3 flex-1">
-            <div className="w-5 h-5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-            <span className="text-sm text-blue-700 dark:text-blue-300">{uploadProgress.message}</span>
-          </div>
+        <div className="cv-upload" role="status" aria-live="polite">
+          <span className="cv-upload__spinner" />
+          <span className="cv-upload__text">{uploadProgress.message}</span>
         </div>
       )}
 
       {replyingTo && (
-        <div className="mb-2 flex items-center gap-2 bg-muted rounded-lg px-3 py-2 border-l-4 border-primary">
-          <div className="flex-1 min-w-0">
-            <p className="text-xs text-muted-foreground mb-0.5">
-              Ответ на {replyingTo.sender_username}
-            </p>
-            <p className="text-sm truncate text-foreground/80">
-              {replyingTo.content.substring(0, 100)}
-              {replyingTo.content.length > 100 ? '...' : ''}
-            </p>
+        <div className="cv-composer-reply">
+          <span className="cv-composer-reply__bar" />
+          <div className="cv-composer-reply__body">
+            <span className="cv-composer-reply__title">Ответ · {replyingTo.sender_display_name || replyingTo.sender_username}</span>
+            <span className="cv-composer-reply__text">{previewOf(replyingTo)}</span>
           </div>
-          <Button variant="ghost" size="sm" onClick={onCancelReply}>
-            <X className="w-4 h-4" />
-          </Button>
+          <button type="button" className="cv-icon-btn" onClick={onCancelReply} aria-label="Отменить ответ"><X /></button>
         </div>
       )}
 
-      {/* Индикатор записи аудио - Telegram стиль */}
       {isRecordingAudio && (
-        <div className="mb-3 flex items-center gap-3 bg-primary/10 dark:bg-primary/20 rounded-2xl px-4 py-3 border-2 border-primary/30">
-          <div className="flex items-center gap-3 flex-1">
-            <div className="relative">
-              <Circle className="w-4 h-4 fill-red-500 text-red-500 animate-pulse" />
-              <div className="absolute inset-0 w-4 h-4 border-2 border-red-500 rounded-full animate-ping" />
-            </div>
-            <div className="flex-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-foreground">Запись голосового сообщения</span>
-                <span className="text-sm font-mono text-muted-foreground">{formatTime(audioRecordingTime)}</span>
-              </div>
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <button
-              onClick={cancelAudioRecording}
-              className="h-9 w-9 rounded-full hover:bg-destructive/10 active:bg-destructive/20 text-destructive transition-all duration-200 inline-flex items-center justify-center"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <button
-              onClick={stopAudioRecording}
-              className="h-9 w-9 rounded-full bg-primary hover:bg-primary/90 active:scale-95 shadow-lg hover:shadow-xl transition-all duration-200 inline-flex items-center justify-center"
-            >
-              <Mail className="w-4 h-4 text-primary-foreground" />
-            </button>
-          </div>
+        <div className="cv-recbar" role="status" aria-live="polite">
+          <span className="cv-recbar__pulse" aria-hidden="true" />
+          <span className="cv-recbar__timer">{formatTime(audioRecordingTime)}</span>
+          <span className="cv-recbar__label">Запись голосового…</span>
+          <span className="cv-recbar__wave" aria-hidden="true">
+            {waveHeights.map((h, i) => <i key={i} style={{ height: h, animationDelay: `${i * 70}ms` }} />)}
+          </span>
+          <button type="button" className="cv-recbar__btn cv-recbar__btn--cancel" onClick={cancelAudioRecording} aria-label="Отменить запись" title="Отменить"><X /></button>
+          <button type="button" className="cv-recbar__btn cv-recbar__btn--send" onClick={stopAudioRecording} aria-label="Отправить голосовое сообщение" title="Отправить"><Send /></button>
         </div>
       )}
 
       <div className="cv-composer-row">
-        {/* Скрытые inputs для файлов */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          className="hidden"
-          onChange={handleFileChange}
-          accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt"
-        />
-        <input
-          ref={cameraInputRef}
-          type="file"
-          className="hidden"
-          onChange={handleFileChange}
-          accept="image/*"
-          capture="environment"
-        />
-
-        {/* Модернизированное поле ввода */}
         <div className="cv-composer-field">
-          {/* Кнопка скрепки - поднята выше */}
           <button
             ref={attachButtonRef}
             type="button"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              console.log('Mouse down on attach button');
-              longPressTriggeredRef.current = false;
-              longPressTimerRef.current = setTimeout(() => {
-                console.log('Long press triggered - showing advanced menu');
-                longPressTriggeredRef.current = true;
-                setShowAttachMenu(false);
-                setShowAdvancedAttachMenu(true);
-              }, 450);
-            }}
-            onMouseUp={(e) => {
-              e.preventDefault();
-              console.log('Mouse up on attach button');
-              if (longPressTimerRef.current) {
-                clearTimeout(longPressTimerRef.current);
-              }
-            }}
-            onMouseLeave={(e) => {
-              console.log('Mouse leave attach button');
-              if (longPressTimerRef.current) {
-                clearTimeout(longPressTimerRef.current);
-              }
-            }}
-            onTouchStart={(e) => {
-              e.preventDefault();
-              console.log('Touch start on attach button');
-              longPressTriggeredRef.current = false;
-              longPressTimerRef.current = setTimeout(() => {
-                console.log('Long press (touch) triggered - showing advanced menu');
-                longPressTriggeredRef.current = true;
-                setShowAttachMenu(false);
-                setShowAdvancedAttachMenu(true);
-              }, 450);
-            }}
-            onTouchEnd={(e) => {
-              e.preventDefault();
-              console.log('Touch end on attach button, longPress:', longPressTriggeredRef.current);
-              if (longPressTimerRef.current) {
-                clearTimeout(longPressTimerRef.current);
-              }
-              // Если был long press, не обрабатываем короткое нажатие
-              if (longPressTriggeredRef.current) return;
-              // Короткое нажатие - обычное меню
-              console.log('Short tap - toggling attach menu');
-              setShowAdvancedAttachMenu(false);
-              setShowAttachMenu((v) => !v);
-            }}
             onClick={(e) => {
               e.stopPropagation();
-              console.log('Click on attach button, longPress:', longPressTriggeredRef.current);
-              // Если был сработан long-press, не обрабатываем клик
-              if (longPressTriggeredRef.current) {
-                longPressTriggeredRef.current = false;
-                return;
-              }
-              // Для мыши - переключаем обычное меню
-              console.log('Short click - toggling attach menu');
-              setShowAdvancedAttachMenu(false);
               setShowAttachMenu((v) => !v);
             }}
             disabled={disabled || isRecordingAudio || isRecordingVideo}
             title="Прикрепить"
+            aria-label="Прикрепить"
+            aria-expanded={showAttachMenu}
             className="cv-composer-btn"
-            aria-label="Прикрепить файл"
           >
-            <Paperclip className="w-5 h-5" />
+            <Paperclip />
           </button>
 
-          {/* Поле ввода текста */}
-          <Textarea
-            ref={textareaRef}
-            value={content}
-            onChange={handleTextareaChange}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            placeholder={disabled ? "Вы не можете отправлять сообщения" : "Написать сообщение…"}
-            disabled={disabled || isRecordingAudio}
-            className="scrollbar-thin"
-            rows={1}
-          />
+          {isRecordingAudio ? (
+            <div className="cv-composer-recording" aria-hidden="true">
+              Идёт запись голосового сообщения — нажмите <Send style={{ width: 13, height: 13, display: 'inline', verticalAlign: '-2px', margin: '0 2px' }} />, чтобы отправить
+            </div>
+          ) : (
+            <Textarea
+              ref={textareaRef}
+              value={content}
+              onChange={handleTextareaChange}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={disabled ? 'Вы не можете отправлять сообщения' : 'Написать сообщение…'}
+              disabled={disabled}
+              className="scrollbar-thin"
+              rows={1}
+            />
+          )}
 
-          {/* Правая группа кнопок */}
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Кнопка эмодзи */}
+          <div className="cv-composer-actions">
             <button
               ref={emojiButtonRef}
               type="button"
@@ -1203,49 +1105,52 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
                 e.stopPropagation();
                 if (emojiButtonRef.current) {
                   const rect = emojiButtonRef.current.getBoundingClientRect();
-                  setEmojiPickerPosition({
-                    x: rect.right,
-                    y: rect.bottom
-                  });
+                  setEmojiPickerPosition({ x: rect.right, y: rect.bottom });
                 }
+                setShowAttachMenu(false);
                 setShowEmojiMenu((v) => !v);
               }}
               disabled={disabled || isRecordingAudio || isRecordingVideo}
               title="Эмодзи"
               aria-label="Эмодзи"
+              aria-expanded={showEmojiMenu}
               className="cv-composer-btn"
             >
-              <Smile className="w-5 h-5" />
+              <Smile />
             </button>
 
-            {/* Кнопка отправки или микрофона */}
             {content.trim() ? (
-              <button
-                type="button"
-          onClick={handleSend}
-                disabled={disabled || isRecordingAudio}
-                className="cv-send-btn"
-                aria-label="Отправить сообщение"
-              >
-                <Mail className="w-5 h-5" />
+              <button type="button" onClick={handleSend} disabled={disabled || isRecordingAudio} className="cv-send-btn" aria-label="Отправить сообщение" title="Отправить">
+                <Send />
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={startAudioRecording}
-                disabled={disabled || isRecordingVideo || isRecordingAudio}
-                title="Голосовое сообщение"
-                aria-label="Записать голосовое сообщение"
-                className="cv-composer-btn"
-              >
-                <Mic className="w-5 h-5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => { setShowAttachMenu(false); startVideoRecording(); }}
+                  disabled={disabled || isRecordingVideo || isRecordingAudio}
+                  className="cv-composer-btn cv-composer-btn--circle"
+                  title="Записать кружок"
+                  aria-label="Записать видеосообщение (кружок)"
+                >
+                  <Video />
+                </button>
+                <button
+                  type="button"
+                  onClick={startAudioRecording}
+                  disabled={disabled || isRecordingVideo || isRecordingAudio}
+                  className="cv-composer-btn cv-composer-btn--mic"
+                  title="Голосовое сообщение"
+                  aria-label="Записать голосовое сообщение"
+                >
+                  <Mic />
+                </button>
+              </>
             )}
           </div>
         </div>
       </div>
 
-      {/* Кастомное окно выбора эмодзи с эффектом стекла */}
       {showEmojiMenu && (
         <CustomEmojiPicker
           onEmojiSelect={(emoji) => {
@@ -1257,266 +1162,105 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         />
       )}
 
-      {/* Мини-меню прикрепления (клик) - одинаковое позиционирование */}
-      {showAttachMenu && attachButtonRef.current && (() => {
-        console.log('Rendering attach menu at position:', computeMenuPosition());
-        return (
-        <div
-          ref={attachMenuRef}
-          className="fixed z-[100]"
-          style={computeMenuPosition()}
-        >
-          <div className="relative bg-background/80 backdrop-blur-2xl border border-border/50 shadow-2xl rounded-2xl p-2 flex flex-col gap-1 animate-context-menu-pop overflow-hidden">
-            {/* Эффект стекла - дополнительный слой */}
-            <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent pointer-events-none" />
-            
-            <button
-              onClick={() => {
-                console.log('Camera button clicked');
-                setShowAttachMenu(false);
-                handleFileSelect('camera');
-              }}
-              className="relative flex items-center gap-3 px-4 py-3 hover:bg-primary/10 rounded-xl transition-all duration-200 text-left group"
-            >
-              <div className="w-9 h-9 rounded-full bg-primary/10 group-hover:bg-primary/20 flex items-center justify-center transition-colors">
-                <Camera className="w-5 h-5 text-primary" />
-              </div>
-              <span className="font-medium">Камера</span>
-            </button>
-            <button
-              onClick={() => {
-                console.log('File button clicked');
-                setShowAttachMenu(false);
-                handleFileSelect('file');
-              }}
-              className="relative flex items-center gap-3 px-4 py-3 hover:bg-primary/10 rounded-xl transition-all duration-200 text-left group"
-            >
-              <div className="w-9 h-9 rounded-full bg-primary/10 group-hover:bg-primary/20 flex items-center justify-center transition-colors">
-                <Paperclip className="w-5 h-5 text-primary" />
-              </div>
-              <span className="font-medium">Галерея</span>
-            </button>
-          </div>
+      {showAttachMenu && attachButtonRef.current && (
+        <div ref={attachMenuRef} className="cv-attach" style={menuStyle} role="menu" aria-label="Прикрепить">
+          <button type="button" role="menuitem" className="cv-attach__item" onClick={() => { setShowAttachMenu(false); startVideoRecording(); }}>
+            <span className="cv-attach__icon cv-attach__icon--violet"><Video /></span>
+            <span className="cv-attach__label">Кружок<span className="cv-attach__hint">Видеосообщение до 60 секунд</span></span>
+          </button>
+          <button type="button" role="menuitem" className="cv-attach__item" onClick={() => { setShowAttachMenu(false); handleFileSelect('file'); }}>
+            <span className="cv-attach__icon cv-attach__icon--blue"><ImageIcon /></span>
+            <span className="cv-attach__label">Фото и видео<span className="cv-attach__hint">Из галереи или проводника</span></span>
+          </button>
+          <button type="button" role="menuitem" className="cv-attach__item" onClick={() => { setShowAttachMenu(false); handleFileSelect('camera'); }}>
+            <span className="cv-attach__icon cv-attach__icon--green"><Camera /></span>
+            <span className="cv-attach__label">Камера<span className="cv-attach__hint">Сделать снимок</span></span>
+          </button>
+          <button type="button" role="menuitem" className="cv-attach__item" onClick={() => { setShowAttachMenu(false); handleFileSelect('file'); }}>
+            <span className="cv-attach__icon cv-attach__icon--amber"><Paperclip /></span>
+            <span className="cv-attach__label">Файл<span className="cv-attach__hint">Документ до 50 МБ</span></span>
+          </button>
+          <button type="button" role="menuitem" className="cv-attach__item" onClick={() => { setShowAttachMenu(false); setShowPollDialog(true); }}>
+            <span className="cv-attach__icon cv-attach__icon--pink"><BarChart3 /></span>
+            <span className="cv-attach__label">Опрос<span className="cv-attach__hint">Спросите мнение участников</span></span>
+          </button>
         </div>
-        );
-      })()}
+      )}
 
-      {/* Расширенное меню прикрепления (long press) - одинаковое позиционирование */}
-      {showAdvancedAttachMenu && attachButtonRef.current && (() => {
-        console.log('Rendering advanced attach menu at position:', computeMenuPosition());
-        return (
-        <div
-          ref={attachAdvancedMenuRef}
-          className="fixed z-[100]"
-          style={computeMenuPosition()}
-        >
-          <div className="relative bg-background/80 backdrop-blur-2xl border border-border/50 shadow-2xl rounded-2xl p-2 flex flex-col gap-1 animate-context-menu-pop overflow-hidden">
-            {/* Эффект стекла - дополнительный слой */}
-            <div className="absolute inset-0 bg-gradient-to-br from-primary/5 to-transparent pointer-events-none" />
-            
-            <button
-              onClick={() => {
-                console.log('Video button clicked');
-                setShowAdvancedAttachMenu(false);
-                startVideoRecording();
-              }}
-              className="relative flex items-center gap-3 px-4 py-3 hover:bg-primary/10 rounded-xl transition-all duration-200 text-left group"
-            >
-              <div className="w-9 h-9 rounded-full bg-primary/10 group-hover:bg-primary/20 flex items-center justify-center transition-colors">
-                <Video className="w-5 h-5 text-primary" />
-              </div>
-              <span className="font-medium">Видео</span>
-            </button>
-            <button
-              onClick={() => {
-                console.log('Poll button clicked');
-                setShowAdvancedAttachMenu(false);
-                setShowPollDialog(true);
-              }}
-              className="relative flex items-center gap-3 px-4 py-3 hover:bg-primary/10 rounded-xl transition-all duration-200 text-left group"
-            >
-              <div className="w-9 h-9 rounded-full bg-primary/10 group-hover:bg-primary/20 flex items-center justify-center transition-colors">
-                <BarChart3 className="w-5 h-5 text-primary" />
-              </div>
-              <span className="font-medium">Опрос</span>
-            </button>
-          </div>
-        </div>
-        );
-      })()}
-
-      {/* Подсказки меншенов */}
       {showMentionSuggestions && mentionSuggestions.length > 0 && textareaRef.current && (
-        <div 
-          className="absolute bottom-full left-0 mb-2 w-64 max-h-64 overflow-y-auto bg-background/95 backdrop-blur-md border border-border/80 rounded-lg shadow-lg z-50"
-          style={{
-            bottom: `${textareaRef.current.offsetHeight + 8}px`
-          }}
-        >
+        <div className="cv-mentions" style={{ bottom: `${textareaRef.current.offsetHeight + 56}px` }}>
           {mentionSuggestions.map((user) => (
-            <div
-              key={user.id}
-              onClick={() => handleSelectMention(user)}
-              className="flex items-center gap-2 p-2 hover:bg-accent cursor-pointer transition-colors"
-            >
+            <button key={user.id} type="button" className="cv-mentions__item" onClick={() => handleSelectMention(user)}>
               <Avatar className="h-8 w-8">
                 <AvatarImage src={fixMediaUrl(user.avatar_url || user.avatar)} />
-                <AvatarFallback>
-                  {(user.display_name || user.username || 'U').charAt(0).toUpperCase()}
-                </AvatarFallback>
+                <AvatarFallback>{(user.display_name || user.username || 'U').charAt(0).toUpperCase()}</AvatarFallback>
               </Avatar>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium truncate">
-                  {user.display_name || user.username}
-                </p>
-                {user.display_name && (
-                  <p className="text-xs text-muted-foreground truncate">
-                    @{user.username}
-                  </p>
-                )}
-              </div>
-            </div>
+              <span className="cv-mentions__text">
+                <span className="cv-mentions__name">{user.display_name || user.username}</span>
+                {user.display_name && <span className="cv-mentions__login">@{user.username}</span>}
+              </span>
+            </button>
           ))}
         </div>
       )}
 
-      {/* Диалог создания опроса */}
+      {showVideoDialog && (
+        <div className="cv-vnote-overlay" role="dialog" aria-modal="true" aria-label="Запись кружка">
+          <div className="cv-vnote">
+            <video ref={videoRef} autoPlay muted playsInline style={{ transform: facingMode === 'user' ? 'scaleX(-1)' : 'none' }} />
+            {isRecordingVideo && (
+              <span className="cv-vnote__timer"><i aria-hidden="true" />{formatTime(videoRecordingTime)} / 1:00</span>
+            )}
+            <button type="button" className="cv-vnote__flip" onClick={switchCamera} disabled={!isRecordingVideo} aria-label="Переключить камеру" title="Переключить камеру">
+              <SwitchCamera />
+            </button>
+          </div>
+          <div className="cv-vnote__progress" aria-hidden="true"><i style={{ width: `${Math.min(100, (videoRecordingTime / 60) * 100)}%` }} /></div>
+          <div className="cv-vnote__hint">Кружок · до 60 секунд. Нажмите «Отправить», когда закончите.</div>
+          <div className="cv-vnote__actions">
+            <button type="button" className="cv-vnote__btn cv-vnote__btn--cancel" onClick={cancelVideoRecording} aria-label="Отменить запись" title="Отмена"><X /></button>
+            <button type="button" className="cv-vnote__btn cv-vnote__btn--send" onClick={stopVideoRecording} disabled={!isRecordingVideo || videoRecordingTime < 1} aria-label="Отправить кружок" title="Отправить"><Send /></button>
+          </div>
+        </div>
+      )}
+
       <Dialog open={showPollDialog} onOpenChange={setShowPollDialog}>
-        <DialogContent>
+        <DialogContent className="cv-dialog">
           <DialogHeader>
             <DialogTitle>Создать опрос</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="pollQuestion">Вопрос опроса</Label>
-              <Input
-                id="pollQuestion"
-                value={pollQuestion}
-                onChange={(e) => setPollQuestion(e.target.value)}
-                placeholder="Что вы думаете о...?"
-              />
+              <Input id="pollQuestion" value={pollQuestion} onChange={(e) => setPollQuestion(e.target.value)} placeholder="Что вы думаете о…?" />
             </div>
-
             <div className="space-y-2">
               <Label>Варианты ответов</Label>
               {pollOptions.map((option, index) => (
                 <div key={index} className="flex gap-2">
-                  <Input
-                    value={option}
-                    onChange={(e) => updatePollOption(index, e.target.value)}
-                    placeholder={`Вариант ${index + 1}`}
-                  />
+                  <Input value={option} onChange={(e) => updatePollOption(index, e.target.value)} placeholder={`Вариант ${index + 1}`} />
                   {pollOptions.length > 2 && (
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={() => removePollOption(index)}
-                    >
-                      <X className="w-4 h-4" />
-                    </Button>
+                    <button type="button" className="cv-icon-btn" onClick={() => removePollOption(index)} aria-label="Удалить вариант"><X /></button>
                   )}
                 </div>
               ))}
-              <Button variant="outline" onClick={addPollOption} className="w-full">
-                Добавить вариант
-              </Button>
+              <button type="button" className="cv-btn cv-btn--soft cv-btn--block" onClick={addPollOption}>Добавить вариант</button>
             </div>
-
-            <div className="flex items-center gap-2 p-3 bg-muted/50 rounded-lg">
-              <Checkbox
-                id="anonymous-poll"
-                checked={isAnonymousPoll}
-                onCheckedChange={(checked) => setIsAnonymousPoll(checked as boolean)}
-              />
-              <Label htmlFor="anonymous-poll" className="cursor-pointer text-sm">
-                Анонимный опрос (голоса не будут видны другим пользователям)
-              </Label>
-            </div>
-
-            <Button
+            <label className="cv-check-row">
+              <Checkbox checked={isAnonymousPoll} onCheckedChange={(checked) => setIsAnonymousPoll(checked as boolean)} />
+              <span>Анонимный опрос — голоса не будут видны другим</span>
+            </label>
+            <button
+              type="button"
+              className="cv-btn cv-btn--primary cv-btn--block"
               onClick={handleCreatePoll}
               disabled={!pollQuestion.trim() || pollOptions.filter(o => o.trim()).length < 2}
-              className="w-full"
             >
               Создать опрос
-            </Button>
+            </button>
           </div>
         </DialogContent>
       </Dialog>
-
-      {/* Диалог записи видео */}
-      <Dialog open={showVideoDialog} onOpenChange={(open) => {
-        if (!open) cancelVideoRecording();
-      }}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Запись видео сообщения</DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4">
-            {/* Превью видео - Telegram стиль */}
-            <div className="relative w-full aspect-square max-w-md mx-auto bg-black rounded-2xl overflow-hidden">
-              <video
-                ref={videoRef}
-                autoPlay
-                muted
-                playsInline
-                className="w-full h-full object-cover"
-                style={{ transform: facingMode === 'user' ? 'scaleX(-1)' : 'none' }} // Зеркальное отображение для фронтальной камеры
-              />
-              {isRecordingVideo && (
-                <div className="absolute top-4 left-4 bg-black/60 backdrop-blur-sm text-white px-3 py-1.5 rounded-full flex items-center gap-2">
-                  <div className="relative">
-                    <Circle className="w-2 h-2 fill-red-500 text-red-500" />
-                    <div className="absolute inset-0 w-2 h-2 border border-red-500 rounded-full animate-ping" />
-                  </div>
-                  <span className="text-sm font-mono font-medium">{formatTime(videoRecordingTime)}</span>
-                </div>
-              )}
-              
-              {/* Кнопка переключения камеры */}
-              <Button
-                variant="secondary"
-                size="icon"
-                className="absolute bottom-4 right-4 rounded-full bg-black/60 backdrop-blur-sm hover:bg-black/80 text-white border-0"
-                onClick={switchCamera}
-                disabled={!isRecordingVideo}
-              >
-                <SwitchCamera className="w-5 h-5" />
-              </Button>
-            </div>
-
-            {/* Прогресс бар */}
-            <div className="space-y-2">
-              <Progress value={(videoRecordingTime / 60) * 100} className="h-2" />
-              <p className="text-xs text-center text-muted-foreground">
-                Максимальная длительность: 60 секунд
-              </p>
-            </div>
-
-            {/* Кнопки управления */}
-            <div className="flex gap-2 justify-center">
-              <Button
-                variant="outline"
-                onClick={cancelVideoRecording}
-                className="flex-1"
-              >
-                <X className="w-4 h-4 mr-2" />
-                Отмена
-              </Button>
-              <Button
-                variant="default"
-                onClick={stopVideoRecording}
-                disabled={!isRecordingVideo || videoRecordingTime < 1}
-                className="flex-1"
-              >
-                <Send className="w-4 h-4 mr-2" />
-                Отправить
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
-
     </div>
   );
 }

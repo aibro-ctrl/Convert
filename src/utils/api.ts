@@ -110,7 +110,7 @@ export interface Message {
   sender_display_name?: string;
   sender_avatar?: string;
   content: string;
-  type: 'text' | 'audio' | 'video' | 'poll' | 'voice' | 'image' | 'file';
+  type: 'text' | 'audio' | 'video' | 'video_note' | 'poll' | 'voice' | 'image' | 'file';
   reply_to?: string;
   created_at: string;
   updated_at?: string;
@@ -194,9 +194,12 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
   if (!content && first?.url) content = first.url;
   let type: Message['type'] = 'text';
   if (raw.type === 'poll') type = 'poll';
-  else if (raw.type === 'voice' || (raw.type === 'audio' && first?.fileName?.startsWith('voice'))) type = 'voice';
-  else if (raw.type === 'audio' || first?.contentType?.startsWith('audio/')) type = 'audio';
+  else if (raw.type === 'voice' || (raw.type === 'audio' && (first?.fileName?.startsWith('voice') || first?.fileName?.startsWith('audio')))) type = 'voice';
+  else if (raw.type === 'audio' || first?.contentType?.startsWith('audio/')) type = (first?.fileName?.startsWith('voice') ? 'voice' : 'audio') as Message['type'];
+  else if (raw.type === 'video_note') type = 'video_note';
   else if (raw.type === 'video' || first?.contentType?.startsWith('video/')) type = 'video';
+  else if (raw.type === 'file') type = 'file';
+  else if (raw.type === 'image' || first?.contentType?.startsWith('image/')) type = 'image';
   return {
     id: raw.id,
     room_id: raw.conversationId ?? raw.room_id ?? fallbackRoomId ?? '',
@@ -255,7 +258,7 @@ function legacyRoom(raw: any, myId: string): Room {
     last_message: last
       ? {
           id: last.id,
-          content: last.deleted ? '' : (last.content || last.attachments?.[0]?.url || ''),
+          content: last.deleted ? '' : (last.content || ''),
           sender_id: last.senderId,
           sender_username: last.senderUsername || 'unknown',
           created_at: last.createdAt,

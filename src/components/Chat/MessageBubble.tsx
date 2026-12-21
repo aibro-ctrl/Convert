@@ -18,6 +18,31 @@ import { VideoPlayer } from './VideoPlayer';
 import { fixMediaUrl } from '../../utils/urlFix';
 import { useUiPreferences } from '../../contexts/UiPreferencesContext';
 import { CustomEmojiPicker } from './CustomEmojiPicker';
+import { parseFileLink } from '../../utils/messagePreview';
+import { FileText, Download, Play as PlayIcon } from 'lucide-react';
+
+/** Round video message ("кружок"): plays inline inside a circle with a play overlay. */
+function CircleVideoMessage({ src }: { src: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => { setPlaying(false); }, [src]);
+  const toggle = () => {
+    const v = ref.current;
+    if (!v) return;
+    if (playing) { v.pause(); } else { void v.play().catch(() => setPlaying(false)); }
+  };
+  return (
+    <div className="cv-vnote-msg">
+      <video ref={ref} src={src} playsInline preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onClick={toggle} />
+      {!playing && (
+        <button type="button" className="cv-vnote-msg__play" onClick={toggle} aria-label="Воспроизвести видеосообщение">
+          <PlayIcon />
+        </button>
+      )}
+      <span className="cv-vnote-msg__ring" aria-hidden="true" />
+    </div>
+  );
+}
 
 interface MessageBubbleProps {
   message: Message;
@@ -361,6 +386,21 @@ export function MessageBubble({
 
   // Функция для рендеринга контента с изображениями и упоминаниями
   const renderContent = (content: string) => {
+    const fileLink = parseFileLink(content);
+    if (fileLink) {
+      const href = fixMediaUrl(fileLink.url);
+      const ext = (fileLink.name.split('.').pop() || 'файл').toUpperCase().slice(0, 5);
+      return (
+        <a className="cv-file-card" href={href} target="_blank" rel="noreferrer" download={fileLink.name} onClick={(e) => e.stopPropagation()}>
+          <span className="cv-file-card__icon"><FileText /></span>
+          <span className="cv-file-card__body">
+            <span className="cv-file-card__name">{fileLink.name}</span>
+            <span className="cv-file-card__meta">Файл · {ext}</span>
+          </span>
+          <span className="cv-file-card__action" aria-hidden="true"><Download /></span>
+        </a>
+      );
+    }
     // Проверяем, является ли это изображением в формате markdown
     const imageRegex = /^!\[.*?\]\((https?:\/\/[^\s)]+)\)$/;
     const imageMatch = content.match(imageRegex);
@@ -663,8 +703,12 @@ export function MessageBubble({
                       // Обновление произойдет автоматически через интервал в ChatRoom
                     }}
                   />
-                ) : message.type === 'voice' ? (
-                  <SimpleAudioPlayer src={fixMediaUrl(message.content)} />
+                ) : message.type === 'voice' || message.type === 'audio' ? (
+                  <SimpleAudioPlayer src={fixMediaUrl(message.content || message.attachments?.[0]?.url || '')} />
+                ) : (message.type as string) === 'video_note' ? (
+                  !allowMedia ? mediaPlaceholder('Видеосообщение') : (
+                    <CircleVideoMessage src={fixMediaUrl(message.content || message.attachments?.[0]?.url || '')} />
+                  )
                 ) : message.type === 'video' ? (
                   !allowMedia ? mediaPlaceholder('Видео') : (
                     <div className="space-y-2">

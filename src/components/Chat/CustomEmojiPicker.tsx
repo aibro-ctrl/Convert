@@ -1,6 +1,4 @@
 import React, { useState, useMemo } from 'react';
-import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { Search, X } from '../ui/icons';
 
 interface CustomEmojiPickerProps {
@@ -20,6 +18,21 @@ const EMOJI_CATEGORIES = {
   'Символы': ['❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💔', '❣️', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '💟', '☮️', '✝️', '☪️', '🕉', '☸️', '✡️', '🔯', '🕎', '☯️', '☦️', '🛐', '⛎', '♈️', '♉️', '♊️', '♋️', '♌️', '♍️', '♎️', '♏️', '♐️', '♑️', '♒️', '♓️', '🆔', '⚛️', '🉑', '☢️', '☣️', '📴', '📳', '🈶', '🈚️', '🈸', '🈺', '🈷️', '✴️', '🆚', '💮', '🉐', '㊙️', '㊗️', '🈴', '🈵', '🈹', '🈲', '🅰️', '🅱️', '🆎', '🆑', '🅾️', '🆘', '❌', '⭕️', '🛑', '⛔️', '📛', '🚫', '💯', '💢', '♨️', '🚷', '🚯', '🚳', '🚱', '🔞', '📵', '🚭', '❗️', '❓', '❕', '❔', '‼️', '⁉️', '🔅', '🔆', '〽️', '⚠️', '🚸', '🔱', '⚜️', '🔰', '♻️', '✅', '🈯️', '💹', '❇️', '✳️', '❎', '🌐', '💠', 'Ⓜ️', '🌀', '💤', '🏧', '🚾', '♿️', '🅿️', '🈳', '🈂️', '🛂', '🛃', '🛄', '🛅', '🚹', '🚺', '🚼', '🚻', '🚮', '🎦', '📶', '🈁', '🔣', 'ℹ️', '🔤', '🔡', '🔠', '🆖', '🆗', '🆙', '🆒', '🆕', '🆓', '0️⃣', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟', '🔢', '#️⃣', '*️⃣', '▶️', '⏸', '⏯', '⏹', '⏺', '⏭', '⏮', '⏩', '⏪', '⏫', '⏬', '◀️', '🔼', '🔽', '➡️', '⬅️', '⬆️', '⬇️', '↗️', '↘️', '↙️', '↖️', '↕️', '↔️', '↪️', '↩️', '⤴️', '⤵️', '🔀', '🔁', '🔂', '🔃', '🔄', '🔅', '🔆', '🎵', '🎶', '➕', '➖', '➗', '✖️', '💲', '💱', '™️', '©️', '®️', '〰️', '➰', '➿', '🔚', '🔙', '🔛', '🔜', '🔝', '✔️', '☑️', '🔘', '🔴', '🟠', '🟡', '🟢', '🔵', '🟣', '⚫️', '⚪️', '🟤', '🔺', '🔻', '🔸', '🔹', '🔶', '🔷', '🔳', '🔲', '▪️', '▫️', '◾️', '◽️', '◼️', '◻️', '🟥', '🟧', '🟨', '🟩', '🟦', '🟪', '⬛️', '⬜️', '🟫', '🔈', '🔇', '🔉', '🔊', '🔔', '🔕', '📣', '📢', '👁‍🗨', '💬', '💭', '🗯', '♠️', '♣️', '♥️', '♦️', '🃏', '🎴', '🀄️', '🕐', '🕑', '🕒', '🕓', '🕔', '🕕', '🕖', '🕗', '🕘', '🕙', '🕚', '🕛', '🕜', '🕝', '🕞', '🕟', '🕠', '🕡', '🕢', '🕣', '🕤', '🕥', '🕦', '🕧']
 };
 
+// Поисковые синонимы для популярных эмодзи (русские и английские)
+const EMOJI_KEYWORDS: Record<string, string> = {
+  '👍': 'палец вверх лайк like thumbs up ok хорошо отлично', '👎': 'палец вниз дизлайк dislike', '❤️': 'сердце любовь heart love',
+  '😂': 'смех слёзы смешно laugh funny', '😮': 'удивление wow', '😢': 'плач грусть sad cry', '🔥': 'огонь огонь flame fire',
+  '👏': 'аплодисменты хлопать clap bravo', '🙏': 'спасибо пожалуйста pray thanks', '🤔': 'думать размышление think hmm',
+  '😍': 'влюблён восхищение love eyes', '🤯': 'взрыв мозга шок mind blown', '😱': 'страх ужас scream', '😴': 'сон спать sleep',
+  '🎉': 'праздник поздравляю party celebrate', '🤝': 'рукопожатие договорились handshake deal', '😁': 'улыбка grin', '😘': 'поцелуй kiss',
+  '🤗': 'объятия hug', '😊': 'улыбка улыбка smile', '😎': 'крутой очки cool', '🥳': 'праздник вечеринка party',
+  '👋': 'привет пока hello bye', '👌': 'окей ок ok', '✌️': 'мир победа peace victory', '💪': 'сила мышцы strong', '🙈': 'обезьяна стыд monkey',
+  '💯': 'сто процентов hundred', '✅': 'галочка готово check done', '❌': 'крест ошибка нет cross no', '⚠️': 'внимание предупреждение warning',
+  '☕️': 'кофе чай coffee', '🍕': 'пицца pizza', '🍔': 'бургер burger', '🎂': 'торт день рождения cake', '🎁': 'подарок gift',
+  '⚽️': 'футбол мяч football', '🏆': 'кубок победа trophy', '🎮': 'игры геймпад game', '🎵': 'музыка нота music', '💬': 'сообщение чат chat',
+  '💤': 'сон zzz sleep', '🚀': 'ракета старт rocket', '⭐️': 'звезда star', '💔': 'разбитое сердце breakup', '😭': 'плач слёзы cry',
+};
+
 export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEmojiPickerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Популярные');
@@ -30,14 +43,12 @@ export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEm
       return EMOJI_CATEGORIES[selectedCategory as keyof typeof EMOJI_CATEGORIES] || [];
     }
 
-    // Ищем во всех категориях
+    const q = searchQuery.trim().toLowerCase();
     const allEmojis: string[] = [];
     Object.values(EMOJI_CATEGORIES).forEach(category => {
-      allEmojis.push(...category);
+      for (const emoji of category) if (!allEmojis.includes(emoji)) allEmojis.push(emoji);
     });
-
-    // Простая фильтрация - можно улучшить
-    return allEmojis.filter(emoji => emoji.includes(searchQuery));
+    return allEmojis.filter((emoji) => emoji.includes(q) || (EMOJI_KEYWORDS[emoji] || '').toLowerCase().includes(q));
   }, [searchQuery, selectedCategory]);
 
   const categories = Object.keys(EMOJI_CATEGORIES);
@@ -114,85 +125,64 @@ export function CustomEmojiPicker({ onEmojiSelect, onClose, position }: CustomEm
 
   return (
     <>
-      {/* Backdrop для закрытия при клике вне */}
-      <div 
-        className="fixed inset-0 z-[60]" 
-        onClick={onClose}
-      />
-      
-      {/* Кастомное окно выбора эмодзи в стиле Telegram - компактное окно с анимацией */}
-      <div 
-        className="fixed z-[70] bg-background/95 backdrop-blur-md border border-border/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col"
-        style={{
-          ...safePosition,
-          animation: 'emoji-picker-pop 0.2s ease-out',
-          transformOrigin: 'bottom right'
-        }}
+      <div className="fixed inset-0 z-[60]" onClick={onClose} aria-hidden="true" />
+      <div
+        className="cv-emoji"
+        role="dialog"
+        aria-label="Выбор эмодзи"
+        style={{ ...safePosition, transformOrigin: 'bottom right' }}
       >
-        {/* Header - убираем, как в Telegram */}
-
-        {/* Поиск и категории в одном блоке */}
-        <div className="p-3 border-b border-border/60 space-y-2">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
+        <div className="cv-emoji__head">
+          <div className="cv-emoji__search">
+            <Search />
+            <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск эмодзи..."
-              className="pl-10"
+              placeholder="Поиск эмодзи…"
+              aria-label="Поиск эмодзи"
+              autoFocus
             />
+            {searchQuery && (
+              <button type="button" className="cv-icon-btn" style={{ width: 26, height: 26 }} onClick={() => setSearchQuery('')} aria-label="Очистить поиск">
+                <X style={{ width: 14, height: 14 }} />
+              </button>
+            )}
           </div>
-          
-          {/* Категории */}
           {!searchQuery && (
-            <div className="overflow-x-auto flex gap-1.5">
+            <div className="cv-emoji__tabs" role="tablist">
               {categories.map((category) => (
-                <Button
+                <button
                   key={category}
-                  variant={selectedCategory === category ? 'default' : 'ghost'}
-                  size="sm"
-                  className="text-xs whitespace-nowrap shrink-0"
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedCategory === category}
+                  className={`cv-emoji__tab${selectedCategory === category ? ' is-active' : ''}`}
                   onClick={() => setSelectedCategory(category)}
                 >
                   {category}
-                </Button>
+                </button>
               ))}
             </div>
           )}
         </div>
-
-        {/* Сетка эмодзи - 8 эмодзи в строке, неограниченное количество рядов */}
-        <div className="flex-1 overflow-y-auto p-3">
+        <div className="cv-emoji__grid">
           {filteredEmojis.length === 0 ? (
-            <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
-              Эмодзи не найдены
-            </div>
+            <div className="cv-emoji__empty">Эмодзи не найдены</div>
           ) : (
-            <div 
-              className="grid gap-1.5"
-              style={{
-                gridTemplateColumns: 'repeat(8, minmax(0, 1fr))',
-                width: '100%'
-              }}
-            >
-              {filteredEmojis.map((emoji, index) => (
-                <button
-                  key={`${emoji}-${index}`}
-                  className="aspect-square w-full p-0 text-xl hover:bg-accent/80 hover:scale-110 active:scale-95 transition-all duration-150 rounded-lg flex items-center justify-center cursor-pointer bg-transparent border-0"
-                  style={{
-                    minHeight: '40px',
-                    minWidth: '40px'
-                  }}
-                  onClick={() => {
-                    onEmojiSelect(emoji);
-                    onClose();
-                  }}
-                  type="button"
-                >
-                  {emoji}
-                </button>
-              ))}
-            </div>
+            filteredEmojis.map((emoji, index) => (
+              <button
+                key={`${emoji}-${index}`}
+                type="button"
+                className="cv-emoji__item"
+                aria-label={emoji}
+                onClick={() => {
+                  onEmojiSelect(emoji);
+                  onClose();
+                }}
+              >
+                {emoji}
+              </button>
+            ))
           )}
         </div>
       </div>

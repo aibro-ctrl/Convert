@@ -6,20 +6,22 @@ import { roomsAPI, usersAPI } from '../../utils/api';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
 import {
-  IconCamera, IconGlobe, IconHardDrive, IconInfo, IconKey, IconLaptop, IconMonitor, IconMoon, IconPalette, IconShield, IconSmartphone, IconSun, IconMessageSquare, IconMic,
+  IconCamera, IconGlobe, IconHardDrive, IconInfo, IconKey, IconLaptop, IconMonitor, IconMoon, IconPalette, IconShield, IconSmartphone, IconSun, IconMessageSquare, IconMic, IconStar,
 } from '../ui/cv-icons';
 import { User as UserIcon, Mail, LogOut, Trash2, Check, Bell as IconBell } from '../ui/icons';
 import { formatBytes } from '../../contexts/UiPreferencesContext';
+import { AchievementsPanel } from '../Profile/AchievementsPanel';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
-  | 'chats' | 'appearance' | 'language' | 'devices' | 'calls' | 'storage' | 'about';
+  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'storage' | 'about';
 
 const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
   {
     group: 'Аккаунт',
     items: [
       { key: 'profile', label: 'Мой профиль', icon: <UserIcon /> },
+      { key: 'achievements', label: 'Достижения', icon: <IconStar /> },
       { key: 'account', label: 'Аккаунт', icon: <Mail /> },
       { key: 'privacy', label: 'Конфиденциальность', icon: <IconShield /> },
       { key: 'security', label: 'Безопасность', icon: <IconKey /> },
@@ -95,6 +97,7 @@ export function SettingsPanel({ initialSection = 'profile' }: { initialSection?:
       <div className="cv-settings__content">
         <div className="cv-settings__inner">
           {section === 'profile' && <ProfileSection />}
+          {section === 'achievements' && <AchievementsSection />}
           {section === 'account' && <AccountSection />}
           {section === 'privacy' && <PrivacySection />}
           {section === 'security' && <SecuritySection />}
@@ -119,6 +122,18 @@ function Heading({ title, desc }: { title: string; desc?: string }) {
     <div className="cv-settings__heading">
       <div><h2>{title}</h2>{desc && <p>{desc}</p>}</div>
     </div>
+  );
+}
+
+// ---------- Achievements ----------
+function AchievementsSection() {
+  const { user } = useAuth();
+  if (!user) return null;
+  return (
+    <>
+      <Heading title="Достижения" desc="Награды за активность в Convert. Прогресс синхронизируется между всеми устройствами." />
+      <AchievementsPanel userId={user.id} />
+    </>
   );
 }
 

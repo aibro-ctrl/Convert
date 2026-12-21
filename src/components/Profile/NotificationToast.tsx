@@ -78,164 +78,34 @@ export function NotificationToast({ onOpenChat, onOpenDM, onOpenFriendRequests, 
   };
 
   return (
-    <>
-      <style>{`
-        @keyframes slideInRight {
-          from {
-            opacity: 0;
-            transform: translateX(100%) scale(0.95);
-          }
-          to {
-            opacity: 1;
-            transform: translateX(0) scale(1);
-          }
-        }
-        @keyframes slideOutRight {
-          from {
-            opacity: 1;
-            transform: translateX(0) scale(1);
-          }
-          to {
-            opacity: 0;
-            transform: translateX(100%) scale(0.95);
-          }
-        }
-        @keyframes pulse-ring {
-          0%, 100% {
-            transform: scale(1);
-            opacity: 0.3;
-          }
-          50% {
-            transform: scale(1.1);
-            opacity: 0.1;
-          }
-        }
-        .toast-enter {
-          animation: slideInRight 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
-        }
-        .toast-exit {
-          animation: slideOutRight 0.3s ease-in;
-        }
-      `}</style>
-      <div className="fixed top-4 right-4 z-50 flex flex-col gap-3 max-w-md">
-        {notifications.map((notification) => {
-          const color = getNotificationColor(notification.type);
-          return (
-            <div
-              key={notification.id}
-              className="toast-enter"
-            >
-              <div
-                className="relative overflow-hidden rounded-xl shadow-2xl backdrop-blur-md"
-                style={{
-                  background: `linear-gradient(135deg, ${color}15, ${color}25)`,
-                  border: `2px solid ${color}`,
-                }}
-              >
-                {/* Анимированный фон */}
-                <div
-                  className="absolute inset-0 opacity-20"
-                  style={{
-                    background: `radial-gradient(circle at 30% 50%, ${color}, transparent)`,
-                    animation: 'pulse-ring 2s ease-in-out infinite',
-                  }}
-                />
-
-                {/* Контент */}
-                <div className="relative p-4">
-                  <div className="flex items-start gap-3">
-                    {/* Аватар с кольцом */}
-                    <div className="relative flex-shrink-0">
-                      <div
-                        className="absolute inset-0 rounded-full blur-sm"
-                        style={{
-                          background: color,
-                          animation: 'pulse-ring 2s ease-in-out infinite',
-                        }}
-                      />
-                      <div className="relative w-12 h-12 rounded-full bg-background/80 flex items-center justify-center overflow-hidden border-2"
-                        style={{ borderColor: color }}
-                      >
-                        {(notification.from as any).avatar ? (
-                          <img 
-                            src={(notification.from as any).avatar} 
-                            alt={notification.from.username} 
-                            className="w-full h-full object-cover" 
-                          />
-                        ) : (
-                          <UserIcon className="w-6 h-6" style={{ color }} />
-                        )}
-                      </div>
-                    </div>
-                    
-                    {/* Текст */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <div>
-                          <p className="text-sm opacity-60 mb-0.5">
-                            {notification.type === 'dm' || notification.type === 'message' 
-                              ? '💬 Новое сообщение' 
-                              : '👥 Заявка в друзья'}
-                          </p>
-                          <p className="font-semibold">
-                            {(notification.from as any).display_name || notification.from.username}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => removeNotification(notification.id)}
-                          className="flex-shrink-0 p-1 rounded-lg hover:bg-white/20 transition-colors"
-                          aria-label="Закрыть"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                      
-                      {(notification.type === 'dm' || notification.type === 'message') && notification.content ? (
-                        <p className="text-sm opacity-80 mb-3 line-clamp-2">
-                          {notification.content}
-                        </p>
-                      ) : notification.type === 'friend_request' ? (
-                        <p className="text-sm opacity-80 mb-3">
-                          Хочет добавить вас в друзья
-                        </p>
-                      ) : null}
-                      
-                      <button
-                        onClick={() => handleClick(notification)}
-                        className="w-full px-4 py-2 rounded-lg text-sm transition-all hover:scale-105 active:scale-95"
-                        style={{
-                          backgroundColor: color,
-                          color: 'white',
-                          fontWeight: 500,
-                        }}
-                      >
-                        {notification.type === 'friend_request' ? 'Открыть запросы' : 'Посмотреть'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Прогресс бар автозакрытия */}
-                <div 
-                  className="absolute bottom-0 left-0 h-1 rounded-b"
-                  style={{
-                    backgroundColor: color,
-                    animation: 'progress 5s linear',
-                    transformOrigin: 'left',
-                  }}
-                />
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <style>{`
-        @keyframes progress {
-          from { width: 100%; }
-          to { width: 0%; }
-        }
-      `}</style>
-    </>
+    <div className="cv-notif-stack" aria-live="polite">
+      {notifications.map((notification) => {
+        const isMessage = notification.type === 'dm' || notification.type === 'message';
+        const name = (notification.from as any).display_name || notification.from.username;
+        const avatar = (notification.from as any).avatar || (notification.from as any).avatar_url;
+        return (
+          <div key={notification.id} className="cv-notif-toast" role="status">
+            <span className="cv-notif-toast__avatar">
+              {avatar ? <img src={avatar} alt="" /> : <UserIcon />}
+            </span>
+            <span className="cv-notif-toast__body">
+              <span className="cv-notif-toast__eyebrow">{isMessage ? 'Новое сообщение' : 'Заявка в друзья'}</span>
+              <span className="cv-notif-toast__name">{name}</span>
+              <span className="cv-notif-toast__text">
+                {isMessage && notification.content ? notification.content : notification.type === 'friend_request' ? 'Хочет добавить вас в друзья' : ''}
+              </span>
+              <button type="button" className="cv-notif-toast__action" onClick={() => handleClick(notification)}>
+                {notification.type === 'friend_request' ? 'Открыть запросы' : 'Открыть чат'}
+              </button>
+            </span>
+            <button type="button" className="cv-icon-btn cv-notif-toast__close" onClick={() => removeNotification(notification.id)} aria-label="Закрыть уведомление">
+              <X />
+            </button>
+            <span className="cv-notif-toast__progress" aria-hidden="true" />
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
