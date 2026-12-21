@@ -35,6 +35,7 @@
 ### Фаза 6 — Windows — КОД ГОТОВ, УПАКОВКА В CI
 - `composeApp` (desktop): Compose Desktop, трей, сворачивание в трей, уведомления трея, автозапуск через реестр Windows, настройки, звонки через встроенный WebView (JCEF) со страницей `/call`.
 - `:composeApp:compileKotlinDesktop` — PASS.
+- `:composeApp:createDistributable` — PASS (собран macOS `.app` ~208 МБ с KCEF/JOGL, что подтверждает упаковку runtime для WebView-звонков).
 - `packageMsi`/`packageExe` настроены в `composeApp/build.gradle.kts`, job `windows` в CI и `Release`. Локально на macOS не запускались.
 
 ### Фаза 7 — Web — ЗАВЕРШЕНА
@@ -54,6 +55,7 @@
 - `deployment/install.sh`, `update.sh`, `backup.sh`, `restore.sh`, `status.sh`, `logs.sh`, `uninstall.sh`, `sync-turn-cert.sh`, `_lib.sh`.
 - `docker-compose.base.yml` (вендоренный Supabase self-hosted) + `docker-compose.convert.yml` (backend, livekit, caddy, web).
 - `Caddyfile`, `livekit.yaml.tpl`, `web.Dockerfile`, `nginx.conf`, `.env.example`.
+- Standalone-сборка backend (`gradle -c settings.standalone.gradle.kts installDist`, как в `backend/Dockerfile`) — PASS.
 - Все shell-скрипты проходят `bash -n`; YAML-файлы валидны (PyYAML).
 - Ограничение среды: Docker отсутствует, поэтому `docker compose config`, сборка образов и установка на VPS не выполнялись локально; они включены в CI job `docker`.
 

@@ -53,8 +53,9 @@ npm run dev                      # VITE_API_URL=http://localhost:8080
 CONVERT_API_URL=https://chat.example.com ./gradlew :composeApp:assembleDebug
 adb install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk
 
-# Desktop (compile check работает на macOS/Linux/Windows)
+# Desktop (compile check и локальный дистрибутив работают на macOS/Linux/Windows)
 ./gradlew :composeApp:compileKotlinDesktop
+./gradlew :composeApp:createDistributable   # .app/.deb и т.п. для текущей ОС в composeApp/build/compose/binaries
 # Установщики — только на Windows:
 .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe
 

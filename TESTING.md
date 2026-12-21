@@ -53,6 +53,8 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 | `npm run build` (Vite) | PASS |
 | `./gradlew :composeApp:assembleDebug` | PASS, APK ~22 МБ |
 | `./gradlew :composeApp:compileKotlinDesktop` | PASS |
+| `./gradlew :composeApp:createDistributable` | PASS (macOS `.app` ~208 МБ, в дистрибутив вошли KCEF/JOGL для WebView-звонков) |
+| `cd backend && gradle -c settings.standalone.gradle.kts installDist` (как в backend/Dockerfile) | PASS |
 | Установка APK на физический телефон (Samsung SM-A566B, Android 15) | PASS |
 | Реальный сценарий на телефоне через `adb reverse` к `backend:devServer`: регистрация → вход → поиск пользователя → открытие чата → отправка «Hello from Android» | PASS (UI и backend) |
 | `node scripts/e2e-smoke.mjs` к `backend:devServer` | 30/30 PASS |
