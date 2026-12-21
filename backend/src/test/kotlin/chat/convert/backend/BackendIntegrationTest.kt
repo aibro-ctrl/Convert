@@ -1,0 +1,457 @@
+package chat.convert.backend
+
+import chat.convert.backend.api.AuthResponse
+import chat.convert.backend.api.CallAcceptResponse
+import chat.convert.backend.api.CallStartResponse
+import chat.convert.backend.api.ConversationDto
+import chat.convert.backend.api.ErrorResponse
+import chat.convert.backend.api.MessagesPageDto
+import chat.convert.backend.api.NotificationsResponse
+import chat.convert.backend.auth.AuthException
+import chat.convert.backend.auth.AuthGateway
+import chat.convert.backend.auth.AuthSession
+import chat.convert.backend.auth.AuthUser
+import chat.convert.backend.db.Db
+import chat.convert.backend.db.appJson
+import chat.convert.backend.db.exec
+import chat.convert.backend.db.query
+import chat.convert.backend.db.queryOne
+import chat.convert.backend.storage.LocalFileStorage
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.*
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.testing.testApplication
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class FakeAuthGateway : AuthGateway {
+    data class Record(val user: AuthUser, val password: String)
+
+    private val users = ConcurrentHashMap<UUID, Record>()
+    private val tokens = ConcurrentHashMap<String, UUID>()
+    private val refreshTokens = ConcurrentHashMap<String, UUID>()
+    private val counter = AtomicInteger(0)
+    var onUserCreated: ((UUID, String) -> Unit)? = null
+    var onUserDeleted: ((UUID) -> Unit)? = null
+
+    private fun session(record: Record): AuthSession {
+        val id = record.user.id
+        val access = "access-${UUID.randomUUID()}"
+        val refresh = "refresh-${UUID.randomUUID()}"
+        tokens[access] = id
+        refreshTokens[refresh] = id
+        return AuthSession(record.user, access, refresh, 3600)
+    }
+
+    override suspend fun signUp(email: String, password: String, metadata: JsonObject): AuthSession {
+        if (users.values.any { it.user.email.equals(email, true) }) throw AuthException(422, "User already registered")
+        val id = UUID.randomUUID()
+        val user = AuthUser(id, email, emailConfirmed = true, metadata = metadata)
+        users[id] = Record(user, password)
+        onUserCreated?.invoke(id, email)
+        return session(Record(user, password))
+    }
+
+    override suspend fun signIn(email: String, password: String): AuthSession {
+        val record = users.values.firstOrNull { it.user.email.equals(email, true) }
+        if (record == null || record.password != password) throw AuthException(400, "Invalid login credentials")
+        return session(record)
+    }
+
+    override suspend fun refresh(refreshToken: String): AuthSession {
+        val id = refreshTokens[refreshToken] ?: throw AuthException(401, "Invalid refresh token")
+        return session(users[id] ?: throw AuthException(401, "User not found"))
+    }
+
+    override suspend fun getUser(accessToken: String): AuthUser? = tokens[accessToken]?.let { users[it]?.user }
+
+    override suspend fun signOut(accessToken: String) {
+        tokens.remove(accessToken)
+    }
+
+    override suspend fun recover(email: String, redirectTo: String) {}
+
+    override suspend fun updatePassword(accessToken: String, newPassword: String) {
+        val id = tokens[accessToken] ?: throw AuthException(401, "Invalid token")
+        users[id]?.let { users[id] = it.copy(password = newPassword) }
+    }
+
+    override suspend fun adminUpdateUser(userId: UUID, email: String?, password: String?, metadata: JsonObject?) {
+        val record = users[userId] ?: return
+        val newEmail = email ?: record.user.email
+        users[userId] = record.copy(user = record.user.copy(email = newEmail), password = password ?: record.password)
+        onUserCreated?.invoke(userId, newEmail)
+    }
+
+    override suspend fun adminDeleteUser(userId: UUID) {
+        users.remove(userId)
+        onUserDeleted?.invoke(userId)
+    }
+
+    override suspend fun adminGetUser(userId: UUID): AuthUser? = users[userId]?.user
+}
+
+class BackendIntegrationTest {
+
+    companion object {
+        private lateinit var postgres: EmbeddedPostgres
+        private lateinit var db: Db
+        private lateinit var fakeAuth: FakeAuthGateway
+        private lateinit var app: ConvertApp
+        private lateinit var uploadDir: java.nio.file.Path
+
+        @JvmStatic
+        @BeforeAll
+        fun setUp() {
+            postgres = EmbeddedPostgres.builder().start()
+            val dataSource = postgres.postgresDatabase
+            dataSource.connection.use { c ->
+                c.createStatement().use { st ->
+                    st.execute("create role anon nologin")
+                    st.execute("create role authenticated nologin")
+                    st.execute("create schema if not exists auth")
+                    st.execute("create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())")
+                    st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
+                }
+            }
+            uploadDir = Files.createTempDirectory("convert-test-uploads")
+            val config = AppConfig(
+                databaseUrl = postgres.getJdbcUrl("postgres", "postgres"),
+                databaseUser = "postgres",
+                databasePassword = "",
+                supabaseUrl = "http://localhost:8000",
+                supabaseAnonKey = "test-anon",
+                supabaseServiceKey = "test-service",
+                publicUrl = "http://localhost:8080",
+                storageMode = "local",
+                localStorageDir = uploadDir,
+                livekitUrl = "ws://localhost:7880",
+                livekitApiKey = "test-key",
+                livekitApiSecret = "test-secret-at-least-32-characters-long",
+                corsOrigins = listOf("http://localhost:3000"),
+                migrateOnStart = true,
+            )
+            db = Db.connect(config)
+            fakeAuth = FakeAuthGateway()
+            app = ConvertApp(config, db, fakeAuth, LocalFileStorage(uploadDir))
+            fakeAuth.onUserCreated = { id, email ->
+                db.tx { c -> c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, email) }
+            }
+            fakeAuth.onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
+        }
+
+        @JvmStatic
+        @AfterAll
+        fun tearDown() {
+            if (::db.isInitialized) db.close()
+            if (::postgres.isInitialized) postgres.close()
+            if (::uploadDir.isInitialized) uploadDir.toFile().deleteRecursively()
+        }
+    }
+
+    private suspend inline fun <reified T> HttpResponse.decode(): T = appJson.decodeFromString(bodyAsText())
+
+    private suspend fun HttpClient.register(client: HttpClient, email: String, username: String, password: String = "password123"): AuthResponse {
+        val response = client.post("/api/v1/auth/register") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"email":"$email","password":"$password","username":"$username"}""")
+        }
+        assertEquals(HttpStatusCode.Created, response.status, response.bodyAsText())
+        return response.decode()
+    }
+
+    @Test
+    fun `full API scenario including authorization, idempotency, calls and RLS`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+
+        // health
+        val health = client.get("/api/v1/health")
+        assertEquals(HttpStatusCode.OK, health.status)
+        val callPage = client.get("/call")
+        assertEquals(HttpStatusCode.OK, callPage.status)
+        assertTrue(callPage.bodyAsText().contains("livekit-client.esm.mjs"))
+        assertEquals(HttpStatusCode.OK, client.get("/call/livekit-client.esm.mjs").status)
+
+        val suffix = UUID.randomUUID().toString().take(8)
+        val admin = client.register(client, "admin-$suffix@example.com", "admin_$suffix")
+        val alice = client.register(client, "alice-$suffix@example.com", "alice_$suffix")
+        val bob = client.register(client, "bob-$suffix@example.com", "bob_$suffix")
+        val outsider = client.register(client, "eve-$suffix@example.com", "eve_$suffix")
+        assertEquals("admin", admin.user.role)
+        assertEquals("user", alice.user.role)
+        assertTrue(admin.accessToken.isNotBlank())
+
+        // wrong password
+        val badLogin = client.post("/api/v1/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"email":"alice-$suffix@example.com","password":"wrong-password"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, badLogin.status)
+        assertTrue(badLogin.decode<ErrorResponse>().error.contains("Неверный email", ignoreCase = true))
+
+        // unauthorized access
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/api/v1/conversations").status)
+
+        // group conversation with alice and bob
+        val createResp = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"group","name":"Test group","memberIds":["${bob.user.id}"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, createResp.status, createResp.bodyAsText())
+        val group = createResp.decode<JsonObject>()["conversation"]!!.let { appJson.decodeFromJsonElement(ConversationDto.serializer(), it) }
+        assertEquals(2, group.memberIds.size)
+
+        // outsider cannot read or write
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/conversations/${group.id}") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/conversations/${group.id}/messages") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+        val outsiderSend = client.post("/api/v1/conversations/${group.id}/messages") {
+            header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"clientId":"${UUID.randomUUID()}","content":"intrusion"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, outsiderSend.status)
+
+        // outsider cannot join a private/group chat
+        assertEquals(HttpStatusCode.Forbidden, client.post("/api/v1/conversations/${group.id}/join") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+
+        // idempotent send + mentions + unique client id
+        val clientId = UUID.randomUUID().toString()
+        val sendBody = """{"clientId":"$clientId","content":"hello @bob_$suffix","type":"text"}"""
+        val firstSend = client.post("/api/v1/conversations/${group.id}/messages") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody(sendBody)
+        }
+        assertEquals(HttpStatusCode.Created, firstSend.status, firstSend.bodyAsText())
+        val firstMessage = firstSend.decode<JsonObject>()
+        val messageId = firstMessage["id"]!!.jsonPrimitive.content
+        val duplicate = client.post("/api/v1/conversations/${group.id}/messages") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody(sendBody)
+        }
+        assertEquals(HttpStatusCode.Created, duplicate.status)
+        assertEquals(messageId, duplicate.decode<JsonObject>()["id"]!!.jsonPrimitive.content)
+        val dbCount = db.readOnly { c -> c.queryOne("select count(*) as c from messages where sender_id = ? and client_id = ?", UUID.fromString(alice.user.id), UUID.fromString(clientId)) { it.getInt("c") } }
+        assertEquals(1, dbCount)
+
+        // bob sees the message and the mention notification
+        val page = client.get("/api/v1/conversations/${group.id}/messages") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.decode<MessagesPageDto>()
+        assertEquals(messageId, page.messages.last().id)
+        assertTrue(page.messages.last().mentions.contains(bob.user.id), "mention should resolve @username")
+        val notifications = client.get("/api/v1/notifications") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.decode<NotificationsResponse>()
+        assertTrue(notifications.notifications.any { it.type == "mention" && it.messageId == messageId })
+
+        // reactions
+        assertEquals(HttpStatusCode.OK, client.post("/api/v1/messages/$messageId/reactions") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"emoji":"👍"}""")
+        }.status)
+        assertEquals(HttpStatusCode.OK, client.post("/api/v1/messages/$messageId/reactions") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"emoji":"👍"}""")
+        }.status) // idempotent
+        val afterReaction = client.get("/api/v1/conversations/${group.id}/messages") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.decode<MessagesPageDto>().messages.last()
+        assertEquals(listOf(bob.user.id), afterReaction.reactions["👍"])
+
+        // read receipts + unread reset
+        val readResponse = client.post("/api/v1/conversations/${group.id}/read") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"messageId":"$messageId"}""")
+        }
+        assertEquals(HttpStatusCode.OK, readResponse.status)
+        assertFalse(client.get("/api/v1/conversations/${group.id}") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.decode<JsonObject>()["conversation"]!!.jsonObject["unreadCount"]!!.jsonPrimitive.content.toInt() > 0)
+
+        // anonymous poll: one vote per user, no voter ids exposed or stored
+        val pollResp = client.post("/api/v1/conversations/${group.id}/polls") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"question":"Lunch?","options":["Pizza","Sushi"],"anonymous":true}""")
+        }
+        assertEquals(HttpStatusCode.Created, pollResp.status, pollResp.bodyAsText())
+        val pollId = pollResp.decode<JsonObject>()["id"]!!.jsonPrimitive.content
+        assertEquals(HttpStatusCode.OK, client.post("/api/v1/polls/$pollId/vote") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"optionIndex":0}""")
+        }.status)
+        assertEquals(HttpStatusCode.Conflict, client.post("/api/v1/polls/$pollId/vote") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"optionIndex":1}""")
+        }.status)
+        assertEquals(HttpStatusCode.Forbidden, client.post("/api/v1/polls/$pollId/vote") {
+            header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"optionIndex":0}""")
+        }.status)
+        val pollJson = client.get("/api/v1/polls/$pollId") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.decode<JsonObject>()["poll"]!!.jsonObject
+        val firstOption = pollJson["options"]!!.let { appJson.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(chat.convert.backend.api.PollOptionDto.serializer()), it) }.first()
+        assertEquals(1, firstOption.votes)
+        assertTrue(firstOption.voters.isEmpty(), "anonymous poll must not expose voters")
+        val anonymousRows = db.readOnly { c -> c.queryOne("select count(*) as c from poll_votes where poll_id = ? and user_id is not null", UUID.fromString(pollId)) { it.getInt("c") } }
+        assertEquals(0, anonymousRows, "anonymous vote must not store the real user id")
+
+        // edit/delete authorization
+        assertEquals(HttpStatusCode.Forbidden, client.patch("/api/v1/messages/$messageId") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"content":"hacked"}""")
+        }.status)
+        val edited = client.patch("/api/v1/messages/$messageId") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"content":"hello edited"}""")
+        }
+        assertEquals(HttpStatusCode.OK, edited.status)
+        assertTrue(edited.decode<JsonObject>()["editedAt"]!!.jsonPrimitive.content.isNotBlank())
+
+        // forwarding into a direct conversation
+        val directResp = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"direct","memberId":"${bob.user.id}"}""")
+        }
+        assertEquals(HttpStatusCode.Created, directResp.status, directResp.bodyAsText())
+        val directId = directResp.decode<JsonObject>()["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val forwardResp = client.post("/api/v1/messages/$messageId/forward") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"conversationIds":["$directId"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, forwardResp.status, forwardResp.bodyAsText())
+        val directMessages = client.get("/api/v1/conversations/$directId/messages") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.decode<MessagesPageDto>()
+        assertTrue(directMessages.messages.any { it.forwarded && it.content == "hello edited" })
+        // outsider still has no access to the direct chat
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/conversations/$directId/messages") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+
+        // delete: only author/moderator
+        assertEquals(HttpStatusCode.Forbidden, client.delete("/api/v1/messages/$messageId") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.status)
+        assertEquals(HttpStatusCode.OK, client.delete("/api/v1/messages/$messageId") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.status)
+
+        // calls: membership checks, token issuance, accept/end
+        val startResp = client.post("/api/v1/conversations/${group.id}/calls") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"kind":"video"}""")
+        }
+        assertEquals(HttpStatusCode.Created, startResp.status, startResp.bodyAsText())
+        val started = startResp.decode<CallStartResponse>()
+        assertEquals(3, started.token.token.split('.').size)
+        assertEquals("ws://localhost:7880", started.token.livekitUrl)
+        val incomingBob = client.get("/api/v1/calls/incoming") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.decode<JsonObject>()["calls"]!!
+        assertTrue(incomingBob.toString().contains(started.call.id))
+        assertFalse(client.get("/api/v1/calls/incoming") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.bodyAsText().contains(started.call.id))
+        assertEquals(HttpStatusCode.Forbidden, client.post("/api/v1/calls/${started.call.id}/accept") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+        val accepted = client.post("/api/v1/calls/${started.call.id}/accept") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }
+        assertEquals(HttpStatusCode.OK, accepted.status, accepted.bodyAsText())
+        val acceptData = accepted.decode<CallAcceptResponse>()
+        assertEquals("active", acceptData.call.status)
+        assertTrue(acceptData.token.token.isNotBlank())
+        val ended = client.post("/api/v1/calls/${started.call.id}/end") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }
+        assertEquals(HttpStatusCode.OK, ended.status)
+        assertEquals("ended", ended.decode<JsonObject>()["call"]!!.jsonObject["status"]!!.jsonPrimitive.content)
+        assertFalse(client.get("/api/v1/calls/incoming") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.bodyAsText().contains(started.call.id))
+
+        // moderation is admin-only
+        assertEquals(HttpStatusCode.Forbidden, client.get("/api/v1/admin/users") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/api/v1/admin/users") { header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}") }.status)
+        val mute = client.post("/api/v1/admin/users/${bob.user.id}/mute") {
+            header(HttpHeaders.Authorization, "Bearer ${admin.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"hours":1}""")
+        }
+        assertEquals(HttpStatusCode.OK, mute.status)
+        val mutedSend = client.post("/api/v1/conversations/${group.id}/messages") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"clientId":"${UUID.randomUUID()}","content":"muted"}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, mutedSend.status)
+        assertEquals("MUTED", mutedSend.decode<ErrorResponse>().code)
+
+        // achievements: progress can only be written for the authenticated user
+        val progress = client.post("/api/v1/achievements/progress") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"achievementId":"first_message","increment":1}""")
+        }
+        assertEquals(HttpStatusCode.OK, progress.status)
+        assertEquals(HttpStatusCode.BadRequest, client.post("/api/v1/achievements/progress") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"achievementId":"not_a_real_achievement","increment":1}""")
+        }.status)
+
+        // ---- RLS: direct PostgREST-style access under the authenticated role ----
+        val aliceId = UUID.fromString(alice.user.id)
+        val bobId = UUID.fromString(bob.user.id)
+        val eveId = UUID.fromString(outsider.user.id)
+        val groupId = UUID.fromString(group.id)
+
+        val eveVisible = db.tx { c -> rlsCounts(c, eveId) }
+        assertEquals(0, eveVisible.first, "outsider must see zero conversations via RLS")
+        assertEquals(0, eveVisible.second, "outsider must see zero messages via RLS")
+        val bobVisible = db.tx { c -> rlsCounts(c, bobId) }
+        assertTrue(bobVisible.first >= 1, "member must see conversations via RLS")
+        assertTrue(bobVisible.second >= 1, "member must see messages via RLS")
+
+        // profiles: authenticated cannot read email column or change another user's row
+        val emailRead = db.tx { c ->
+            c.exec("set local role authenticated")
+            c.query("select set_config('request.jwt.claim.sub', ?, true)", eveId.toString()) { true }
+            runCatching { c.query("select email from profiles limit 1") { it.getString("email") } }.isSuccess
+        }
+        assertFalse(emailRead, "email column must not be readable by authenticated role")
+
+        val updateOther = db.tx { c ->
+            c.exec("set local role authenticated")
+            c.query("select set_config('request.jwt.claim.sub', ?, true)", eveId.toString()) { true }
+            c.exec("update profiles set display_name = 'pwned' where id = ?", aliceId)
+        }
+        assertEquals(0, updateOther, "RLS must prevent updating another user's profile")
+        val aliceName = db.readOnly { c -> c.queryOne("select display_name from profiles where id = ?", aliceId) { it.getString("display_name") } }
+        assertNotEquals("pwned", aliceName)
+
+        // audit: anonymous poll row has no real user id and was counted as Bob's vote for Bob only
+        val voteCount = db.readOnly { c -> c.queryOne("select count(*) as c from poll_votes where poll_id = ?", UUID.fromString(pollId)) { it.getInt("c") } }
+        assertEquals(1, voteCount)
+        assertNotNull(client.get("/api/v1/auth/me") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.body<JsonObject>()["user"])
+    }
+
+    /** Runs count queries as the `authenticated` role with an RLS subject; returns conversations/messages visible. */
+    private fun rlsCounts(c: java.sql.Connection, subject: UUID): Pair<Int, Int> {
+        c.exec("set local role authenticated")
+        c.query("select set_config('request.jwt.claim.sub', ?, true)", subject.toString()) { true }
+        val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
+        val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
+        return conversations to messages
+    }
+}

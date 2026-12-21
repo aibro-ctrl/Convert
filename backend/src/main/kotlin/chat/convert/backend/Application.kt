@@ -1,0 +1,1177 @@
+package chat.convert.backend
+
+import chat.convert.backend.api.*
+import chat.convert.backend.auth.AuthException
+import chat.convert.backend.auth.AuthGateway
+import chat.convert.backend.auth.AuthUser
+import chat.convert.backend.auth.SupabaseAuthGateway
+import chat.convert.backend.calls.LiveKitTokenService
+import chat.convert.backend.db.Db
+import chat.convert.backend.db.appJson
+import chat.convert.backend.db.exec
+import chat.convert.backend.db.query
+import chat.convert.backend.db.queryOne
+import chat.convert.backend.db.uuid
+import chat.convert.backend.realtime.RealtimeHub
+import chat.convert.backend.repo.*
+import chat.convert.backend.storage.FileStorage
+import chat.convert.backend.storage.LocalFileStorage
+import chat.convert.backend.storage.MediaUrlSigner
+import chat.convert.backend.storage.SupabaseFileStorage
+import io.ktor.http.*
+import io.ktor.serialization.kotlinx.json.*
+import io.ktor.server.application.*
+import io.ktor.server.engine.*
+import io.ktor.server.netty.*
+import io.ktor.server.plugins.*
+import io.ktor.server.plugins.calllogging.*
+import io.ktor.server.plugins.contentnegotiation.*
+import io.ktor.server.plugins.cors.routing.*
+import io.ktor.server.plugins.defaultheaders.*
+import io.ktor.server.plugins.forwardedheaders.*
+import io.ktor.server.plugins.ratelimit.*
+import io.ktor.server.plugins.statuspages.*
+import io.ktor.server.request.*
+import io.ktor.http.content.PartData
+import io.ktor.http.content.forEachPart
+import io.ktor.server.response.*
+import io.ktor.server.routing.*
+import io.ktor.server.websocket.*
+import io.ktor.utils.io.*
+import io.ktor.websocket.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.*
+import org.slf4j.LoggerFactory
+import java.time.Instant
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+
+private val backendLog = LoggerFactory.getLogger("ConvertBackend")
+
+class ConvertApp(
+    val config: AppConfig,
+    val db: Db,
+    val auth: AuthGateway,
+    val storage: FileStorage,
+) {
+    val signer = MediaUrlSigner.fromConfig(config)
+    private val mediaResolver: (String?) -> String? = { signer.resolve(it) }
+    val users = UsersRepository(db, mediaResolver)
+    val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
+    val conversations = ConversationsRepository(db, messages, mediaResolver)
+    val notifications = NotificationsRepository(db)
+    val achievements = AchievementsRepository(db)
+    val calls = CallsRepository(db, messages, conversations)
+    val hub = RealtimeHub()
+    val livekit = LiveKitTokenService(config)
+
+    suspend fun ApplicationCall.requirePrincipal(): Principal {
+        val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
+        if (!header.startsWith("Bearer ", ignoreCase = true)) throw ServiceException(401, "Недействительный токен", "INVALID_TOKEN")
+        val token = header.substringAfter(' ').trim()
+        if (token.isEmpty()) throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
+        val authUser = auth.getUser(token) ?: throw ServiceException(401, "Недействительный токен", "INVALID_TOKEN")
+        val profile = users.findById(authUser.id, authUser.id) ?: db.tx { c ->
+            users.findOrCreateForAuth(c, authUser.id, authUser.email, null, null, config.firstUserAdmin)
+        }.let { users.findById(authUser.id, authUser.id)!! }
+        return Principal(profile, token)
+    }
+
+    suspend fun ApplicationCall.optionalPrincipal(): Principal? {
+        val header = request.header(HttpHeaders.Authorization) ?: return null
+        if (!header.startsWith("Bearer ", ignoreCase = true)) return null
+        val token = header.substringAfter(' ').trim()
+        val authUser = auth.getUser(token) ?: return null
+        val profile = users.findById(authUser.id, authUser.id) ?: return null
+        return Principal(profile, token)
+    }
+}
+
+fun main() {
+    val config = AppConfig.fromEnv()
+    val db = Db.connect(config)
+    val auth = CachingAuthGateway(SupabaseAuthGateway(config))
+    val storage: FileStorage = if (config.storageMode == "supabase") SupabaseFileStorage(config) else LocalFileStorage(config.localStorageDir)
+    val app = ConvertApp(config, db, auth, storage)
+    embeddedServer(Netty, port = config.port, host = "0.0.0.0") { module(app) }.start(wait = true)
+}
+
+fun Application.module(app: ConvertApp) {
+    val config = app.config
+
+    install(ContentNegotiation) { json(appJson) }
+    install(DefaultHeaders) {
+        header("X-Content-Type-Options", "nosniff")
+        header("X-Frame-Options", "DENY")
+        header("Referrer-Policy", "no-referrer")
+        header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+    }
+    install(XForwardedHeaders)
+    install(CallLogging) {
+        format { call -> "${call.request.httpMethod.value} ${call.request.path()} -> ${call.response.status()?.value ?: "-"}" }
+    }
+    install(CORS) {
+        allowMethod(HttpMethod.Get)
+        allowMethod(HttpMethod.Post)
+        allowMethod(HttpMethod.Put)
+        allowMethod(HttpMethod.Patch)
+        allowMethod(HttpMethod.Delete)
+        allowMethod(HttpMethod.Options)
+        allowHeader(HttpHeaders.Authorization)
+        allowHeader(HttpHeaders.ContentType)
+        allowHeader(HttpHeaders.Accept)
+        exposeHeader(HttpHeaders.ContentLength)
+        allowCredentials = true
+        config.corsOrigins.forEach { origin ->
+            val url = Url(origin)
+            allowHost(url.hostWithPort, schemes = listOf(url.protocol.name))
+        }
+    }
+    install(RateLimit) {
+        register(RateLimitName("api")) {
+            rateLimiter(limit = 600, refillPeriod = 60.seconds)
+            requestKey { call -> call.request.header("X-Forwarded-For")?.substringBefore(',')?.trim() ?: call.request.local.remoteAddress }
+        }
+        register(RateLimitName("auth")) {
+            rateLimiter(limit = 20, refillPeriod = 60.seconds)
+            requestKey { call -> call.request.header("X-Forwarded-For")?.substringBefore(',')?.trim() ?: call.request.local.remoteAddress }
+        }
+        register(RateLimitName("upload")) {
+            rateLimiter(limit = 40, refillPeriod = 60.seconds)
+            requestKey { call -> call.request.header("X-Forwarded-For")?.substringBefore(',')?.trim() ?: call.request.local.remoteAddress }
+        }
+    }
+    install(WebSockets) {
+        pingPeriod = 20.seconds
+        timeout = 45.seconds
+        maxFrameSize = 256L * 1024
+        masking = false
+    }
+    install(StatusPages) {
+        exception<ServiceException> { call, cause ->
+            call.respond(HttpStatusCode.fromValue(cause.status), ErrorResponse(cause.message ?: "Ошибка запроса", cause.code))
+        }
+        exception<AuthException> { call, cause ->
+            val status = when {
+                cause.message?.contains("Invalid login credentials", ignoreCase = true) == true -> HttpStatusCode.BadRequest
+                cause.status in 400..499 -> HttpStatusCode.fromValue(cause.status)
+                else -> HttpStatusCode.BadGateway
+            }
+            call.respond(status, ErrorResponse(humanizeAuthError(cause.message), "AUTH_ERROR"))
+        }
+        exception<BadRequestException> { call, _ ->
+            call.respond(HttpStatusCode.BadRequest, ErrorResponse("Некорректный запрос", "BAD_REQUEST"))
+        }
+        exception<Throwable> { call, cause ->
+            if (cause is CancellationException) throw cause
+            backendLog.error("Unhandled error on ${call.request.path()}", cause)
+            call.respond(HttpStatusCode.InternalServerError, ErrorResponse("Внутренняя ошибка сервера", "SERVER_ERROR"))
+        }
+    }
+
+    routing {
+        get("/") { call.respond(buildJsonObject { put("service", "convert-backend"); put("version", "2.0.0"); put("api", "/api/v1") }) }
+        get("/health") { call.respond(health()) }
+        get("/api/v1/health") { call.respond(health()) }
+        get("/call") {
+            val html = javaClass.classLoader.getResourceAsStream("static/call.html")?.bufferedReader()?.use { it.readText() }
+                ?: throw ServiceException(500, "Страница звонка не найдена")
+            call.respondText(html, ContentType.Text.Html)
+        }
+        get("/call/livekit-client.esm.mjs") {
+            val js = javaClass.classLoader.getResourceAsStream("static/livekit-client.esm.mjs")?.bufferedReader()?.use { it.readText() }
+                ?: throw ServiceException(500, "Клиент LiveKit не найден")
+            call.response.header("Cache-Control", "public, max-age=86400")
+            call.respondText(js, ContentType.parse("text/javascript"))
+        }
+
+        // Signed media proxy: no user JWT is needed because the URL itself is short-lived and HMAC-signed.
+        get("/api/v1/media/{bucket}/{path...}") {
+            val bucket = call.parameters["bucket"] ?: throw ServiceException(400, "Некорректный путь")
+            val path = call.parameters.getAll("path")?.joinToString("/") ?: throw ServiceException(400, "Некорректный путь")
+            if (bucket != config.storageBucket || path.contains("..")) throw ServiceException(400, "Некорректный путь")
+            val expires = call.request.queryParameters["expires"]?.toLongOrNull()
+            val signature = call.request.queryParameters["signature"]
+            if (!app.signer.verify(bucket, path, expires, signature)) throw ServiceException(403, "Ссылка недействительна или истекла", "SIGNED_URL_INVALID")
+            val bytes = app.storage.download(bucket, path) ?: throw ServiceException(404, "Файл не найден")
+            call.response.header("Cache-Control", "private, max-age=3600")
+            call.respondBytes(bytes, contentTypeFor(path))
+        }
+
+        route("/api/v1") {
+            rateLimit(RateLimitName("auth")) {
+                post("/auth/register") { call.handleRegister(app) }
+                post("/auth/login") { call.handleLogin(app) }
+                post("/auth/recover") { call.handleRecover(app) }
+                post("/auth/reset-password") { call.handleResetPassword(app) }
+            }
+            route("/auth") {
+                post("/refresh") { call.handleRefresh(app) }
+                get("/me") { call.handleMe(app) }
+                post("/logout") { call.handleLogout(app) }
+                post("/activity") { call.handleActivity(app) }
+                post("/change-password") { call.handleChangePassword(app) }
+                post("/change-email") { call.handleChangeEmail(app) }
+            }
+
+            rateLimit(RateLimitName("api")) {
+                // ---- users ----
+                get("/users/search") { call.handleSearchUsers(app) }
+                get("/users/me") { call.handleMe(app) }
+                patch("/users/me") { call.handleUpdateProfile(app) }
+                get("/users/me/blocked") { call.handleBlocked(app) }
+                get("/users/friends") { call.handleFriends(app) }
+                delete("/users/friends/{id}") { call.handleRemoveFriend(app) }
+                route("/users/me/avatar") { post { call.handleAvatarUpload(app) } }
+                get("/users/{id}") { call.handleGetUser(app) }
+                post("/users/{id}/block") { call.handleBlock(app, true) }
+                delete("/users/{id}/block") { call.handleBlock(app, false) }
+
+                get("/friends/requests") { call.handleIncomingRequests(app) }
+                post("/friends/requests/{id}") { call.handleSendFriendRequest(app) }
+                post("/friends/requests/{id}/accept") { call.handleFriendRequestDecision(app, true) }
+                post("/friends/requests/{id}/reject") { call.handleFriendRequestDecision(app, false) }
+
+                // ---- devices / notifications ----
+                post("/devices") { call.handleRegisterDevice(app) }
+                get("/notifications") { call.handleNotifications(app) }
+                post("/notifications/read-all") { call.handleNotificationsReadAll(app) }
+                post("/notifications/{id}/read") { call.handleNotificationRead(app) }
+                delete("/notifications/{id}") { call.handleNotificationDelete(app) }
+
+                // ---- conversations ----
+                get("/conversations") { call.handleConversations(app) }
+                post("/conversations") { call.handleCreateConversation(app) }
+                post("/conversations/favorites") { call.handleFavorites(app) }
+                get("/conversations/{id}") { call.handleConversation(app) }
+                patch("/conversations/{id}") { call.handleUpdateConversation(app) }
+                delete("/conversations/{id}") { call.handleDeleteConversation(app) }
+                delete("/conversations/{id}/messages") { call.handleClearConversation(app) }
+                post("/conversations/{id}/join") { call.handleJoinConversation(app) }
+                post("/conversations/{id}/leave") { call.handleLeaveConversation(app) }
+                post("/conversations/{id}/members") { call.handleAddMembers(app) }
+                delete("/conversations/{id}/members/{userId}") { call.handleRemoveMember(app) }
+                patch("/conversations/{id}/members/{userId}") { call.handleChangeMemberRole(app) }
+                post("/conversations/{id}/read") { call.handleRead(app) }
+                post("/conversations/{id}/mute") { call.handleMuteConversation(app) }
+                get("/conversations/{id}/pins") { call.handlePins(app) }
+                post("/conversations/{id}/pin") { call.handlePin(app, true) }
+                delete("/conversations/{id}/pin") { call.handlePin(app, false) }
+                delete("/conversations/{id}/pin/{messageId}") { call.handlePin(app, false) }
+                get("/conversations/{id}/messages") { call.handleListMessages(app) }
+                post("/conversations/{id}/messages") { call.handleSendMessage(app) }
+                get("/conversations/{id}/messages/search") { call.handleSearchMessages(app) }
+                post("/conversations/{id}/polls") { call.handleCreatePoll(app) }
+
+                // ---- messages ----
+                patch("/messages/{id}") { call.handleEditMessage(app) }
+                delete("/messages/{id}") { call.handleDeleteMessage(app) }
+                post("/messages/{id}/reactions") { call.handleReaction(app, true) }
+                delete("/messages/{id}/reactions/{emoji}") { call.handleReaction(app, false) }
+                post("/messages/{id}/forward") { call.handleForward(app) }
+                get("/polls/{id}") { call.handleGetPoll(app) }
+                post("/polls/{id}/vote") { call.handleVote(app) }
+
+                // ---- files ----
+                rateLimit(RateLimitName("upload")) {
+                    post("/files") { call.handleFileUpload(app) }
+                }
+                get("/files/{id}") { call.handleGetFile(app) }
+
+                // ---- achievements ----
+                get("/achievements/me") { call.handleAchievements(app) }
+                post("/achievements/progress") { call.handleAchievementProgress(app) }
+                post("/achievements/unlock") { call.handleAchievementUnlock(app) }
+                get("/achievements/stats") { call.handleAchievementStats(app) }
+                post("/achievements/activity") { call.handleAchievementActivity(app) }
+
+                // ---- calls ----
+                get("/calls/incoming") { call.handleIncomingCalls(app) }
+                get("/calls/history") { call.handleCallHistory(app) }
+                post("/conversations/{id}/calls") { call.handleStartCall(app) }
+                get("/calls/{id}") { call.handleGetCall(app) }
+                post("/calls/{id}/accept") { call.handleAcceptCall(app) }
+                post("/calls/{id}/decline") { call.handleDeclineCall(app) }
+                post("/calls/{id}/end") { call.handleEndCall(app) }
+                post("/calls/{id}/leave") { call.handleLeaveCall(app) }
+                post("/calls/{id}/token") { call.handleCallToken(app) }
+
+                // ---- admin ----
+                get("/admin/users") { call.handleAdminListUsers(app) }
+                patch("/admin/users/{id}/role") { call.handleSetRole(app) }
+                post("/admin/users/{id}/ban") { call.handleBan(app, true) }
+                post("/admin/users/{id}/unban") { call.handleBan(app, false) }
+                post("/admin/users/{id}/mute") { call.handleMute(app, true) }
+                post("/admin/users/{id}/unmute") { call.handleMute(app, false) }
+                delete("/admin/users/{id}") { call.handleDeleteUser(app) }
+                post("/admin/maintenance/clear-messages") { call.handleClearMessages(app) }
+            }
+        }
+
+        webSocket("/api/v1/ws") { handleWebSocket(app) }
+    }
+}
+
+private suspend fun ApplicationCall.auth(app: ConvertApp): Principal = with(app) { requirePrincipal() }
+
+private fun Application.health() = HealthDto(timestamp = Instant.now().toString())
+
+private fun humanizeAuthError(message: String?): String {
+    val m = message.orEmpty()
+    return when {
+        m.contains("Invalid login credentials", ignoreCase = true) -> "Неверный email или пароль"
+        m.contains("already registered", ignoreCase = true) || m.contains("already been registered", ignoreCase = true) -> "Пользователь с таким email уже существует"
+        m.contains("Email not confirmed", ignoreCase = true) -> "Email не подтверждён"
+        m.contains("Password should be", ignoreCase = true) -> "Пароль должен содержать не менее 8 символов"
+        m.isBlank() -> "Ошибка аутентификации"
+        else -> m.take(200)
+    }
+}
+
+private fun contentTypeFor(path: String): ContentType = when (path.substringAfterLast('.', "").lowercase()) {
+    "jpg", "jpeg" -> ContentType.Image.JPEG
+    "png" -> ContentType.Image.PNG
+    "gif" -> ContentType.Image.GIF
+    "webp" -> ContentType("image", "webp")
+    "mp4" -> ContentType.Video.MP4
+    "webm" -> ContentType("video", "webm")
+    "mp3" -> ContentType.Audio.MPEG
+    "ogg" -> ContentType("audio", "ogg")
+    "wav" -> ContentType("audio", "wav")
+    "m4a" -> ContentType("audio", "mp4")
+    "pdf" -> ContentType.Application.Pdf
+    "txt" -> ContentType.Text.Plain
+    "zip" -> ContentType.Application.Zip
+    else -> ContentType.Application.OctetStream
+}
+
+// ---------------------------------------------------------------------------
+// Authentication and account routes
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
+    val req = receive<RegisterRequest>()
+    val email = req.email.trim().lowercase()
+    val username = req.username.trim()
+    if (!Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email) || email.length > 254) throw ServiceException(400, "Некорректный email")
+    if (req.password.length !in 8..128) throw ServiceException(400, "Пароль должен содержать от 8 до 128 символов")
+    if (!Regex("^[A-Za-z0-9_.-]{3,32}$").matches(username)) throw ServiceException(400, "Имя пользователя: 3–32 символа, латиница, цифры, _ . -")
+    req.displayName?.let { if (it.length > 80) throw ServiceException(400, "Слишком длинное отображаемое имя") }
+    val session = try {
+        app.auth.signUp(email, req.password, buildJsonObject { put("username", username); put("display_name", req.displayName ?: username) })
+    } catch (e: AuthException) {
+        throw ServiceException(if (e.status == 422 || e.message.orEmpty().contains("registered", true)) 409 else 400, humanizeAuthError(e.message), "REGISTER_FAILED")
+    }
+    if (app.db.readOnly { c -> app.users.usernameExists(c, username) || app.users.emailExists(c, email) }) {
+        runCatching { app.auth.adminDeleteUser(session.user.id) }
+        throw ServiceException(409, "Пользователь с таким email или именем уже существует", "ALREADY_EXISTS")
+    }
+    val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, username, req.displayName ?: username, app.config.firstUserAdmin) }
+    if (session.confirmationRequired) {
+        respond(HttpStatusCode.Created, AuthResponse(user = user.copy(email = email), accessToken = "", refreshToken = null, emailConfirmationRequired = true))
+    } else {
+        respond(HttpStatusCode.Created, AuthResponse(user = user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+    }
+}
+
+private suspend fun ApplicationCall.handleLogin(app: ConvertApp) {
+    val req = receive<LoginRequest>()
+    val email = req.email.trim().lowercase()
+    if (email.isBlank() || req.password.isBlank()) throw ServiceException(400, "Email и пароль обязательны")
+    val session = app.auth.signIn(email, req.password)
+    val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, null, null, app.config.firstUserAdmin) }
+    app.users.touch(session.user.id)
+    respond(AuthResponse(user = app.users.findById(session.user.id, session.user.id) ?: user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+}
+
+private suspend fun ApplicationCall.handleRefresh(app: ConvertApp) {
+    val req = receive<RefreshRequest>()
+    val token = req.token() ?: throw ServiceException(400, "Refresh token не предоставлен")
+    val session = try { app.auth.refresh(token) } catch (e: AuthException) { throw ServiceException(401, "Сессия истекла, войдите снова", "REFRESH_FAILED") }
+    val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email, null, null, app.config.firstUserAdmin) }
+    respond(AuthResponse(user = user.copy(email = session.user.email.ifBlank { user.email }), accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+}
+
+private suspend fun ApplicationCall.handleMe(app: ConvertApp) {
+    val p = auth(app)
+    app.users.touch(p.id)
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(UserDto.serializer(), app.users.findById(p.id, p.id)!!)) })
+}
+
+private suspend fun ApplicationCall.handleLogout(app: ConvertApp) {
+    val header = request.header(HttpHeaders.Authorization)
+    val token = header?.takeIf { it.startsWith("Bearer ", true) }?.substringAfter(' ')?.trim()
+    if (token != null) {
+        val authUser = app.auth.getUser(token)
+        runCatching { app.auth.signOut(token) }
+        if (authUser != null) {
+            app.db.tx { c -> c.exec("update profiles set last_seen_at = ? where id = ?", Instant.now().minusSeconds(600), authUser.id) }
+        }
+    }
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleActivity(app: ConvertApp) {
+    val p = auth(app)
+    app.users.touch(p.id)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleRecover(app: ConvertApp) {
+    val req = receive<RecoverRequest>()
+    val email = req.email.trim().lowercase()
+    if (email.isBlank()) throw ServiceException(400, "Укажите email")
+    app.auth.recover(email, "${app.config.publicUrl.trimEnd('/')}/reset-password")
+    respond(buildJsonObject { put("success", true); put("message", "Если аккаунт существует, письмо со ссылкой отправлено") })
+}
+
+private suspend fun ApplicationCall.handleResetPassword(app: ConvertApp) {
+    val req = receive<ResetPasswordRequest>()
+    if (req.newPassword.length !in 8..128) throw ServiceException(400, "Пароль должен содержать от 8 до 128 символов")
+    if (req.accessToken.isBlank()) throw ServiceException(400, "Отсутствует токен восстановления")
+    try { app.auth.updatePassword(req.accessToken, req.newPassword) } catch (e: AuthException) { throw ServiceException(400, "Ссылка восстановления недействительна или истекла", "RESET_FAILED") }
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleChangePassword(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<ChangePasswordRequest>()
+    if (req.newPassword.length !in 8..128) throw ServiceException(400, "Новый пароль должен содержать от 8 до 128 символов")
+    val email = p.user.email ?: app.db.readOnly { c -> app.users.findRawById(p.id, c)?.email } ?: throw ServiceException(400, "Email не найден")
+    try { app.auth.signIn(email, req.currentPassword) } catch (e: AuthException) { throw ServiceException(400, "Неверный текущий пароль", "INVALID_PASSWORD") }
+    app.auth.adminUpdateUser(p.id, password = req.newPassword)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleChangeEmail(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<ChangeEmailRequest>()
+    val email = req.newEmail.trim().lowercase()
+    if (!Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email)) throw ServiceException(400, "Некорректный email")
+    val oldEmail = p.user.email ?: app.db.readOnly { c -> app.users.findRawById(p.id, c)?.email } ?: throw ServiceException(400, "Email не найден")
+    try { app.auth.signIn(oldEmail, req.password) } catch (e: AuthException) { throw ServiceException(400, "Неверный пароль", "INVALID_PASSWORD") }
+    app.db.tx { c -> if (c.queryOne("select 1 as x from profiles where lower(email) = lower(?) and id <> ?", email, p.id) { true } == true) throw ServiceException(409, "Email уже используется") }
+    app.auth.adminUpdateUser(p.id, email = email)
+    app.users.updateEmail(p.id, email)
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(UserDto.serializer(), app.users.findById(p.id, p.id)!!)) })
+}
+
+// ---------------------------------------------------------------------------
+// Users, friends, social
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleSearchUsers(app: ConvertApp) {
+    val p = auth(app)
+    val q = request.queryParameters["q"]?.trim().orEmpty()
+    if (q.length < 1) { respond(buildJsonObject { put("users", JsonArray(emptyList())) }); return }
+    val found = app.users.search(q.take(64), p.id)
+    respond(buildJsonObject { put("users", appJson.encodeToJsonElement(found)) })
+}
+
+private suspend fun ApplicationCall.handleGetUser(app: ConvertApp) {
+    val p = auth(app)
+    val id = parameters["id"]?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        ?: throw ServiceException(400, "Некорректный идентификатор")
+    if (id != p.id && app.users.isBlocked(p.id, id)) throw ServiceException(403, "Пользователь недоступен")
+    val found = app.users.findById(id, p.id) ?: throw ServiceException(404, "Пользователь не найден")
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(UserDto.serializer(), found)) })
+}
+
+private suspend fun ApplicationCall.handleUpdateProfile(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<UpdateProfileRequest>()
+    val updated = app.users.updateProfile(p.id, req.displayName, req.statusText, req.avatarUrl, req.privacyLastSeen, req.privacyReadReceipts, req.privacyProfile, req.settings)
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(UserDto.serializer(), updated)) })
+}
+
+private suspend fun ApplicationCall.handleBlocked(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("users", appJson.encodeToJsonElement(app.users.blockedUsers(p.id))) })
+}
+
+private suspend fun ApplicationCall.handleFriends(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("friends", appJson.encodeToJsonElement(app.users.friends(p.id))) })
+}
+
+private suspend fun ApplicationCall.handleRemoveFriend(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    app.users.removeFriend(p.id, id)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleBlock(app: ConvertApp, block: Boolean) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    if (block) app.users.block(p.id, id) else app.users.unblock(p.id, id)
+    app.hub.sendToUser(p.id, RealtimeEvent("user.blocked", buildJsonObject { put("userId", id.toString()); put("blocked", block) }, null, Instant.now().toString()))
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleIncomingRequests(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("requests", appJson.encodeToJsonElement(app.users.incomingRequests(p.id))) })
+}
+
+private suspend fun ApplicationCall.handleSendFriendRequest(app: ConvertApp) {
+    val p = auth(app)
+    val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    val key = app.users.sendFriendRequest(p.id, target)
+    app.hub.broadcast(listOf(target), "notification.created", buildJsonObject { put("type", "friend_request"); put("requestKey", key) })
+    respond(buildJsonObject { put("success", true); put("requestKey", key) })
+}
+
+private suspend fun ApplicationCall.handleFriendRequestDecision(app: ConvertApp, accept: Boolean) {
+    val p = auth(app)
+    val requester = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    if (accept) app.users.acceptFriendRequest(p.id, requester) else app.users.rejectFriendRequest(p.id, requester)
+    app.hub.broadcast(listOf(requester, p.id), if (accept) "friend.accepted" else "friend.rejected", buildJsonObject { put("userId", if (accept) p.id.toString() else p.id.toString()); put("otherId", requester.toString()) })
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleRegisterDevice(app: ConvertApp) {
+    val p = auth(app)
+    app.notifications.registerDevice(p.id, receive<DeviceRequest>())
+    respond(OkResponse())
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleNotifications(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("notifications", appJson.encodeToJsonElement(app.notifications.list(p.id))); put("unread", app.notifications.unreadCount(p.id)) })
+}
+
+private suspend fun ApplicationCall.handleNotificationRead(app: ConvertApp) {
+    val p = auth(app)
+    app.notifications.markRead(p.id, UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано уведомление")))
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleNotificationsReadAll(app: ConvertApp) {
+    val p = auth(app)
+    app.notifications.markAllRead(p.id)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleNotificationDelete(app: ConvertApp) {
+    val p = auth(app)
+    app.notifications.delete(p.id, UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано уведомление")))
+    respond(OkResponse())
+}
+
+// ---------------------------------------------------------------------------
+// Files and avatars
+// ---------------------------------------------------------------------------
+
+private val allowedMimePrefixes = listOf("image/", "video/", "audio/")
+private val allowedExactMimes = setOf(
+    "application/pdf", "text/plain", "application/zip", "application/x-7z-compressed", "application/octet-stream",
+    "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+)
+private val forbiddenImageMimes = setOf("image/svg+xml", "image/svg")
+
+private fun isAllowedMime(mime: String, imageOnly: Boolean = false): Boolean {
+    val m = mime.substringBefore(';').trim().lowercase()
+    if (m in forbiddenImageMimes) return false
+    if (imageOnly) return m in setOf("image/jpeg", "image/png", "image/gif", "image/webp")
+    return m in allowedExactMimes || allowedMimePrefixes.any { m.startsWith(it) }
+}
+
+private suspend fun ApplicationCall.receiveSingleFile(maxBytes: Long): Triple<String, String, ByteArray> {
+    val declared = request.header(HttpHeaders.ContentLength)?.toLongOrNull()
+    if (declared != null && declared > maxBytes + 1024 * 1024) throw ServiceException(413, "Файл слишком большой", "FILE_TOO_LARGE")
+    var fileName = "file"
+    var contentType = "application/octet-stream"
+    var bytes: ByteArray? = null
+    receiveMultipart().forEachPart { part ->
+        if (part is PartData.FileItem && bytes == null) {
+            fileName = part.originalFileName?.substringAfterLast('/')?.substringAfterLast('\\')?.take(200)?.ifBlank { "file" } ?: "file"
+            contentType = part.contentType?.toString()?.substringBefore(';')?.trim()?.lowercase() ?: "application/octet-stream"
+            bytes = part.provider().toByteArray()
+            if (bytes!!.size > maxBytes) throw ServiceException(413, "Файл слишком большой", "FILE_TOO_LARGE")
+        }
+        part.dispose()
+    }
+    val data = bytes ?: throw ServiceException(400, "Файл не передан", "NO_FILE")
+    if (data.isEmpty()) throw ServiceException(400, "Файл пуст", "EMPTY_FILE")
+    return Triple(fileName, contentType, data)
+}
+
+private suspend fun ApplicationCall.handleAvatarUpload(app: ConvertApp) {
+    val p = auth(app)
+    val (fileName, contentType, bytes) = receiveSingleFile(5L * 1024 * 1024)
+    if (!isAllowedMime(contentType, imageOnly = true)) throw ServiceException(415, "Аватар должен быть JPEG, PNG, GIF или WebP", "UNSUPPORTED_MEDIA_TYPE")
+    val stored = try { app.storage.upload(p.id, fileName, contentType, bytes) } catch (e: Exception) { backendLog.error("Avatar upload failed", e); throw ServiceException(502, "Не удалось сохранить файл", "STORAGE_ERROR") }
+    val reference = app.signer.reference(stored.bucket, stored.path)
+    val old = app.db.readOnly { c -> c.queryOne("select avatar_url from profiles where id = ?", p.id) { it.getString("avatar_url") } }
+    if (old?.startsWith("media://") == true) {
+        val rem = old.removePrefix("media://"); runCatching { app.storage.delete(rem.substringBefore('/'), rem.substringAfter('/')) }
+    }
+    val updated = app.users.updateAvatar(p.id, reference)
+    app.hub.broadcastAll("user.updated", jsonPayload(updated))
+    respond(buildJsonObject {
+        put("user", appJson.encodeToJsonElement(UserDto.serializer(), updated))
+        put("avatarUrl", updated.avatarUrl)
+    })
+}
+
+private suspend fun ApplicationCall.handleFileUpload(app: ConvertApp) {
+    val p = auth(app)
+    val (fileName, contentType, bytes) = receiveSingleFile(app.config.maxUploadBytes)
+    if (!isAllowedMime(contentType)) throw ServiceException(415, "Недопустимый тип файла", "UNSUPPORTED_MEDIA_TYPE")
+    val stored = try { app.storage.upload(p.id, fileName, contentType, bytes) } catch (e: Exception) { backendLog.error("File upload failed", e); throw ServiceException(502, "Не удалось сохранить файл", "STORAGE_ERROR") }
+    val id = app.db.tx { c ->
+        c.queryOne(
+            "insert into message_attachments (uploader_id, bucket, object_path, file_name, content_type, size_bytes) values (?, ?, ?, ?, ?, ?) returning id",
+            p.id, stored.bucket, stored.path, fileName, contentType, bytes.size.toLong(),
+        ) { it.uuid("id") }!!
+    }
+    val dto = AttachmentDto(id.toString(), fileName, contentType, bytes.size.toLong(), app.signer.url(stored.bucket, stored.path))
+    respond(HttpStatusCode.Created, buildJsonObject {
+        put("id", dto.id); put("url", dto.url); put("path", stored.path); put("fileName", dto.fileName); put("contentType", dto.contentType); put("sizeBytes", dto.sizeBytes)
+        put("attachment", appJson.encodeToJsonElement(dto))
+    })
+}
+
+private suspend fun ApplicationCall.handleGetFile(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан файл"))
+    val row = app.db.readOnly { c ->
+        c.queryOne(
+            """select a.id, a.uploader_id, a.bucket, a.object_path, a.file_name, a.content_type, a.size_bytes, m.conversation_id
+               from message_attachments a left join messages m on m.id = a.message_id where a.id = ?""",
+            id,
+        ) { rs ->
+            listOf(rs.uuid("uploader_id"), rs.getString("bucket"), rs.getString("object_path"), rs.getString("file_name"), rs.getString("content_type"), rs.getLong("size_bytes"), rs.getObject("conversation_id") as? UUID)
+        }
+    } ?: throw ServiceException(404, "Файл не найден")
+    val uploader = row[0] as UUID
+    val conversationId = row[6] as? UUID
+    val allowed = uploader == p.id || (conversationId != null && app.db.readOnly { c -> app.messages.membership(c, conversationId, p.id) } != null)
+    if (!allowed) throw ServiceException(403, "Нет доступа к файлу")
+    val dto = AttachmentDto(id.toString(), row[3] as String, row[4] as String, row[5] as Long, app.signer.url(row[1] as String, row[2] as String))
+    respond(dto)
+}
+
+// ---------------------------------------------------------------------------
+// Conversations and messages
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleConversations(app: ConvertApp) {
+    val p = auth(app)
+    val list = app.conversations.list(p.id, request.queryParameters["type"]?.takeIf { it.isNotBlank() })
+    respond(buildJsonObject { put("conversations", appJson.encodeToJsonElement(list)) })
+}
+
+private suspend fun ApplicationCall.handleConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(app.conversations.get(id, p.id))) })
+}
+
+private suspend fun ApplicationCall.handleCreateConversation(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<CreateConversationRequest>()
+    val created = app.conversations.create(p.id, req)
+    app.hub.broadcast(created.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.created", jsonPayload(created), created.id)
+    respond(HttpStatusCode.Created, buildJsonObject { put("conversation", appJson.encodeToJsonElement(created)); put("room", appJson.encodeToJsonElement(created)) })
+}
+
+private suspend fun ApplicationCall.handleFavorites(app: ConvertApp) {
+    val p = auth(app)
+    val conv = app.conversations.favorites(p.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
+}
+
+private suspend fun ApplicationCall.handleUpdateConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val updated = app.conversations.update(id, p.id, receive<UpdateConversationRequest>())
+    app.hub.broadcast(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
+}
+
+private suspend fun ApplicationCall.handleDeleteConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.conversations.delete(id, p)
+    app.hub.broadcast(memberIds, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleClearConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val count = app.messages.clearConversation(id, p)
+    app.hub.broadcast(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "messages.cleared", buildJsonObject { put("conversationId", id.toString()); put("count", count) }, id.toString())
+    respond(buildJsonObject { put("success", true); put("deleted", count) })
+}
+
+private suspend fun ApplicationCall.handleJoinConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val conv = app.conversations.join(id, p.id)
+    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
+}
+
+private suspend fun ApplicationCall.handleLeaveConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val before = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.conversations.leave(id, p.id)
+    app.hub.broadcast(before, "conversation.left", buildJsonObject { put("conversationId", id.toString()); put("userId", p.id.toString()) }, id.toString())
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleAddMembers(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val conv = app.conversations.addMembers(id, p.id, receive<AddMembersRequest>())
+    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)) })
+}
+
+private suspend fun ApplicationCall.handleRemoveMember(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
+    val before = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.conversations.removeMember(id, p.id, target)
+    app.hub.broadcast(before, "conversation.member_removed", buildJsonObject { put("conversationId", id.toString()); put("userId", target.toString()) }, id.toString())
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleChangeMemberRole(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
+    val req = receive<UpdateMemberRequest>()
+    app.conversations.changeMemberRole(id, p.id, target, req.role)
+    app.hub.broadcast(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "conversation.updated", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleRead(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = runCatching { receive<ReadRequest>() }.getOrElse { ReadRequest() }
+    val messageId = req.messageId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+    val unread = app.messages.markRead(id, p.id, messageId)
+    val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.hub.broadcast(memberIds, "message.read", buildJsonObject {
+        put("conversationId", id.toString()); put("userId", p.id.toString()); req.messageId?.let { put("messageId", it) }
+    }, id.toString())
+    respond(buildJsonObject { put("success", true); put("unreadCount", unread) })
+}
+
+private suspend fun ApplicationCall.handleMuteConversation(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<MuteConversationRequest>()
+    app.conversations.setMuted(id, p.id, req.muted)
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handlePins(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    respond(buildJsonObject { put("messages", appJson.encodeToJsonElement(app.conversations.pinned(id, p.id))) })
+}
+
+private suspend fun ApplicationCall.handlePin(app: ConvertApp, pin: Boolean) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val conv = if (pin) {
+        val req = receive<PinRequest>()
+        app.conversations.pin(id, p.id, UUID.fromString(req.messageId), p.canPin)
+    } else {
+        val messageId = parameters["messageId"]?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        app.conversations.unpin(id, p.id, messageId, p.canPin)
+    }
+    app.hub.broadcast(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
+}
+
+private suspend fun ApplicationCall.handleListMessages(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val limit = request.queryParameters["limit"]?.toIntOrNull() ?: 50
+    val before = request.queryParameters["before"]?.takeIf { it.isNotBlank() }?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+    val page = app.messages.list(id, p.id, before, limit)
+    respond(buildJsonObject {
+        put("messages", appJson.encodeToJsonElement(page.messages)); put("hasMore", page.hasMore); page.nextBefore?.let { put("nextBefore", it) }
+    })
+}
+
+private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<SendMessageRequest>()
+    val clientId = req.clientId?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "clientId обязателен (UUID)")
+    val message = app.messages.send(
+        conversationId = id, senderId = p.id, clientId = clientId, rawContent = req.content, type = req.type,
+        replyToId = req.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() },
+        attachmentIds = req.attachmentIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, metadata = req.metadata,
+    )
+    val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.hub.broadcast(memberIds, "message.created", jsonPayload(message), id.toString())
+    respond(HttpStatusCode.Created, message)
+}
+
+private suspend fun ApplicationCall.handleEditMessage(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
+    val message = app.messages.edit(id, p.id, receive<EditMessageRequest>().content)
+    val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, UUID.fromString(message.conversationId)) }
+    app.hub.broadcast(memberIds, "message.updated", jsonPayload(message), message.conversationId)
+    respond(message)
+}
+
+private suspend fun ApplicationCall.handleDeleteMessage(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
+    val convId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
+    app.messages.delete(id, p)
+    if (convId != null) {
+        val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
+        app.hub.broadcast(memberIds, "message.deleted", buildJsonObject { put("id", id.toString()); put("conversationId", convId.toString()) }, convId.toString())
+    }
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleReaction(app: ConvertApp, add: Boolean) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
+    val emoji = if (add) receive<ReactionRequest>().emoji else java.net.URLDecoder.decode(parameters["emoji"] ?: "", Charsets.UTF_8)
+    if (add) app.messages.addReaction(id, p.id, emoji) else app.messages.removeReaction(id, p.id, emoji)
+    val convId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
+    if (convId != null) {
+        val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
+        app.hub.broadcast(memberIds, "message.reaction", buildJsonObject {
+            put("messageId", id.toString()); put("conversationId", convId.toString()); put("emoji", emoji); put("userId", p.id.toString()); put("added", add)
+        }, convId.toString())
+    }
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleSearchMessages(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val q = request.queryParameters["q"].orEmpty()
+    respond(buildJsonObject { put("messages", appJson.encodeToJsonElement(app.messages.search(id, p.id, q))) })
+}
+
+private suspend fun ApplicationCall.handleForward(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
+    val req = receive<ForwardRequest>()
+    val targets = req.conversationIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
+    val created = app.messages.forward(id, p.id, targets)
+    created.groupBy { it.conversationId }.forEach { (convId, list) ->
+        val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, UUID.fromString(convId)) }
+        list.forEach { app.hub.broadcast(memberIds, "message.created", jsonPayload(it), convId) }
+    }
+    respond(HttpStatusCode.Created, buildJsonObject { put("messages", appJson.encodeToJsonElement(created)) })
+}
+
+private suspend fun ApplicationCall.handleCreatePoll(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<CreatePollRequest>()
+    val message = app.messages.createPoll(id, p.id, req.question, req.options, req.anonymous)
+    val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.hub.broadcast(memberIds, "message.created", jsonPayload(message), id.toString())
+    respond(HttpStatusCode.Created, message)
+}
+
+private suspend fun ApplicationCall.handleGetPoll(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан опрос"))
+    val convId = app.db.readOnly { c ->
+        val cid = c.queryOne("select conversation_id from polls p join messages m on m.id = p.message_id where p.message_id = ?", id) { it.uuid("conversation_id") }
+            ?: throw ServiceException(404, "Опрос не найден")
+        app.messages.requireAccess(c, cid, p.id)
+        cid
+    }
+    val poll = app.db.readOnly { c -> app.messages.loadPoll(c, id, p.id) } ?: throw ServiceException(404, "Опрос не найден")
+    respond(buildJsonObject { put("poll", appJson.encodeToJsonElement(poll)) })
+}
+
+private suspend fun ApplicationCall.handleVote(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан опрос"))
+    val poll = app.messages.votePoll(id, p.id, receive<VoteRequest>().optionIndex)
+    respond(buildJsonObject { put("poll", appJson.encodeToJsonElement(poll)) })
+}
+
+// ---------------------------------------------------------------------------
+// Achievements
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleAchievements(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject {
+        put("userId", p.id.toString())
+        put("achievements", appJson.encodeToJsonElement(app.achievements.get(p.id)))
+        put("lastUpdated", Instant.now().toString())
+    })
+}
+
+private suspend fun ApplicationCall.handleAchievementProgress(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<AchievementProgressRequest>()
+    val dto = app.achievements.progress(p.id, req.achievementId, req.increment)
+    respond(buildJsonObject { put("achievement", appJson.encodeToJsonElement(dto)) })
+}
+
+private suspend fun ApplicationCall.handleAchievementUnlock(app: ConvertApp) {
+    val p = auth(app)
+    val achievementId = receive<AchievementUnlockRequest>().achievementId
+    val wasUnlocked = app.achievements.get(p.id)[achievementId]?.isUnlocked == true
+    val dto = app.achievements.unlock(p.id, achievementId)
+    respond(buildJsonObject { put("achievement", appJson.encodeToJsonElement(dto)); put("newUnlock", !wasUnlocked) })
+}
+
+private suspend fun ApplicationCall.handleAchievementStats(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.achievements.stats(p.id))
+}
+
+private suspend fun ApplicationCall.handleAchievementActivity(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.achievements.activity(p.id))
+}
+
+// ---------------------------------------------------------------------------
+// Calls
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleIncomingCalls(app: ConvertApp) {
+    val p = auth(app)
+    val list = app.calls.incoming(p.id).map { it.copy(livekitUrl = app.config.livekitUrl) }
+    respond(buildJsonObject { put("calls", appJson.encodeToJsonElement(list)) })
+}
+
+private suspend fun ApplicationCall.handleCallHistory(app: ConvertApp) {
+    val p = auth(app)
+    val convId = request.queryParameters["conversationId"]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "Не указан чат")
+    val list = app.calls.history(convId, p.id).map { it.copy(livekitUrl = app.config.livekitUrl) }
+    respond(buildJsonObject { put("calls", appJson.encodeToJsonElement(list)) })
+}
+
+private suspend fun ApplicationCall.handleStartCall(app: ConvertApp) {
+    val p = auth(app)
+    val convId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = runCatching { receive<StartCallRequest>() }.getOrElse { StartCallRequest() }
+    val call = app.calls.start(convId, p.id, req.kind).copy(livekitUrl = app.config.livekitUrl)
+    val invited = call.participants.filter { it.userId != p.id.toString() && it.state == "invited" }.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(invited, "call.incoming", jsonPayload(call), convId.toString())
+    val token = tokenFor(app, call, p)
+    respond(HttpStatusCode.Created, buildJsonObject {
+        put("call", appJson.encodeToJsonElement(call)); put("token", appJson.encodeToJsonElement(token))
+    })
+}
+
+private fun tokenFor(app: ConvertApp, call: CallDto, p: Principal): CallTokenDto {
+    val room = app.calls.roomName(UUID.fromString(call.id))
+    return CallTokenDto(
+        callId = call.id,
+        token = app.livekit.createJoinToken(p.id, p.user.displayName ?: p.user.username, room),
+        livekitUrl = app.config.livekitUrl,
+        roomName = room,
+    )
+}
+
+private suspend fun ApplicationCall.handleGetCall(app: ConvertApp) {
+    val p = auth(app)
+    val call = app.calls.get(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
+    respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
+}
+
+private suspend fun ApplicationCall.handleAcceptCall(app: ConvertApp) {
+    val p = auth(app)
+    val call = app.calls.accept(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
+    val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(recipients, "call.accepted", jsonPayload(call), call.conversationId)
+    respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)); put("token", appJson.encodeToJsonElement(app.calls.let { tokenFor(app, call, p) })) })
+}
+
+private suspend fun ApplicationCall.handleDeclineCall(app: ConvertApp) {
+    val p = auth(app)
+    val call = app.calls.decline(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
+    val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(recipients, if (call.status == "ended") "call.ended" else "call.declined", jsonPayload(call), call.conversationId)
+    respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
+}
+
+private suspend fun ApplicationCall.handleEndCall(app: ConvertApp) {
+    val p = auth(app)
+    val call = app.calls.end(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
+    val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(recipients, "call.ended", jsonPayload(call), call.conversationId)
+    respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
+}
+
+private suspend fun ApplicationCall.handleLeaveCall(app: ConvertApp) {
+    val p = auth(app)
+    val call = app.calls.markLeft(UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок")), p.id).copy(livekitUrl = app.config.livekitUrl)
+    val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(recipients, if (call.status == "ended") "call.ended" else "call.participant_left", jsonPayload(call), call.conversationId)
+    respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
+}
+
+private suspend fun ApplicationCall.handleCallToken(app: ConvertApp) {
+    val p = auth(app)
+    val callId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок"))
+    val call = app.calls.canJoinMedia(callId, p.id).copy(livekitUrl = app.config.livekitUrl)
+    val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+    app.hub.broadcast(recipients, "call.updated", jsonPayload(call), call.conversationId)
+    respond(tokenFor(app, call, p))
+}
+
+// ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleAdminListUsers(app: ConvertApp) {
+    auth(app).requireAdmin()
+    respond(buildJsonObject { put("users", appJson.encodeToJsonElement(app.users.adminList())) })
+}
+
+private suspend fun ApplicationCall.handleSetRole(app: ConvertApp) {
+    val p = auth(app)
+    val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    val updated = app.users.setRole(p, target, receive<UpdateRoleRequest>().role)
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(app.users.findById(target, p.id)!!)) })
+}
+
+private suspend fun ApplicationCall.handleBan(app: ConvertApp, ban: Boolean) {
+    val p = auth(app)
+    val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    val req = runCatching { receive<BanRequest>() }.getOrElse { BanRequest() }
+    val user = if (ban) app.users.ban(p, target, req.hours, req.reason) else app.users.unban(p, target)
+    app.hub.sendToUser(target, RealtimeEvent("user.updated", jsonPayload(user), null, Instant.now().toString()))
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(user)) })
+}
+
+private suspend fun ApplicationCall.handleMute(app: ConvertApp, mute: Boolean) {
+    val p = auth(app)
+    val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    val req = runCatching { receive<MuteRequest>() }.getOrElse { MuteRequest() }
+    val user = if (mute) app.users.mute(p, target, req.hours) else app.users.unmute(p, target)
+    app.hub.sendToUser(target, RealtimeEvent("user.updated", jsonPayload(user), null, Instant.now().toString()))
+    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(user)) })
+}
+
+private suspend fun ApplicationCall.handleDeleteUser(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
+    if (target == p.id) throw ServiceException(400, "Нельзя удалить собственный аккаунт")
+    app.users.deleteProfile(target, p.id)
+    runCatching { app.auth.adminDeleteUser(target) }
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleClearMessages(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val req = runCatching { receive<ClearMessagesRequest>() }.getOrElse { ClearMessagesRequest() }
+    if (!req.confirm) throw ServiceException(400, "Требуется confirm=true")
+    val count = app.db.tx { c ->
+        if (req.conversationId != null) {
+            val cid = UUID.fromString(req.conversationId)
+            c.exec("update messages set deleted_at = now(), deleted_by = ?, content = '' where conversation_id = ? and deleted_at is null", p.id, cid)
+        } else {
+            c.exec("update messages set deleted_at = now(), deleted_by = ?, content = '' where deleted_at is null", p.id)
+        }
+    }
+    app.hub.broadcastAll("messages.cleared", buildJsonObject { put("count", count); req.conversationId?.let { put("conversationId", it) } })
+    respond(buildJsonObject { put("success", true); put("deleted", count) })
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket realtime
+// ---------------------------------------------------------------------------
+
+private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertApp) {
+    val first = withTimeoutOrNull(10_000) { incoming.receive() } as? Frame.Text
+    if (first == null) { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "auth required")); return }
+    val authFrame = runCatching { appJson.parseToJsonElement(first.readText()).jsonObject }.getOrNull()
+    val token = authFrame?.get("token")?.jsonPrimitive?.contentOrNull
+    if (authFrame?.get("type")?.jsonPrimitive?.contentOrNull != "auth" || token.isNullOrBlank()) {
+        close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "auth required")); return
+    }
+    val authUser: AuthUser = app.auth.getUser(token) ?: run { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "invalid token")); return }
+    val profile = app.users.findById(authUser.id, authUser.id) ?: run {
+        app.db.tx { c -> app.users.findOrCreateForAuth(c, authUser.id, authUser.email, null, null, app.config.firstUserAdmin) }
+        app.users.findById(authUser.id, authUser.id)
+    } ?: run { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "profile missing")); return }
+    val uid = UUID.fromString(profile.id)
+    val handle = app.hub.register(uid, this)
+    app.users.touch(uid)
+    try {
+        send(Frame.Text(appJson.encodeToString(RealtimeEvent("hello", buildJsonObject {
+            put("userId", profile.id.toString())
+            put("online", appJson.encodeToJsonElement(app.hub.onlineUserIds().map { it.toString() }))
+        }, null, Instant.now().toString()))))
+        for (frame in incoming) {
+            if (frame !is Frame.Text) continue
+            val obj = runCatching { appJson.parseToJsonElement(frame.readText()).jsonObject }.getOrNull() ?: continue
+            when (obj["type"]?.jsonPrimitive?.contentOrNull) {
+                "ping" -> send(Frame.Text("""{"type":"pong"}"""))
+                "typing" -> {
+                    val conversationId = obj["conversationId"]?.jsonPrimitive?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: continue
+                    val typing = obj["typing"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                    val isMember = app.db.readOnly { c -> app.messages.membership(c, conversationId, uid) != null }
+                    if (isMember) {
+                        val recipients = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }.filter { it != uid }
+                        app.hub.broadcast(recipients, "typing", buildJsonObject {
+                            put("conversationId", conversationId.toString()); put("userId", profile.id.toString()); put("typing", typing)
+                        }, conversationId.toString())
+                    }
+                }
+                "presence" -> app.hub.broadcastAll("presence", buildJsonObject {
+                    put("userId", profile.id.toString()); put("online", app.hub.isOnline(uid))
+                })
+            }
+        }
+    } finally {
+        app.hub.unregister(uid, handle)
+        runCatching { app.users.touch(uid) }
+        runCatching { app.hub.broadcastAll("presence", buildJsonObject { put("userId", profile.id.toString()); put("online", false) }) }
+    }
+}
+
+// Caching wrapper for token -> user lookups, avoiding a GoTrue round trip on every API request.
+class CachingAuthGateway(private val delegate: AuthGateway, private val ttlSeconds: Long = 30) : AuthGateway by delegate {
+    private data class Entry(val user: AuthUser, val expiresAt: Long)
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+
+    override suspend fun getUser(accessToken: String): AuthUser? {
+        val now = System.currentTimeMillis()
+        cache[accessToken]?.let { if (it.expiresAt > now) return it.user else cache.remove(accessToken) }
+        val user = delegate.getUser(accessToken) ?: return null
+        cache[accessToken] = Entry(user, now + ttlSeconds * 1000)
+        if (cache.size > 5000) cache.entries.removeIf { it.value.expiresAt <= now }
+        return user
+    }
+
+    override suspend fun signOut(accessToken: String) {
+        cache.remove(accessToken)
+        delegate.signOut(accessToken)
+    }
+}
+
+@Suppress("unused")
+private fun unusedUuid(u: UUID) = u
+
+private inline fun <reified T> jsonPayload(value: T): JsonObject = appJson.encodeToJsonElement(value).jsonObject

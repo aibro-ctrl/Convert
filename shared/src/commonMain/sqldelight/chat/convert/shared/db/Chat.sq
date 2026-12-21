@@ -1,0 +1,58 @@
+-- Offline cache for Convert 2.0 clients. The server remains the source of truth.
+
+CREATE TABLE conversation_cache (
+    id TEXT NOT NULL PRIMARY KEY,
+    type TEXT NOT NULL,
+    name TEXT,
+    avatar_url TEXT,
+    last_message_text TEXT,
+    last_message_at TEXT,
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    is_muted INTEGER NOT NULL DEFAULT 0,
+    is_favorites INTEGER NOT NULL DEFAULT 0,
+    payload TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE message_cache (
+    id TEXT NOT NULL PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    sender_id TEXT,
+    content TEXT NOT NULL,
+    type TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    reply_to_preview TEXT,
+    payload TEXT NOT NULL
+);
+
+CREATE INDEX message_cache_conversation_idx ON message_cache(conversation_id, created_at);
+
+upsertConversation:
+INSERT OR REPLACE INTO conversation_cache(id, type, name, avatar_url, last_message_text, last_message_at, unread_count, is_muted, is_favorites, payload, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteConversation:
+DELETE FROM conversation_cache WHERE id = ?;
+
+selectConversations:
+SELECT payload FROM conversation_cache ORDER BY coalesce(last_message_at, '') DESC;
+
+clearConversations:
+DELETE FROM conversation_cache;
+
+upsertMessage:
+INSERT OR REPLACE INTO message_cache(id, conversation_id, sender_id, content, type, created_at, reply_to_preview, payload)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteMessage:
+DELETE FROM message_cache WHERE id = ?;
+
+selectMessages:
+SELECT payload FROM message_cache WHERE conversation_id = ? ORDER BY created_at ASC;
+
+clearMessages:
+DELETE FROM message_cache;
+
+clearAll:
+DELETE FROM message_cache;
+DELETE FROM conversation_cache;

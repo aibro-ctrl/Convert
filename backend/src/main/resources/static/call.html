@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Convert Call</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: #0b1020; color: #eef2ff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    #app { display: flex; flex-direction: column; height: 100%; }
+    header { padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; background: #111831; border-bottom: 1px solid #1f2a4a; }
+    header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+    #status { font-size: 12px; color: #93a4c8; }
+    #grid { flex: 1; display: grid; gap: 8px; padding: 8px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); align-content: center; overflow: auto; }
+    .tile { position: relative; background: #111831; border-radius: 14px; overflow: hidden; min-height: 180px; display: flex; align-items: center; justify-content: center; border: 1px solid #1f2a4a; }
+    .tile video { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; }
+    .tile .avatar { width: 72px; height: 72px; border-radius: 50%; background: #2a3a66; display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; }
+    .tile .name { position: absolute; left: 10px; bottom: 8px; background: rgba(0,0,0,.55); padding: 3px 9px; border-radius: 8px; font-size: 12px; z-index: 2; }
+    .tile.audio-only video { display: none; }
+    #controls { padding: 12px 14px calc(14px + env(safe-area-inset-bottom)); background: #111831; border-top: 1px solid #1f2a4a; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+    button, select { background: #24335c; color: #eef2ff; border: 1px solid #35477a; border-radius: 10px; padding: 10px 14px; font-size: 14px; cursor: pointer; }
+    button:hover { background: #2d4073; }
+    button.off { background: #6b2230; border-color: #8d2c3e; }
+    button.leave { background: #c0392b; border-color: #e15545; font-weight: 600; }
+    #devices { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; width: 100%; }
+    select { max-width: 240px; }
+    #error { display: none; margin: 12px; padding: 12px; border-radius: 10px; background: #4a1f23; color: #ffd7d7; white-space: pre-wrap; }
+    #loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #0b1020; z-index: 10; font-size: 14px; color: #93a4c8; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 id="title">Звонок Convert</h1>
+    <span id="status">Подключение…</span>
+  </header>
+  <div style="position:relative; flex:1; display:flex; flex-direction:column; min-height:0;">
+    <div id="loading">Подключение к звонку…</div>
+    <div id="error"></div>
+    <div id="grid"></div>
+  </div>
+  <div id="controls">
+    <button id="micBtn" type="button">🎤 Микрофон</button>
+    <button id="camBtn" type="button">📷 Камера</button>
+    <button id="switchBtn" type="button">🔄 Сменить камеру</button>
+    <button id="leaveBtn" type="button" class="leave">Завершить</button>
+    <div id="devices">
+      <select id="audioInput" title="Микрофон"></select>
+      <select id="videoInput" title="Камера"></select>
+    </div>
+  </div>
+</div>
+<script type="module">
+import { Room, RoomEvent, Track, VideoPresets } from '/call/livekit-client.esm.mjs';
+
+const params = new URLSearchParams(location.hash.slice(1));
+const url = params.get('url') || '';
+const token = params.get('token') || '';
+const kind = params.get('kind') || 'audio';
+const title = params.get('title') || 'Звонок Convert';
+const isVideo = kind === 'video';
+
+const $ = (id) => document.getElementById(id);
+const grid = $('grid');
+const statusEl = $('status');
+const errorEl = $('error');
+const loadingEl = $('loading');
+$('title').textContent = title;
+$('camBtn').classList.toggle('hidden', !isVideo);
+$('switchBtn').classList.toggle('hidden', !isVideo);
+$('videoInput').classList.toggle('hidden', !isVideo);
+
+const tiles = new Map();
+let room;
+let micEnabled = true;
+let camEnabled = isVideo;
+let videoDevices = [];
+let videoDeviceIndex = 0;
+let ended = false;
+
+function showError(message) {
+  errorEl.textContent = message;
+  errorEl.style.display = 'block';
+  loadingEl.classList.add('hidden');
+}
+
+function initials(name) {
+  return (name || '?').trim().split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase();
+}
+
+function ensureTile(identity, name, isLocal) {
+  let tile = tiles.get(identity);
+  if (!tile) {
+    tile = document.createElement('div');
+    tile.className = 'tile audio-only';
+    const avatar = document.createElement('div');
+    avatar.className = 'avatar';
+    avatar.textContent = initials(name);
+    const video = document.createElement('video');
+    video.autoplay = true;
+    video.playsInline = true;
+    if (isLocal) video.muted = true;
+    const label = document.createElement('div');
+    label.className = 'name';
+    label.textContent = (name || identity) + (isLocal ? ' (вы)' : '');
+    tile.append(avatar, video, label);
+    grid.appendChild(tile);
+    tiles.set(identity, { tile, video, audio: null });
+  }
+  return tiles.get(identity);
+}
+
+function attachTrack(track, participant, isLocal) {
+  const tile = ensureTile(participant.identity, participant.name || participant.identity, isLocal);
+  const kind = track.kind;
+  if (kind === 'video') {
+    tile.tile.classList.remove('audio-only');
+    track.attach(tile.video);
+  } else if (kind === 'audio' && !isLocal) {
+    let audio = tile.audio;
+    if (!audio) {
+      audio = document.createElement('audio');
+      audio.autoplay = true;
+      tile.tile.appendChild(audio);
+      tile.audio = audio;
+    }
+    track.attach(audio);
+  }
+}
+
+function detachTrack(track, participant) {
+  const tile = tiles.get(participant.identity);
+  if (tile) track.detach(tile.video);
+}
+
+function removeParticipant(participant) {
+  const tile = tiles.get(participant.identity);
+  if (tile) {
+    tile.tile.remove();
+    tiles.delete(participant.identity);
+  }
+}
+
+function endCall() {
+  if (ended) return;
+  ended = true;
+  try { room?.disconnect(); } catch (_) {}
+  document.title = 'CONVERT_CALL_ENDED';
+  window.location.href = 'convert-call://ended';
+}
+
+function updateButtons() {
+  $('micBtn').classList.toggle('off', !micEnabled);
+  $('micBtn').textContent = micEnabled ? '🎤 Микрофон' : '🔇 Микрофон выкл.';
+  $('camBtn').classList.toggle('off', !camEnabled);
+  $('camBtn').textContent = camEnabled ? '📷 Камера' : '📷 Камера выкл.';
+}
+
+async function refreshDevices() {
+  try {
+    if (!room) return;
+    const cams = await Room.getLocalDevices('videoinput');
+    videoDevices = cams;
+    const videoSelect = $('videoInput');
+    videoSelect.innerHTML = '';
+    cams.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId; o.textContent = d.label || `Камера ${i + 1}`;
+      videoSelect.appendChild(o);
+    });
+    if (cams.some(c => c.deviceId === room.localParticipant?.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack?.getSettings()?.deviceId)) {
+      videoSelect.value = room.localParticipant.getTrackPublication(Track.Source.Camera)?.track?.mediaStreamTrack?.getSettings()?.deviceId || '';
+    }
+    const mics = await Room.getLocalDevices('audioinput');
+    const micSelect = $('audioInput');
+    micSelect.innerHTML = '';
+    mics.forEach((d, i) => {
+      const o = document.createElement('option');
+      o.value = d.deviceId; o.textContent = d.label || `Микрофон ${i + 1}`;
+      micSelect.appendChild(o);
+    });
+  } catch (e) {
+    console.warn('devices', e);
+  }
+}
+
+async function connect() {
+  if (!url || !token) { showError('Не переданы параметры подключения к звонку.'); return; }
+  room = new Room({ adaptiveStream: true, dynacast: true, videoCaptureDefaults: { resolution: VideoPresets.h720.resolution } });
+  room.on(RoomEvent.Connected, () => {
+    statusEl.textContent = 'Подключено';
+    loadingEl.classList.add('hidden');
+    refreshDevices();
+  });
+  room.on(RoomEvent.Reconnecting, () => { statusEl.textContent = 'Переподключение…'; });
+  room.on(RoomEvent.Reconnected, () => { statusEl.textContent = 'Подключено'; });
+  room.on(RoomEvent.Disconnected, () => {
+    statusEl.textContent = 'Звонок завершён';
+    if (!ended) endCall();
+  });
+  room.on(RoomEvent.ParticipantConnected, (p) => { ensureTile(p.identity, p.name || p.identity, false); });
+  room.on(RoomEvent.ParticipantDisconnected, (p) => removeParticipant(p));
+  room.on(RoomEvent.TrackSubscribed, (track, pub, p) => attachTrack(track, p, false));
+  room.on(RoomEvent.TrackUnsubscribed, (track, pub, p) => detachTrack(track, p));
+  room.on(RoomEvent.LocalTrackPublished, (pub, p) => { if (pub.track) attachTrack(pub.track, p, true); });
+  room.on(RoomEvent.LocalTrackUnpublished, (pub, p) => { if (pub.track) pub.track.detach(); });
+  room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+    const ids = new Set(speakers.map(s => s.identity));
+    tiles.forEach((tile, id) => tile.tile.style.outline = ids.has(id) ? '2px solid #4ade80' : 'none');
+  });
+
+  await room.connect(url, token);
+  ensureTile(room.localParticipant.identity, room.localParticipant.name || 'Вы', true);
+  try {
+    await room.localParticipant.setMicrophoneEnabled(true);
+    micEnabled = true;
+  } catch (e) {
+    micEnabled = false;
+    showError('Нет доступа к микрофону. Разрешите использование микрофона в настройках устройства.\n' + (e?.message || ''));
+  }
+  if (isVideo) {
+    try {
+      await room.localParticipant.setCameraEnabled(true);
+      camEnabled = true;
+    } catch (e) {
+      camEnabled = false;
+      showError('Нет доступа к камере. Разрешите использование камеры в настройках устройства.\n' + (e?.message || ''));
+    }
+  }
+  updateButtons();
+}
+
+$('micBtn').addEventListener('click', async () => {
+  try { micEnabled = !micEnabled; await room?.localParticipant.setMicrophoneEnabled(micEnabled); } catch (e) { showError('Не удалось переключить микрофон: ' + (e?.message || e)); }
+  updateButtons();
+});
+$('camBtn').addEventListener('click', async () => {
+  try { camEnabled = !camEnabled; await room?.localParticipant.setCameraEnabled(camEnabled); } catch (e) { showError('Не удалось переключить камеру: ' + (e?.message || e)); }
+  updateButtons();
+});
+$('switchBtn').addEventListener('click', async () => {
+  if (!videoDevices.length) await refreshDevices();
+  if (videoDevices.length < 2) return;
+  videoDeviceIndex = (videoDeviceIndex + 1) % videoDevices.length;
+  try { await room?.switchActiveDevice('videoinput', videoDevices[videoDeviceIndex].deviceId); $('videoInput').value = videoDevices[videoDeviceIndex].deviceId; }
+  catch (e) { showError('Не удалось переключить камеру: ' + (e?.message || e)); }
+});
+$('videoInput').addEventListener('change', async (e) => {
+  try { await room?.switchActiveDevice('videoinput', e.target.value); } catch (err) { showError('Не удалось выбрать камеру: ' + (err?.message || err)); }
+});
+$('audioInput').addEventListener('change', async (e) => {
+  try { await room?.switchActiveDevice('audioinput', e.target.value); } catch (err) { showError('Не удалось выбрать микрофон: ' + (err?.message || err)); }
+});
+$('leaveBtn').addEventListener('click', endCall);
+window.addEventListener('beforeunload', () => { try { room?.disconnect(); } catch (_) {} });
+
+connect().catch((e) => {
+  console.error(e);
+  showError('Не удалось подключиться к звонку. Проверьте разрешения и соединение.\n' + (e?.message || e));
+});
+</script>
+</body>
+</html>

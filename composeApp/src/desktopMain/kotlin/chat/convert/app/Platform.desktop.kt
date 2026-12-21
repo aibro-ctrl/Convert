@@ -1,0 +1,205 @@
+package chat.convert.app
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import chat.convert.shared.db.ConvertDatabase
+import chat.convert.shared.network.convertJson
+import chat.convert.shared.storage.ChatCache
+import chat.convert.shared.storage.SessionStore
+import chat.convert.shared.storage.StoredSession
+import com.multiplatform.webview.web.WebView
+import com.multiplatform.webview.web.rememberWebViewState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.awt.Desktop
+import java.awt.SystemTray
+import java.awt.TrayIcon
+import java.awt.image.BufferedImage
+import java.io.File
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
+import javax.imageio.ImageIO
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
+
+actual object PlatformInfo {
+    actual val platform: String = "windows"
+    actual val deviceName: String = System.getenv("COMPUTERNAME") ?: System.getProperty("user.name", "Windows PC")
+    actual val version: String = "2.0.0"
+    actual val defaultBaseUrl: String = System.getenv("CONVERT_API_URL")?.takeIf { it.isNotBlank() } ?: "http://localhost:8080"
+}
+
+private fun convertHome(): Path {
+    val dir = Path.of(System.getProperty("user.home"), ".convert")
+    Files.createDirectories(dir)
+    return dir
+}
+
+private class DesktopSessionStore : SessionStore {
+    private val file = convertHome().resolve("session.json")
+
+    override fun load(): StoredSession? = runCatching {
+        if (!Files.exists(file)) null else convertJson.decodeFromString(StoredSession.serializer(), Files.readString(file))
+    }.getOrNull()
+
+    override fun save(session: StoredSession) {
+        Files.writeString(file, convertJson.encodeToString(StoredSession.serializer(), session))
+        runCatching {
+            Files.setPosixFilePermissions(file, setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+        }
+    }
+
+    override fun clear() {
+        runCatching { Files.deleteIfExists(file) }
+    }
+}
+
+@Composable
+actual fun rememberPlatformServices(): PlatformServices = remember {
+    val dbFile = convertHome().resolve("convert.db").toFile()
+    val isNew = !dbFile.exists()
+    val driver = JdbcSqliteDriver("jdbc:sqlite:${dbFile.absolutePath}")
+    if (isNew) ConvertDatabase.Schema.create(driver)
+    PlatformBridge.init()
+    PlatformServices(
+        sessionStore = DesktopSessionStore(),
+        cache = ChatCache(driver),
+        defaultBaseUrl = PlatformInfo.defaultBaseUrl,
+    )
+}
+
+private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    "mp4" -> "video/mp4"
+    "webm" -> "video/webm"
+    "mov" -> "video/quicktime"
+    "mp3" -> "audio/mpeg"
+    "ogg" -> "audio/ogg"
+    "wav" -> "audio/wav"
+    "m4a" -> "audio/mp4"
+    "pdf" -> "application/pdf"
+    "txt" -> "text/plain"
+    "zip" -> "application/zip"
+    "doc" -> "application/msword"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else -> "application/octet-stream"
+}
+
+@Composable
+actual fun rememberFilePicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
+    val scope = rememberCoroutineScope()
+    return {
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    val chooser = JFileChooser().apply {
+                        dialogTitle = "Выберите файл для отправки"
+                        fileSelectionMode = JFileChooser.FILES_ONLY
+                        isMultiSelectionEnabled = false
+                        addChoosableFileFilter(FileNameExtensionFilter("Изображения, видео, аудио и документы", "jpg", "jpeg", "png", "gif", "webp", "mp4", "webm", "mov", "mp3", "ogg", "wav", "m4a", "pdf", "txt", "zip", "doc", "docx", "xlsx"))
+                    }
+                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                        val file = chooser.selectedFile
+                        if (file.length() > 50L * 1024 * 1024) error("Файл больше 50 МБ")
+                        PickedFile(file.name, file.readBytes(), guessMime(file.name))
+                    } else null
+                }.getOrNull()
+            }
+            onPicked(picked)
+        }
+    }
+}
+
+@Composable
+actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
+    val state = rememberWebViewState(url = url)
+    Box(modifier = Modifier.fillMaxSize()) {
+        WebView(state = state, modifier = Modifier.fillMaxSize())
+        Button(
+            onClick = onEnded,
+            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC0392B), contentColor = Color.White),
+        ) { Text("Завершить звонок") }
+    }
+}
+
+actual object PlatformBridge {
+    private var trayIcon: TrayIcon? = null
+
+    fun init() {
+        if (trayIcon != null || !SystemTray.isSupported()) return
+        runCatching {
+            val image = BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB)
+            val g = image.createGraphics()
+            g.color = java.awt.Color(63, 91, 217)
+            g.fillRoundRect(0, 0, 16, 16, 5, 5)
+            g.color = java.awt.Color.WHITE
+            g.drawString("C", 4, 12)
+            g.dispose()
+            val icon = TrayIcon(image, "Convert")
+            icon.isImageAutoSize = true
+            SystemTray.getSystemTray().add(icon)
+            trayIcon = icon
+        }
+    }
+
+    actual fun notify(title: String, body: String) {
+        runCatching { trayIcon?.displayMessage(title, body, TrayIcon.MessageType.INFO) }
+    }
+
+    actual fun openUrl(url: String) {
+        runCatching {
+            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                Desktop.getDesktop().browse(URI(url))
+            }
+        }
+    }
+
+    actual fun setAutostart(enabled: Boolean): Boolean {
+        val os = System.getProperty("os.name", "").lowercase()
+        if (!os.contains("win")) return false
+        return runCatching {
+            if (enabled) {
+                val exe = ProcessHandle.current().info().command().orElse("")
+                if (exe.isBlank()) return false
+                val process = ProcessBuilder(
+                    "reg", "add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    "/v", "Convert", "/t", "REG_SZ", "/d", "\"$exe\" --minimized", "/f",
+                ).redirectErrorStream(true).start()
+                process.waitFor() == 0
+            } else {
+                val process = ProcessBuilder(
+                    "reg", "delete", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    "/v", "Convert", "/f",
+                ).redirectErrorStream(true).start()
+                process.waitFor() == 0
+            }
+        }.getOrDefault(false)
+    }
+
+    actual fun setUnreadBadge(count: Int) {
+        // Tray tooltip is the portable Windows badge without native WinRT dependencies.
+        runCatching { trayIcon?.toolTip = if (count > 0) "Convert — $count новых" else "Convert" }
+    }
+
+    actual fun pushToken(): String? = null
+}

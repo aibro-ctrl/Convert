@@ -1,0 +1,374 @@
+package chat.convert.shared.network
+
+import chat.convert.shared.model.*
+import chat.convert.shared.storage.SessionStore
+import chat.convert.shared.storage.StoredSession
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.request.*
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+@Serializable private data class RegisterBody(val email: String, val password: String, val username: String, val displayName: String? = null)
+@Serializable private data class LoginBody(val email: String, val password: String)
+@Serializable private data class RefreshBody(val refreshToken: String? = null, val refresh_token: String? = null)
+@Serializable private data class RecoverBody(val email: String)
+@Serializable private data class ResetBody(val accessToken: String, val newPassword: String)
+@Serializable private data class ChangePasswordBody(val currentPassword: String, val newPassword: String)
+@Serializable private data class ChangeEmailBody(val newEmail: String, val password: String)
+@Serializable private data class UpdateProfileBody(
+    val displayName: String? = null,
+    val statusText: String? = null,
+    val avatarUrl: String? = null,
+    val privacyLastSeen: String? = null,
+    val privacyReadReceipts: Boolean? = null,
+    val privacyProfile: String? = null,
+    val settings: JsonObject? = null,
+)
+@Serializable private data class CreateConversationBody(val type: String, val name: String? = null, val description: String? = null, val memberId: String? = null, val memberIds: List<String> = emptyList())
+@Serializable private data class UpdateConversationBody(val name: String? = null, val description: String? = null, val avatarUrl: String? = null)
+@Serializable private data class AddMembersBody(val userIds: List<String>)
+@Serializable private data class UpdateRoleBody(val role: String)
+@Serializable private data class MemberRoleBody(val role: String)
+@Serializable private data class ReadBody(val messageId: String? = null)
+@Serializable private data class MuteBody(val muted: Boolean)
+@Serializable private data class SendMessageBody(
+    val clientId: String,
+    val content: String,
+    val type: String = "text",
+    val replyToId: String? = null,
+    val attachmentIds: List<String> = emptyList(),
+    val metadata: JsonObject? = null,
+)
+@Serializable private data class EditMessageBody(val content: String)
+@Serializable private data class ReactionBody(val emoji: String)
+@Serializable private data class ForwardBody(val conversationIds: List<String>)
+@Serializable private data class PinBody(val messageId: String)
+@Serializable private data class CreatePollBody(val question: String, val options: List<String>, val anonymous: Boolean = false)
+@Serializable private data class VoteBody(val optionIndex: Int)
+@Serializable private data class DeviceBody(val platform: String, val deviceName: String? = null, val pushToken: String? = null)
+@Serializable private data class StartCallBody(val kind: String = "audio")
+@Serializable private data class BanBody(val hours: Int? = null, val reason: String? = null)
+@Serializable private data class MuteUserBody(val hours: Int? = null)
+@Serializable private data class ProgressBody(val achievementId: String, val increment: Int = 1)
+@Serializable private data class UnlockBody(val achievementId: String)
+@Serializable private data class ClearBody(val conversationId: String? = null, val confirm: Boolean = true)
+@Serializable private data class FriendsBody(val friends: List<User> = emptyList())
+
+class ConvertApi(
+    private val http: HttpClient,
+    initialBaseUrl: String,
+    private val sessionStore: SessionStore,
+) {
+    var baseUrl: String = normalizeBaseUrl(initialBaseUrl)
+        private set
+    var accessToken: String? = sessionStore.load()?.accessToken?.takeIf { it.isNotBlank() }
+        private set
+    var refreshToken: String? = sessionStore.load()?.refreshToken
+        private set
+    var userId: String? = sessionStore.load()?.userId
+        private set
+    var onSessionChanged: ((StoredSession?) -> Unit)? = null
+    private var refreshMutex: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()
+
+    fun currentAccessToken(): String? = accessToken
+    fun isLoggedIn(): Boolean = !accessToken.isNullOrBlank()
+
+    fun updateBaseUrl(url: String) {
+        baseUrl = normalizeBaseUrl(url)
+    }
+
+    fun restoreSession(): StoredSession? = sessionStore.load()?.also {
+        accessToken = it.accessToken.takeIf { t -> t.isNotBlank() }
+        refreshToken = it.refreshToken
+        userId = it.userId
+        if (it.baseUrl.isNotBlank()) baseUrl = normalizeBaseUrl(it.baseUrl)
+    }
+
+    fun clearSession() {
+        accessToken = null
+        refreshToken = null
+        userId = null
+        sessionStore.clear()
+        onSessionChanged?.invoke(null)
+    }
+
+    private fun applyAuth(response: AuthResponse) {
+        accessToken = response.accessToken
+        refreshToken = response.refreshToken
+        userId = response.user.id
+        val stored = StoredSession(baseUrl, response.accessToken, response.refreshToken, response.user.id, response.user.username)
+        sessionStore.save(stored)
+        onSessionChanged?.invoke(stored)
+    }
+
+    private fun apiUrl(path: String): String = baseUrl.trimEnd('/') + "/api/v1" + path
+
+    private suspend fun parseError(response: HttpResponse): ApiException {
+        val text = runCatching { response.bodyAsText() }.getOrDefault("")
+        val parsed = runCatching { convertJson.decodeFromString<ApiError>(text) }.getOrNull()
+        return ApiException(response.status.value, parsed?.error ?: "Ошибка сервера (${response.status.value})", parsed?.code)
+    }
+
+    suspend fun refreshAccessToken(): Boolean {
+        refreshMutex.lock()
+        try {
+            val token = refreshToken ?: return false
+            val response = http.post(apiUrl("/auth/refresh")) {
+                contentType(ContentType.Application.Json)
+                setBody(RefreshBody(refreshToken = token))
+            }
+            if (!response.status.isSuccess()) return false
+            val auth = response.body<AuthResponse>()
+            if (auth.accessToken.isBlank()) return false
+            applyAuth(auth)
+            return true
+        } catch (e: Exception) {
+            return false
+        } finally {
+            refreshMutex.unlock()
+        }
+    }
+
+    private suspend inline fun <reified B, reified T> send(method: HttpMethod, path: String, body: B?, retryOn401: Boolean = true): T {
+        var attempt = 0
+        while (true) {
+            val response = http.request(apiUrl(path)) {
+                this.method = method
+                accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                if (body != null) {
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+            }
+            if (response.status == HttpStatusCode.Unauthorized && retryOn401 && attempt == 0 && refreshToken != null) {
+                attempt++
+                if (refreshAccessToken()) continue
+            }
+            if (!response.status.isSuccess()) throw parseError(response)
+            return response.body()
+        }
+    }
+
+    private suspend inline fun <reified T> get(path: String): T = send<Unit, T>(HttpMethod.Get, path, null)
+    private suspend inline fun <reified T> post(path: String): T = send<Unit, T>(HttpMethod.Post, path, null)
+    private suspend inline fun <reified B, reified T> post(path: String, body: B): T = send(HttpMethod.Post, path, body)
+    private suspend inline fun <reified T> patch(path: String): T = send<Unit, T>(HttpMethod.Patch, path, null)
+    private suspend inline fun <reified B, reified T> patch(path: String, body: B): T = send(HttpMethod.Patch, path, body)
+    private suspend inline fun <reified T> delete(path: String): T = send<Unit, T>(HttpMethod.Delete, path, null)
+
+    // ---- auth ----
+    suspend fun register(email: String, password: String, username: String, displayName: String? = null): AuthResponse {
+        val auth: AuthResponse = send(HttpMethod.Post, "/auth/register", RegisterBody(email.trim(), password, username.trim(), displayName?.trim()?.takeIf { it.isNotBlank() }), retryOn401 = false)
+        if (!auth.emailConfirmationRequired) applyAuth(auth)
+        return auth
+    }
+
+    suspend fun login(email: String, password: String): AuthResponse {
+        val auth: AuthResponse = send(HttpMethod.Post, "/auth/login", LoginBody(email.trim(), password), retryOn401 = false)
+        applyAuth(auth)
+        return auth
+    }
+
+    suspend fun me(): User = get<UserResponse>("/auth/me").user
+    suspend fun logout() {
+        runCatching { post<SimpleResponse>("/auth/logout") }
+        clearSession()
+    }
+    suspend fun activity(): SimpleResponse = post("/auth/activity")
+    suspend fun recover(email: String): SimpleResponse = send(HttpMethod.Post, "/auth/recover", RecoverBody(email.trim()), retryOn401 = false)
+    suspend fun resetPassword(accessToken: String, newPassword: String): SimpleResponse = send(HttpMethod.Post, "/auth/reset-password", ResetBody(accessToken, newPassword), retryOn401 = false)
+    suspend fun changePassword(currentPassword: String, newPassword: String): SimpleResponse = send(HttpMethod.Post, "/auth/change-password", ChangePasswordBody(currentPassword, newPassword))
+    suspend fun changeEmail(newEmail: String, password: String): User = send<ChangeEmailBody, UserResponse>(HttpMethod.Post, "/auth/change-email", ChangeEmailBody(newEmail, password)).user
+
+    // ---- users ----
+    suspend fun searchUsers(query: String): List<User> = get<UsersResponse>("/users/search?q=${query.encodeURLParameter()}").users
+    suspend fun getUser(id: String): User = get<UserResponse>("/users/$id").user
+    suspend fun updateProfile(
+        displayName: String? = null,
+        statusText: String? = null,
+        avatarUrl: String? = null,
+        privacyLastSeen: String? = null,
+        privacyReadReceipts: Boolean? = null,
+        privacyProfile: String? = null,
+    ): User = send<UpdateProfileBody, UserResponse>(HttpMethod.Patch, "/users/me", UpdateProfileBody(displayName, statusText, avatarUrl, privacyLastSeen, privacyReadReceipts, privacyProfile)).user
+    suspend fun blockedUsers(): List<User> = get<UsersResponse>("/users/me/blocked").users
+    suspend fun blockUser(id: String): SimpleResponse = post("/users/$id/block")
+    suspend fun unblockUser(id: String): SimpleResponse = delete("/users/$id/block")
+    suspend fun friends(): List<User> = get<FriendsBody>("/users/friends").friends
+    suspend fun removeFriend(id: String): SimpleResponse = delete("/users/friends/$id")
+    suspend fun sendFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id")
+    suspend fun acceptFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id/accept")
+    suspend fun rejectFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id/reject")
+    suspend fun incomingFriendRequests(): List<User> {
+        val response: JsonObject = get("/friends/requests")
+        val requests = response["requests"] ?: return emptyList()
+        return convertJson.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(User.serializer()), requests)
+    }
+
+    suspend fun updateAvatar(bytes: ByteArray, fileName: String, contentType: String): Pair<User, String> {
+        val response = uploadBytes("/users/me/avatar", bytes, fileName, contentType)
+        val obj = convertJson.parseToJsonElement(response) as JsonObject
+        val user = obj["user"]?.let { convertJson.decodeFromJsonElement(User.serializer(), it) }
+        val avatarUrl = (obj["avatarUrl"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: user?.avatarUrl ?: ""
+        return (user ?: me()) to avatarUrl
+    }
+
+    // ---- conversations ----
+    suspend fun conversations(type: String? = null): List<Conversation> {
+        val suffix = if (type.isNullOrBlank()) "" else "?type=${type.encodeURLParameter()}"
+        return get<ConversationsResponse>("/conversations$suffix").conversations
+    }
+    suspend fun conversation(id: String): Conversation = get<ConversationResponse>("/conversations/$id").conversation
+    suspend fun createConversation(type: String, name: String? = null, description: String? = null, memberId: String? = null, memberIds: List<String> = emptyList()): Conversation =
+        send<CreateConversationBody, ConversationResponse>(HttpMethod.Post, "/conversations", CreateConversationBody(type, name, description, memberId, memberIds)).conversation
+    suspend fun directConversation(userId: String): Conversation = createConversation("direct", memberId = userId)
+    suspend fun favorites(): Conversation = post<ConversationResponse>("/conversations/favorites").conversation
+    suspend fun updateConversation(id: String, name: String? = null, description: String? = null): Conversation =
+        send<UpdateConversationBody, ConversationResponse>(HttpMethod.Patch, "/conversations/$id", UpdateConversationBody(name, description)).conversation
+    suspend fun deleteConversation(id: String): SimpleResponse = delete("/conversations/$id")
+    suspend fun joinConversation(id: String): Conversation = post<ConversationResponse>("/conversations/$id/join").conversation
+    suspend fun leaveConversation(id: String): SimpleResponse = post("/conversations/$id/leave")
+    suspend fun addMembers(id: String, userIds: List<String>): Conversation = send<AddMembersBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/members", AddMembersBody(userIds)).conversation
+    suspend fun removeMember(id: String, userId: String): SimpleResponse = delete("/conversations/$id/members/$userId")
+    suspend fun changeMemberRole(id: String, userId: String, role: String): SimpleResponse = send(HttpMethod.Patch, "/conversations/$id/members/$userId", MemberRoleBody(role))
+    suspend fun markRead(id: String, messageId: String? = null): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/read", ReadBody(messageId))
+    suspend fun setMuted(id: String, muted: Boolean): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/mute", MuteBody(muted))
+    suspend fun pinnedMessages(id: String): List<Message> = get<MessagesResponse>("/conversations/$id/pins").messages
+    suspend fun pinMessage(id: String, messageId: String): Conversation = send<PinBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/pin", PinBody(messageId)).conversation
+    suspend fun unpinMessage(id: String, messageId: String? = null): Conversation = if (messageId == null) delete<ConversationResponse>("/conversations/$id/pin").conversation else delete<ConversationResponse>("/conversations/$id/pin/$messageId").conversation
+
+    // ---- messages ----
+    suspend fun messages(conversationId: String, limit: Int = 50, before: String? = null): MessagesPage {
+        val query = buildString {
+            append("?limit=$limit")
+            if (before != null) append("&before=${before.encodeURLParameter()}")
+        }
+        val r: MessagesResponse = get("/conversations/$conversationId/messages$query")
+        return MessagesPage(r.messages, r.hasMore, r.nextBefore)
+    }
+    suspend fun sendMessage(
+        conversationId: String,
+        clientId: String,
+        content: String,
+        type: String = "text",
+        replyToId: String? = null,
+        attachmentIds: List<String> = emptyList(),
+        metadata: JsonObject? = null,
+    ): Message = send<SendMessageBody, Message>(HttpMethod.Post, "/conversations/$conversationId/messages", SendMessageBody(clientId, content, type, replyToId, attachmentIds, metadata))
+    suspend fun editMessage(messageId: String, content: String): Message = send(HttpMethod.Patch, "/messages/$messageId", EditMessageBody(content))
+    suspend fun deleteMessage(messageId: String): SimpleResponse = delete("/messages/$messageId")
+    suspend fun addReaction(messageId: String, emoji: String): SimpleResponse = send(HttpMethod.Post, "/messages/$messageId/reactions", ReactionBody(emoji))
+    suspend fun removeReaction(messageId: String, emoji: String): SimpleResponse = delete("/messages/$messageId/reactions/${emoji.encodeURLParameter()}")
+    suspend fun searchMessages(conversationId: String, query: String): List<Message> = get<MessagesResponse>("/conversations/$conversationId/messages/search?q=${query.encodeURLParameter()}").messages
+    suspend fun forwardMessage(messageId: String, conversationIds: List<String>): List<Message> = send<ForwardBody, MessagesResponse>(HttpMethod.Post, "/messages/$messageId/forward", ForwardBody(conversationIds)).messages
+    suspend fun createPoll(conversationId: String, question: String, options: List<String>, anonymous: Boolean): Message = send<CreatePollBody, Message>(HttpMethod.Post, "/conversations/$conversationId/polls", CreatePollBody(question, options, anonymous))
+    suspend fun poll(messageId: String): Poll {
+        val obj: JsonObject = get("/polls/$messageId")
+        return convertJson.decodeFromJsonElement(Poll.serializer(), obj["poll"]!!)
+    }
+    suspend fun votePoll(messageId: String, optionIndex: Int): Poll {
+        val obj: JsonObject = send(HttpMethod.Post, "/polls/$messageId/vote", VoteBody(optionIndex))
+        return convertJson.decodeFromJsonElement(Poll.serializer(), obj["poll"]!!)
+    }
+
+    // ---- files ----
+    suspend fun uploadFile(bytes: ByteArray, fileName: String, contentType: String): UploadedFile {
+        val text = uploadBytes("/files", bytes, fileName, contentType)
+        return convertJson.decodeFromString(text)
+    }
+
+    private suspend fun uploadBytes(path: String, bytes: ByteArray, fileName: String, contentType: String): String {
+        fun build(): MultiPartFormDataContent = MultiPartFormDataContent(formData {
+            append("file", bytes, Headers.build {
+                append(HttpHeaders.ContentType, contentType)
+                append(HttpHeaders.ContentDisposition, "filename=\"${fileName.replace("\"", "_").take(200)}\"")
+            })
+        })
+        var response = http.post(apiUrl(path)) {
+            accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+            setBody(build())
+        }
+        if (response.status == HttpStatusCode.Unauthorized && refreshToken != null && refreshAccessToken()) {
+            response = http.post(apiUrl(path)) {
+                accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                setBody(build())
+            }
+        }
+        if (!response.status.isSuccess()) throw parseError(response)
+        return response.bodyAsText()
+    }
+
+    // ---- notifications / devices ----
+    suspend fun notifications(): NotificationsResponse = get("/notifications")
+    suspend fun markNotificationRead(id: String): SimpleResponse = post("/notifications/$id/read")
+    suspend fun markAllNotificationsRead(): SimpleResponse = post("/notifications/read-all")
+    suspend fun deleteNotification(id: String): SimpleResponse = delete("/notifications/$id")
+    suspend fun registerDevice(platform: String, deviceName: String? = null, pushToken: String? = null): SimpleResponse = send(HttpMethod.Post, "/devices", DeviceBody(platform, deviceName, pushToken))
+
+    // ---- calls ----
+    suspend fun startCall(conversationId: String, kind: String): CallStartResponse = send(HttpMethod.Post, "/conversations/$conversationId/calls", StartCallBody(kind))
+    suspend fun incomingCalls(): List<Call> = get<IncomingCallsResponse>("/calls/incoming").calls
+    suspend fun callHistory(conversationId: String): List<Call> = get<IncomingCallsResponse>("/calls/history?conversationId=$conversationId").calls
+    suspend fun getCall(callId: String): Call {
+        val obj: JsonObject = get("/calls/$callId")
+        return convertJson.decodeFromJsonElement(Call.serializer(), obj["call"]!!)
+    }
+    suspend fun acceptCall(callId: String): CallAcceptResponse = post("/calls/$callId/accept")
+    suspend fun declineCall(callId: String): CallResponse = post("/calls/$callId/decline")
+    suspend fun endCall(callId: String): CallResponse = post("/calls/$callId/end")
+    suspend fun leaveCall(callId: String): CallResponse = post("/calls/$callId/leave")
+    suspend fun callToken(callId: String): CallToken = post("/calls/$callId/token")
+
+    // ---- achievements ----
+    suspend fun achievementStats(): JsonObject = get("/achievements/stats")
+    suspend fun achievementActivity(): JsonObject = post("/achievements/activity")
+    suspend fun unlockAchievement(achievementId: String): JsonObject = send(HttpMethod.Post, "/achievements/unlock", UnlockBody(achievementId))
+    suspend fun achievementProgress(achievementId: String, increment: Int = 1): JsonObject = send(HttpMethod.Post, "/achievements/progress", ProgressBody(achievementId, increment))
+
+    // ---- admin ----
+    suspend fun adminListUsers(): List<User> = get<UsersResponse>("/admin/users").users
+    suspend fun adminSetRole(userId: String, role: String): User {
+        val obj: JsonObject = send(HttpMethod.Patch, "/admin/users/$userId/role", UpdateRoleBody(role))
+        return convertJson.decodeFromJsonElement(User.serializer(), obj["user"]!!)
+    }
+    suspend fun adminBan(userId: String, hours: Int? = null, reason: String? = null): User {
+        val obj: JsonObject = send(HttpMethod.Post, "/admin/users/$userId/ban", BanBody(hours, reason))
+        return convertJson.decodeFromJsonElement(User.serializer(), obj["user"]!!)
+    }
+    suspend fun adminUnban(userId: String): User {
+        val obj: JsonObject = post<JsonObject>("/admin/users/$userId/unban")
+        return convertJson.decodeFromJsonElement(User.serializer(), obj["user"]!!)
+    }
+    suspend fun adminMute(userId: String, hours: Int? = null): User {
+        val obj: JsonObject = send(HttpMethod.Post, "/admin/users/$userId/mute", MuteUserBody(hours))
+        return convertJson.decodeFromJsonElement(User.serializer(), obj["user"]!!)
+    }
+    suspend fun adminUnmute(userId: String): User {
+        val obj: JsonObject = post<JsonObject>("/admin/users/$userId/unmute")
+        return convertJson.decodeFromJsonElement(User.serializer(), obj["user"]!!)
+    }
+    suspend fun adminDeleteUser(userId: String): SimpleResponse = delete("/admin/users/$userId")
+    suspend fun adminClearMessages(conversationId: String? = null): JsonObject = send(HttpMethod.Post, "/admin/maintenance/clear-messages", ClearBody(conversationId, true))
+
+    suspend fun health(): HealthResponse = http.get(baseUrl.trimEnd('/') + "/api/v1/health").body()
+
+    companion object {
+        fun normalizeBaseUrl(url: String): String {
+            val trimmed = url.trim().trimEnd('/')
+            return when {
+                trimmed.isBlank() -> "http://localhost:8080"
+                trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+                else -> "https://$trimmed"
+            }
+        }
+    }
+}

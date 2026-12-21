@@ -1,0 +1,63 @@
+package chat.convert.backend
+
+import chat.convert.backend.db.Db
+import chat.convert.backend.db.exec
+import chat.convert.backend.storage.LocalFileStorage
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
+import java.nio.file.Files
+
+/**
+ * Local development backend: embedded PostgreSQL + in-memory fake GoTrue.
+ * Not for production. Run with: ./gradlew :backend:devServer
+ * Listens on 0.0.0.0:8080 so a physical phone on the same LAN can connect.
+ */
+object DevServer {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val port = (System.getenv("DEV_SERVER_PORT") ?: "8080").toInt()
+        val postgres = EmbeddedPostgres.builder().start()
+        val dataSource = postgres.postgresDatabase
+        dataSource.connection.use { c ->
+            c.createStatement().use { st ->
+                st.execute("create role anon nologin")
+                st.execute("create role authenticated nologin")
+                st.execute("create schema if not exists auth")
+                st.execute("create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())")
+                st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
+            }
+        }
+        val uploadDir = Files.createTempDirectory("convert-dev-uploads")
+        val config = AppConfig(
+            port = port,
+            databaseUrl = postgres.getJdbcUrl("postgres", "postgres"),
+            databaseUser = "postgres",
+            databasePassword = "",
+            supabaseUrl = "http://localhost:8000",
+            supabaseAnonKey = "dev-anon",
+            supabaseServiceKey = "dev-service",
+            publicUrl = System.getenv("DEV_PUBLIC_URL") ?: "http://localhost:$port",
+            storageMode = "local",
+            localStorageDir = uploadDir,
+            livekitUrl = System.getenv("LIVEKIT_URL") ?: "ws://localhost:7880",
+            livekitApiKey = System.getenv("LIVEKIT_API_KEY") ?: "devkey",
+            livekitApiSecret = System.getenv("LIVEKIT_API_SECRET") ?: "dev-secret-change-me-at-least-32-characters",
+            corsOrigins = listOf("http://localhost:3000", "http://localhost:5173"),
+            migrateOnStart = true,
+        )
+        val db = Db.connect(config)
+        val fakeAuth = FakeAuthGateway()
+        fakeAuth.onUserCreated = { id, email ->
+            db.tx { c -> c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, email) }
+        }
+        fakeAuth.onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
+        val app = ConvertApp(config, db, fakeAuth, LocalFileStorage(uploadDir))
+        Runtime.getRuntime().addShutdownHook(Thread {
+            runCatching { db.close() }
+            runCatching { postgres.close() }
+        })
+        println("Convert dev backend listening on http://0.0.0.0:$port (embedded PostgreSQL, fake auth, local uploads: $uploadDir)")
+        embeddedServer(Netty, port = port, host = "0.0.0.0") { module(app) }.start(wait = true)
+    }
+}
