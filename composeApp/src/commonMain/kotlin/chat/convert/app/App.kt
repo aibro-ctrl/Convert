@@ -934,6 +934,7 @@ private fun ConversationListPane(controller: AppController, conversations: List<
     var showNewChat by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("all") }
     val syncing by controller.syncing.collectAsState()
+    val listLoading by controller.conversationsLoading.collectAsState()
     val colors = convertColors
     val actionPx = with(LocalDensity.current) { 64.dp.toPx() }
     val unarchived = conversations.filter { !it.isArchived }
@@ -1016,6 +1017,14 @@ private fun ConversationListPane(controller: AppController, conversations: List<
                 }
             }
         }
+        if (filtered.isEmpty() && listLoading && conversations.isEmpty() && query.isBlank()) {
+            // Wait for the first fresh list after login: never show the previous account's cache or an empty-state flash.
+            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("Загрузка чатов…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            }
+        } else {
         if (filtered.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                 Icon(if (filter == "archive") Icons.Default.Archive else Icons.Default.ChatBubbleOutline, null, Modifier.size(46.dp), tint = colors.textTertiary)
@@ -1061,6 +1070,7 @@ private fun ConversationListPane(controller: AppController, conversations: List<
                     onMute = { controller.toggleMute(conv) },
                 )
             }
+        }
         }
     }
     if (showNewChat) NewChatDialog(controller) { showNewChat = false }

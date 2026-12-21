@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Room, RoomEvent, Track } from '../vendor/livekit-client.mjs';
+import { Room, RoomEvent, Track, VideoPresets } from '../vendor/livekit-client.mjs';
 import { callsAPI, BackendCall, BackendCallToken } from '../utils/api';
 import { useAuth } from './AuthContext';
 import { toast } from '../components/ui/sonner';
@@ -148,20 +148,35 @@ function VideoView({ track, muted, className }: { track: any; muted?: boolean; c
   useEffect(() => {
     const el = ref.current;
     if (!el || !track) return;
+    // Set the properties before attaching: LiveKit calls play() inside attach(), and a local preview
+    // that is not muted yet is blocked by the browser's autoplay policy (black tile, paused video).
+    el.muted = Boolean(muted);
+    el.autoplay = true;
+    el.playsInline = true;
+    const tryPlay = () => {
+      if (el.paused) void el.play().catch(() => {});
+    };
     try {
       track.attach(el);
     } catch {
       // track may already be ended
     }
+    tryPlay();
+    el.addEventListener('loadedmetadata', tryPlay);
+    el.addEventListener('canplay', tryPlay);
+    const timers = [window.setTimeout(tryPlay, 200), window.setTimeout(tryPlay, 900)];
     return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+      el.removeEventListener('loadedmetadata', tryPlay);
+      el.removeEventListener('canplay', tryPlay);
       try {
         track.detach(el);
       } catch {
         // ignore
       }
     };
-  }, [track]);
-  return <video ref={ref} autoPlay playsInline muted={muted} className={className || 'h-full w-full object-cover'} />;
+  }, [track, muted]);
+  return <video ref={ref} autoPlay playsInline muted={muted} className={className || 'cv-call__video'} />;
 }
 
 function AudioView({ track }: { track: any }) {
@@ -174,6 +189,7 @@ function AudioView({ track }: { track: any }) {
     } catch {
       // ignore
     }
+    void el.play().catch(() => {});
     return () => {
       try {
         track.detach(el);
@@ -210,7 +226,17 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
   useEffect(() => {
     let disposed = false;
     endedRef.current = false;
-    const room = new Room({ adaptiveStream: true, dynacast: true });
+    // 720p capture with simulcast layers: full-screen tiles get the sharp layer, weak networks drop to 360p.
+    const room = new Room({
+      adaptiveStream: true,
+      dynacast: true,
+      videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+      publishDefaults: {
+        simulcast: true,
+        videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
+        videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
+      },
+    });
     roomRef.current = room;
     const bump = () => {
       if (!disposed) forceRender();

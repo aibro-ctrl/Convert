@@ -2,3 +2,4 @@
 export const Room: any;
 export const RoomEvent: any;
 export const Track: any;
+export const VideoPresets: any;

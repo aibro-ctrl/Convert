@@ -65,6 +65,8 @@ class AppController(
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+    private val _conversationsLoading = MutableStateFlow(false)
+    val conversationsLoading: StateFlow<Boolean> = _conversationsLoading.asStateFlow()
     private val _activeConversation = MutableStateFlow<Conversation?>(null)
     val activeConversation: StateFlow<Conversation?> = _activeConversation.asStateFlow()
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
@@ -131,6 +133,7 @@ class AppController(
         scope.launch {
             val stored = api.restoreSession()
             if (stored?.accessToken.isNullOrBlank()) {
+                clearSessionState()
                 _auth.value = AuthState.LoggedOut
                 return@launch
             }
@@ -141,18 +144,35 @@ class AppController(
             } catch (e: Exception) {
                 // Try one token refresh before giving up (e.g. access token expired while app was closed).
                 if (api.refreshAccessToken()) {
-                    runCatching { api.me() }.onSuccess { onLoggedIn(it) }.onFailure { _auth.value = AuthState.LoggedOut }
+                    runCatching { api.me() }.onSuccess { onLoggedIn(it) }.onFailure { clearSessionState(); _auth.value = AuthState.LoggedOut }
                 } else {
+                    clearSessionState()
                     _auth.value = AuthState.LoggedOut
                 }
             }
         }
     }
 
+    /** Drops every in-memory and cached trace of a previous account so a new login never flashes stale chats. */
+    private fun clearSessionState() {
+        _conversations.value = emptyList()
+        _conversationsLoading.value = false
+        _messages.value = emptyList()
+        _activeConversation.value = null
+        _notifications.value = emptyList()
+        _incomingCalls.value = emptyList()
+        _activeCall.value = null
+        _achievements.value = emptyMap()
+        runCatching { cache.clear() }
+    }
+
     private fun onLoggedIn(user: User) {
+        // Start each session from a clean slate: never pre-fill the list with the previous session's cache,
+        // otherwise the chat list of another account flashes for a moment before the fresh response arrives.
+        clearSessionState()
         _auth.value = AuthState.LoggedIn(user)
         _authError.value = null
-        cache.cachedConversations().let { if (it.isNotEmpty()) _conversations.value = it }
+        _conversationsLoading.value = true
         realtime.start(scope)
         startPolling()
         scope.launch {
@@ -239,13 +259,7 @@ class AppController(
             realtime.stop()
             pollingJob?.cancel()
             pollingJob = null
-            cache.clear()
-            _conversations.value = emptyList()
-            _messages.value = emptyList()
-            _activeConversation.value = null
-            _notifications.value = emptyList()
-            _incomingCalls.value = emptyList()
-            _activeCall.value = null
+            clearSessionState()
             _auth.value = AuthState.LoggedOut
         }
     }
@@ -271,18 +285,20 @@ class AppController(
         scope.launch {
             _syncing.value = true
             try {
+                _conversationsLoading.value = true
                 refreshConversations(silent = true)
                 refreshNotifications()
                 refreshIncomingCalls()
                 refreshAchievements()
             } finally {
+                _conversationsLoading.value = false
                 _syncing.value = false
             }
         }
     }
 
     suspend fun refreshConversations(silent: Boolean = false) {
-        if (!silent) _syncing.value = true
+        if (!silent) { _syncing.value = true; _conversationsLoading.value = true }
         try {
             val list = api.conversations()
             _conversations.value = list
@@ -293,7 +309,7 @@ class AppController(
         } catch (e: Exception) {
             if (!silent) emitError(friendlyError(e))
         } finally {
-            if (!silent) _syncing.value = false
+            if (!silent) { _syncing.value = false; _conversationsLoading.value = false }
         }
     }
 

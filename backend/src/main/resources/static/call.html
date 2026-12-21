@@ -226,12 +226,15 @@ async function enableCameraPreferFront() {
   const isFront = (d) => /front|перед/i.test(d.label || '') || /camera 1/i.test(d.label || '');
   const ordered = [...cams.filter(isFront), ...cams.filter((d) => !isFront(d))];
   let lastError;
-  for (const d of (ordered.length ? ordered : [null])) {
-    try {
-      await room.localParticipant.setCameraEnabled(true, d ? { deviceId: d.deviceId } : undefined);
-      return;
-    } catch (e) {
-      lastError = e;
+  // Prefer 720p for a sharp picture; fall back to 360p on WebViews/cameras that cannot encode 720p.
+  for (const resolution of [VideoPresets.h720.resolution, VideoPresets.h360.resolution]) {
+    for (const d of (ordered.length ? ordered : [null])) {
+      try {
+        await room.localParticipant.setCameraEnabled(true, d ? { deviceId: d.deviceId, resolution } : { resolution });
+        return;
+      } catch (e) {
+        lastError = e;
+      }
     }
   }
   throw lastError || new Error('camera unavailable');
@@ -240,7 +243,17 @@ async function enableCameraPreferFront() {
 async function connect() {
   if (!url || !token) { showError('Не переданы параметры подключения к звонку.'); return; }
   // 360p keeps Android WebView camera capture reliable (720p made some devices open an auxiliary camera and fail).
-  room = new Room({ adaptiveStream: true, dynacast: true, videoCaptureDefaults: { resolution: VideoPresets.h360.resolution } });
+  // 720p capture + simulcast: the main tile subscribes to the sharp layer, slow networks fall back to 360p.
+  room = new Room({
+    adaptiveStream: true,
+    dynacast: true,
+    videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+    publishDefaults: {
+      simulcast: true,
+      videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
+      videoEncoding: { maxBitrate: 1_800_000, maxFramerate: 30 },
+    },
+  });
   room.on(RoomEvent.Connected, () => {
     setStatus('Подключено', true);
     loadingEl.classList.add('hidden');
