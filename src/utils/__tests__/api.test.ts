@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { authAPI, callsAPI, dmAPI, messagesAPI, pollsAPI, roomsAPI, usersAPI } from '../api';
+import { authAPI, authStorage, callsAPI, dmAPI, messagesAPI, pollsAPI, roomsAPI, usersAPI } from '../api';
 
 function storageMock() {
   const data = new Map<string, string>();
@@ -43,7 +43,7 @@ describe('Convert Web API adapter', () => {
 
     expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/auth\/login$/);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body).toEqual({ email: 'a@example.com', password: 'password123' });
+    expect(body).toEqual({ identifier: 'a@example.com', email: 'a@example.com', password: 'password123' });
     expect(result.access_token).toBe('jwt-access');
     expect(result.refresh_token).toBe('jwt-refresh');
     expect(result.user.display_name).toBe('Алиса');
@@ -220,5 +220,33 @@ describe('Convert Web API adapter', () => {
   it('turns 429 responses into a friendly rate-limit message', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'Too many requests' }, 429));
     await expect(roomsAPI.getAll()).rejects.toThrow('Слишком много запросов');
+  });
+
+  it('signs in with an email or username identifier and checks username availability', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      user: { id: 'u1', email: 'a@example.com', username: 'alice', role: 'user', status: 'online', createdAt: '2026-01-01T00:00:00Z' },
+      accessToken: 'jwt', refreshToken: 'refresh', expiresIn: 3600,
+    }));
+    await authAPI.signin('alice', 'password123');
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/auth\/login$/);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ identifier: 'alice', email: 'alice', password: 'password123' });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ available: true, valid: true }));
+    const check = await authAPI.checkUsername('new_user');
+    expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/v1\/auth\/check-username\?username=new_user$/);
+    expect(check).toEqual({ available: true, valid: true });
+  });
+
+  it('keeps the session in sessionStorage when "Запомнить меня" is off', async () => {
+    const session = storageMock();
+    vi.stubGlobal('sessionStorage', session);
+    authStorage.setRemembered(false);
+    authStorage.set('access_token', 'short-lived');
+    expect(session.getItem('access_token')).toBe('short-lived');
+    expect(localStorage.getItem('access_token')).toBeNull();
+    // switching "remember me" back on moves the token into localStorage
+    authStorage.setRemembered(true);
+    expect(localStorage.getItem('access_token')).toBe('short-lived');
+    expect(session.getItem('access_token')).toBeNull();
   });
 })

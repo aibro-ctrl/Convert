@@ -374,12 +374,54 @@ function uuid(): string {
   });
 }
 
+/**
+ * Session token storage with "Remember me" support.
+ * When the user unticks "Запомнить меня" (convert-remember = '0') tokens live in sessionStorage
+ * and disappear when the tab is closed; otherwise they persist in localStorage.
+ */
+export const authStorage = {
+  isRemembered(): boolean {
+    try { return localStorage.getItem('convert-remember') !== '0'; } catch { return true; }
+  },
+  setRemembered(remember: boolean) {
+    try {
+      localStorage.setItem('convert-remember', remember ? '1' : '0');
+      const target = remember ? localStorage : sessionStorage;
+      const other = remember ? sessionStorage : localStorage;
+      ['access_token', 'refresh_token', 'user'].forEach((key) => {
+        const value = other.getItem(key) ?? target.getItem(key);
+        other.removeItem(key);
+        if (value !== null) target.setItem(key, value);
+      });
+    } catch { /* storage can be unavailable in private mode */ }
+  },
+  get(key: string): string | null {
+    try {
+      const store = this.isRemembered() || typeof sessionStorage === 'undefined' ? localStorage : sessionStorage;
+      return store.getItem(key);
+    } catch { return null; }
+  },
+  set(key: string, value: string) {
+    try {
+      const store = this.isRemembered() || typeof sessionStorage === 'undefined' ? localStorage : sessionStorage;
+      store.setItem(key, value);
+    } catch { /* ignore */ }
+  },
+  remove(key: string) {
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
+    try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key); } catch { /* ignore */ }
+  },
+  clearSession() {
+    ['access_token', 'refresh_token', 'user'].forEach((key) => this.remove(key));
+  },
+};
+
 let refreshPromise: Promise<boolean> | null = null;
 
 async function refreshAccessToken(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
-    const refreshToken = localStorage.getItem('refresh_token');
+    const refreshToken = authStorage.get('refresh_token');
     if (!refreshToken) return false;
     try {
       const response = await fetch(`${API_BASE}/auth/refresh`, {
@@ -390,8 +432,8 @@ async function refreshAccessToken(): Promise<boolean> {
       if (!response.ok) return false;
       const data = await response.json();
       if (!data.accessToken) return false;
-      localStorage.setItem('access_token', data.accessToken);
-      if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+      authStorage.set('access_token', data.accessToken);
+      if (data.refreshToken) authStorage.set('refresh_token', data.refreshToken);
       return true;
     } catch {
       return false;
@@ -410,7 +452,7 @@ function networkError(error: unknown): Error {
 }
 
 async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {
-  const token = localStorage.getItem('access_token');
+  const token = authStorage.get('access_token');
   const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers: Record<string, string> = {
     ...(isForm ? {} : { 'Content-Type': 'application/json' }),
@@ -480,8 +522,8 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
 
 // Auth APIs
 export const authAPI = {
-  signup: async (email: string, password: string, username: string) => {
-    const data: any = await request('/auth/register', jsonBody({ email, password, username }));
+  signup: async (email: string, password: string, username: string, displayName?: string) => {
+    const data: any = await request('/auth/register', jsonBody({ email, password, username, displayName: displayName?.trim() || undefined }), false);
     return {
       user: legacyUser(data.user),
       access_token: data.accessToken,
@@ -491,9 +533,15 @@ export const authAPI = {
     };
   },
 
-  signin: async (email: string, password: string) => {
-    const data: any = await request('/auth/login', jsonBody({ email, password }), false);
+  signin: async (identifier: string, password: string) => {
+    // The backend accepts an email or a username in `identifier`; `email` is kept for older clients.
+    const data: any = await request('/auth/login', jsonBody({ identifier, email: identifier, password }), false);
     return { user: legacyUser(data.user), access_token: data.accessToken, refresh_token: data.refreshToken };
+  },
+
+  checkUsername: async (username: string): Promise<{ available: boolean; valid: boolean }> => {
+    const data: any = await request(`/auth/check-username?username=${encodeURIComponent(username)}`, {}, false);
+    return { available: Boolean(data.available), valid: Boolean(data.valid) };
   },
 
   getMe: async () => {
@@ -570,13 +618,13 @@ export const usersAPI = {
 
   getFriendRequests: async () => {
     const data: any = await request('/friends/requests');
-    return { requests: (data.requests || []).map((u: any) => ({ ...legacyUser(u), requestKey: `${u.id}:${JSON.parse(localStorage.getItem('user') || 'null')?.id || ''}` })) as Array<User & { requestKey: string }> };
+    return { requests: (data.requests || []).map((u: any) => ({ ...legacyUser(u), requestKey: `${u.id}:${JSON.parse(authStorage.get('user') || 'null')?.id || ''}` })) as Array<User & { requestKey: string }> };
   },
 
   sendFriendRequest: (userId: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, { method: 'POST' }),
 
   checkFriendRequest: async (userId: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null');
+    const me = JSON.parse(authStorage.get('user') || 'null');
     const data: any = await request('/friends/requests');
     const pending = (data.requests || []).some((u: any) => u.id === userId);
     return { pending, requestKey: pending ? `${userId}:${me?.id || ''}` : null };
@@ -708,19 +756,19 @@ export const adminAPI = {
 export const roomsAPI = {
   create: async (name: string, type: 'public' | 'private') => {
     const data: any = await request('/conversations', jsonBody({ type: type === 'public' ? 'public' : 'group', name }));
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const room = legacyRoom(data.conversation, me);
     return { ...room, room, roomId: room.id } as any;
   },
 
   getAll: async (_godMode?: boolean) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations');
     return { rooms: (data.conversations || []).map((c: any) => legacyRoom(c, me)) };
   },
 
   join: async (roomId: string, _godMode?: boolean) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
     const room = legacyRoom(data.conversation, me);
     return { ...room, room, success: true } as any;
@@ -732,19 +780,19 @@ export const roomsAPI = {
     request(`/conversations/${encodeURIComponent(roomId)}/members`, jsonBody({ userIds: [userId] })),
 
   pinMessage: async (roomId: string, messageId: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/pin`, jsonBody({ messageId }));
     return { room: legacyRoom(data.conversation, me), success: true };
   },
 
   unpinMessage: async (roomId: string, messageId?: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/pin${messageId ? `/${encodeURIComponent(messageId)}` : ''}`, { method: 'DELETE' });
     return { room: legacyRoom(data.conversation, me), success: true };
   },
 
   getOrCreateDM: async (userId: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations', jsonBody({ type: 'direct', memberId: userId }));
     return { room: legacyRoom(data.conversation, me) };
   },
@@ -757,14 +805,14 @@ export const roomsAPI = {
   cleanupAzkaban: async () => ({ success: true }),
 
   getOrCreateFavorites: async () => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations/favorites', { method: 'POST' });
     const room = legacyRoom(data.conversation, me);
     return { ...room, room } as any;
   },
 
   update: async (roomId: string, updates: { name?: string; description?: string }) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}`, { method: 'PATCH', body: JSON.stringify(updates) });
     return { room: legacyRoom(data.conversation, me) };
   },
@@ -785,7 +833,7 @@ export const roomsAPI = {
     roomId: string,
     prefs: { pinned?: boolean; archived?: boolean; draft?: string },
   ) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/preferences`, {
       method: 'PATCH',
       body: JSON.stringify(prefs),
@@ -794,7 +842,7 @@ export const roomsAPI = {
   },
 
   createGroup: async (name: string, memberIds: string[], description?: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations', jsonBody({ type: 'group', name, memberIds, description }));
     return { room: legacyRoom(data.conversation, me) };
   },
@@ -867,18 +915,18 @@ export const messagesAPI = {
 export const pollsAPI = {
   create: async (roomId: string, question: string, options: string[], anonymous: boolean = false) => {
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/polls`, jsonBody({ question, options, anonymous }));
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || null;
     return { message: legacyMessage(data, roomId), poll: data.poll ? mapPoll(data.poll, me) : null };
   },
 
   get: async (pollId: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || null;
     const data: any = await request(`/polls/${encodeURIComponent(pollId)}`);
     return { poll: mapPoll(data.poll, me) };
   },
 
   vote: async (pollId: string, optionIndex: number) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || null;
     const data: any = await request(`/polls/${encodeURIComponent(pollId)}/vote`, jsonBody({ optionIndex }));
     return { poll: mapPoll(data.poll, me) };
   },
@@ -902,7 +950,7 @@ export interface Notification {
 export const notificationsAPI = {
   getAll: async () => {
     const data: any = await request('/notifications');
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const notifications: Notification[] = (data.notifications || []).map((n: any) => ({
       id: n.id,
       userId: me,
@@ -956,14 +1004,14 @@ export interface DirectMessage {
 
 export const dmAPI = {
   create: async (userId: string) => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations', jsonBody({ type: 'direct', memberId: userId }));
     const dm = legacyDM(data.conversation, me);
     return { ...dm, dm } as any;
   },
 
   getAll: async () => {
-    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request('/conversations?type=direct');
     return { dms: (data.conversations || []).map((c: any) => legacyDM(c, me)) };
   },

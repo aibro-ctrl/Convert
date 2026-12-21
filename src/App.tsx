@@ -6,9 +6,7 @@ import { ConnectionProvider, useConnection } from './contexts/ConnectionContext'
 import { AchievementsProvider } from './contexts/AchievementsContext';
 import { SessionCryptoProvider } from './contexts/SessionCryptoContext';
 import { CallProvider } from './contexts/CallContext';
-import { Login } from './components/Auth/Login';
-import { Register } from './components/Auth/Register';
-import { ResetPassword } from './components/Auth/ResetPassword';
+import { AuthScreen } from './components/Auth/AuthScreen';
 import { NotificationToast } from './components/Profile/NotificationToast';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
 import { Room, DirectMessage, roomsAPI } from './utils/api';
@@ -18,6 +16,7 @@ import { ContactsPanel } from './components/Shell/ContactsPanel';
 import { NotificationsList } from './components/Shell/NotificationsList';
 import { SettingsPanel } from './components/Shell/SettingsPanel';
 import { InfoPanel } from './components/Shell/InfoPanel';
+import { ConvertLogoMark } from './components/Shell/Brand';
 import {
   IconBell, IconInbox, IconMessageSquare, IconMonitor, IconMoon, IconSun,
 } from './components/ui/cv-icons';
@@ -29,80 +28,12 @@ const UserProfile = lazy(() => import('./components/Profile/UserProfile').then((
 // Validate/clean stale tokens before React renders (keeps deep-link / reset-password flows intact).
 validateAndCleanToken();
 
-const BRAND_GLYPH = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
-    <path d="M8.5 9.5h7M8.5 13h4.5" />
-  </svg>
-);
-
-function AuthScreen() {
-  const [showLogin, setShowLogin] = useState(true);
-  const [showResetPassword, setShowResetPassword] = useState(false);
-
-  useEffect(() => {
-    const hash = window.location.hash;
-    const path = window.location.pathname;
-    if (path === '/reset-password' || (hash && (hash.includes('type=recovery') || hash.includes('reset-password')))) {
-      setShowResetPassword(true);
-    }
-  }, []);
-
-  const clearRecoveryUrl = () => {
-    window.history.replaceState(null, '', window.location.pathname);
-  };
-
-  return (
-    <div className="cv-auth">
-      <aside className="cv-auth__brand" aria-hidden="true">
-        <div className="cv-auth__brand-logo">
-          <span className="cv-auth__glyph">{BRAND_GLYPH}</span>
-          Convert
-        </div>
-        <div className="cv-auth__brand-copy">
-          <h1>Спокойное общение<br />на всех устройствах</h1>
-          <p>Единый аккаунт для веба, Android и Windows. Личные и групповые чаты, файлы, звонки и уведомления — в одном лёгком интерфейсе.</p>
-        </div>
-        <div className="cv-auth__brand-points">
-          <div className="cv-auth__brand-point">
-            <span className="cv-auth__dot"><IconMessageSquare /></span>
-            Личные и групповые чаты с синхронизацией в реальном времени
-          </div>
-          <div className="cv-auth__brand-point">
-            <span className="cv-auth__dot"><IconMonitor /></span>
-            Web, Android и Windows с единым аккаунтом
-          </div>
-          <div className="cv-auth__brand-point">
-            <span className="cv-auth__dot"><IconBell /></span>
-            Аудио- и видеозвонки, вложения и уведомления
-          </div>
-        </div>
-      </aside>
-      <main className="cv-auth__panel">
-        <div className="cv-auth__card">
-          <div className="cv-auth__mobile-logo">
-            <span className="cv-auth__glyph">{BRAND_GLYPH}</span>
-            Convert
-          </div>
-          {showResetPassword ? (
-            <ResetPassword onSuccess={() => { setShowResetPassword(false); setShowLogin(true); clearRecoveryUrl(); }} onCancel={() => { setShowResetPassword(false); setShowLogin(true); clearRecoveryUrl(); }} />
-          ) : showLogin ? (
-            <Login onSwitchToRegister={() => setShowLogin(false)} />
-          ) : (
-            <Register onSwitchToLogin={() => setShowLogin(true)} />
-          )}
-        </div>
-      </main>
-    </div>
-  );
-}
-
 type Section = 'chats' | 'contacts' | 'notifications' | 'settings';
 
 function EmptyState({ onNewChat }: { onNewChat: () => void }) {
   return (
     <div className="cv-empty">
-      <div className="cv-empty__mark">{BRAND_GLYPH}</div>
+      <div className="cv-empty__mark"><ConvertLogoMark size={96} /></div>
       <h2>Добро пожаловать в Convert</h2>
       <p>Выберите чат слева или начните новый разговор. Сообщения синхронизируются между вебом, Android и Windows.</p>
       <div className="cv-empty__hints">
@@ -242,7 +173,9 @@ function MainApp() {
     setActiveId(room.id);
     setViewingUserId(null);
     setSection('chats');
-    setInfoOpen(false);
+    // On wide desktops the info panel is part of the three-column layout (as in the reference design);
+    // on tablets/phones it stays closed until the user taps the header or the info button.
+    setInfoOpen(window.innerWidth >= 1240);
   }, []);
 
   const openRoomById = useCallback(async (roomId: string) => {
@@ -353,8 +286,8 @@ function MainApp() {
   return (
     <div className="cv-app" data-mobile-view={mobileView}>
       <nav className="cv-rail" aria-label="Основная навигация">
-        <button type="button" className="cv-rail__logo" title="Convert" aria-label="Convert — на главную" onClick={() => { setSection('chats'); setViewingUserId(null); }}>
-          {BRAND_GLYPH}
+        <button type="button" className="cv-rail__logo" title="Convert Messenger" aria-label="Convert Messenger — на главную" onClick={() => { setSection('chats'); setViewingUserId(null); }}>
+          <ConvertLogoMark size={46} />
         </button>
         <div className="cv-rail__nav">
           {railItems.map((item) => (
@@ -368,6 +301,7 @@ function MainApp() {
               onClick={() => { setSection(item.key); if (item.key !== 'chats' && window.innerWidth <= 860) setActiveId(activeId); }}
             >
               {item.icon}
+              <span className="cv-rail__label">{item.key === 'notifications' ? 'События' : item.label}</span>
               {item.badge ? <span className="cv-badge">{item.badge > 99 ? '99+' : item.badge}</span> : null}
             </button>
           ))}
@@ -381,6 +315,7 @@ function MainApp() {
           onClick={toggleTheme}
         >
           {resolvedTheme === 'dark' ? <IconSun /> : <IconMoon />}
+          <span className="cv-rail__label">Тема</span>
         </button>
         <button type="button" className="cv-rail__avatar" title={`${user.display_name || user.username} — настройки профиля`} aria-label="Открыть настройки профиля" onClick={() => openSettings('profile')}>
           {user.avatar_url ? <img src={user.avatar_url} alt="" /> : (user.display_name || user.username || '?').slice(0, 1).toUpperCase()}

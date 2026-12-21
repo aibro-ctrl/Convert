@@ -135,3 +135,44 @@ export const IconPalette = (p: IconProps) => (
 export const IconShield = (p: IconProps) => (
   <Svg {...p}><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10Z" /><path d="m9 12 2 2 4-4" /></Svg>
 );
+
+export const IconArrowRight = (p: IconProps) => (
+  <Svg {...p}><path d="M5 12h14M13 6l6 6-6 6" /></Svg>
+);
+export const IconEye = (p: IconProps) => (
+  <Svg {...p}><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></Svg>
+);
+export const IconEyeOff = (p: IconProps) => (
+  <Svg {...p}><path d="M3 3l18 18M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.5 6.6A17.2 17.2 0 0 0 2 12s3.6 7 10 7c1.5 0 2.9-.4 4.2-1M9.9 9.9a3 3 0 0 0 4.2 4.2" /></Svg>
+);
+export const IconLock = (p: IconProps) => (
+  <Svg {...p}><rect x="4" y="10.5" width="16" height="10.5" rx="2.5" /><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2.5" /></Svg>
+);
+export const IconMail = (p: IconProps) => (
+  <Svg {...p}><rect x="2.5" y="4.5" width="19" height="15" rx="3" /><path d="m3.5 7 8.5 6 8.5-6" /></Svg>
+);
+export const IconUser = (p: IconProps) => (
+  <Svg {...p}><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></Svg>
+);
+export const IconAt = (p: IconProps) => (
+  <Svg {...p}><circle cx="12" cy="12" r="4" /><path d="M16 12v1.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-3.5 7.1" /></Svg>
+);
+export const IconAlert = (p: IconProps) => (
+  <Svg {...p}><path d="M12 3 2.5 20h19Z" /><path d="M12 9.5v4.5M12 17h.01" /></Svg>
+);
+export const IconShieldCheck = (p: IconProps) => (
+  <Svg {...p}><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10Z" /><path d="m8.8 12 2.2 2.2 4.2-4.4" /></Svg>
+);
+export const IconSpinner = ({ className = '', size = 20, style }: IconProps) => (
+  <svg className={`cv-spin ${className}`} style={style} width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.4" />
+    <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+  </svg>
+);
+export const IconChatBubble = (p: IconProps) => (
+  <Svg {...p}><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" /><path d="M8 8.5h8M8 12h5" /></Svg>
+);
+
+export const IconCheck = (p: IconProps) => (
+  <Svg {...p}><path d="m4.5 12.5 5 5 10-11" /></Svg>
+);

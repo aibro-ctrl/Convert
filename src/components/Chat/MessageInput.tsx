@@ -1087,7 +1087,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         </div>
       )}
 
-      <div className="flex gap-3 items-end px-4 py-3 bg-background/95 backdrop-blur-xl border-t border-border/50">
+      <div className="cv-composer-row">
         {/* Скрытые inputs для файлов */}
         <input
           ref={fileInputRef}
@@ -1106,7 +1106,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         />
 
         {/* Модернизированное поле ввода */}
-        <div className="flex-1 relative flex items-center gap-2 bg-muted/30 backdrop-blur-sm rounded-[24px] border-2 border-border/40 shadow-sm hover:border-primary/40 focus-within:border-primary focus-within:shadow-lg focus-within:scale-[1.01] transition-all duration-300 px-1 py-1">
+        <div className="cv-composer-field">
           {/* Кнопка скрепки - поднята выше */}
           <button
             ref={attachButtonRef}
@@ -1174,9 +1174,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
             }}
             disabled={disabled || isRecordingAudio || isRecordingVideo}
             title="Прикрепить"
-            className="shrink-0 h-10 w-10 rounded-full hover:bg-primary/10 active:bg-primary/20 transition-all duration-200 inline-flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none group"
+            className="cv-composer-btn"
+            aria-label="Прикрепить файл"
           >
-            <Paperclip className="w-5 h-5 text-muted-foreground group-hover:text-primary transition-colors" />
+            <Paperclip className="w-5 h-5" />
           </button>
 
           {/* Поле ввода текста */}
@@ -1186,9 +1187,9 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
             onChange={handleTextareaChange}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={disabled ? "Вы не можете отправлять сообщения" : "Введите сообщение..."}
+            placeholder={disabled ? "Вы не можете отправлять сообщения" : "Написать сообщение…"}
             disabled={disabled || isRecordingAudio}
-            className="flex-1 min-h-[40px] max-h-[160px] resize-none px-3 py-2 border-0 bg-transparent focus:ring-0 focus-visible:ring-0 text-[15px] leading-relaxed placeholder:text-muted-foreground/50 scrollbar-thin"
+            className="scrollbar-thin"
             rows={1}
           />
 
@@ -1211,9 +1212,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
               }}
               disabled={disabled || isRecordingAudio || isRecordingVideo}
               title="Эмодзи"
-              className="shrink-0 h-10 w-10 rounded-full hover:bg-primary/10 active:bg-primary/20 transition-all duration-200 inline-flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none group"
+              aria-label="Эмодзи"
+              className="cv-composer-btn"
             >
-              <Smile className="w-5 h-5 text-muted-foreground group-hover:text-primary transition-colors" />
+              <Smile className="w-5 h-5" />
             </button>
 
             {/* Кнопка отправки или микрофона */}
@@ -1222,9 +1224,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
                 type="button"
           onClick={handleSend}
                 disabled={disabled || isRecordingAudio}
-                className="shrink-0 h-10 w-10 rounded-full bg-primary hover:bg-primary/90 active:scale-95 shadow-lg hover:shadow-xl transition-all duration-200 inline-flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none"
+                className="cv-send-btn"
+                aria-label="Отправить сообщение"
               >
-                <Mail className="w-5 h-5 text-primary-foreground" />
+                <Mail className="w-5 h-5" />
               </button>
             ) : (
               <button
@@ -1232,9 +1235,10 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
                 onClick={startAudioRecording}
                 disabled={disabled || isRecordingVideo || isRecordingAudio}
                 title="Голосовое сообщение"
-                className="shrink-0 h-10 w-10 rounded-full hover:bg-primary/10 active:bg-primary/20 transition-all duration-200 inline-flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none group"
+                aria-label="Записать голосовое сообщение"
+                className="cv-composer-btn"
               >
-                <Mic className="w-5 h-5 text-muted-foreground group-hover:text-primary transition-colors" />
+                <Mic className="w-5 h-5" />
               </button>
             )}
           </div>

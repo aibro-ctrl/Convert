@@ -10,7 +10,7 @@ export interface UiPreferences {
   /** Interface zoom: compact / comfortable / large. */
   uiScale: 'compact' | 'normal' | 'large';
   /** Chat canvas wallpaper. */
-  wallpaper: 'dots' | 'plain' | 'dusk' | 'paper';
+  wallpaper: 'plain' | 'dots' | 'glow' | 'paper';
   /** Disable non-essential animations (also honours prefers-reduced-motion). */
   animations: boolean;
   /** Soft sound on incoming messages. */
@@ -34,7 +34,7 @@ const STORAGE_KEY = 'convert-ui-prefs';
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   messageTextSize: 'md',
   uiScale: 'normal',
-  wallpaper: 'dots',
+  wallpaper: 'plain',
   animations: true,
   sounds: true,
   messagePreview: true,
@@ -60,7 +60,11 @@ function load(): UiPreferences {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_UI_PREFERENCES;
     const parsed = JSON.parse(raw);
-    return { ...DEFAULT_UI_PREFERENCES, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+    const merged = { ...DEFAULT_UI_PREFERENCES, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+    // migrate the previous redesign's wallpaper names
+    if ((merged.wallpaper as string) === 'dusk') merged.wallpaper = 'glow';
+    if ((merged.wallpaper as string) === 'dots-old') merged.wallpaper = 'plain';
+    return merged;
   } catch {
     return DEFAULT_UI_PREFERENCES;
   }

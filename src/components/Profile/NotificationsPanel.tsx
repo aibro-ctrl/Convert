@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { notificationsAPI, usersAPI, Notification } from '../../utils/api';
+import { notificationsAPI, usersAPI, Notification, authStorage } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Card, CardContent } from '../ui/card';
 import { Badge } from '../ui/badge';
@@ -31,7 +31,7 @@ export function NotificationsPanel({ onClose, onFriendRequestHandled, onNavigate
 
   const loadNotifications = async () => {
     // Проверяем наличие токена перед запросом
-    const token = localStorage.getItem('access_token');
+    const token = authStorage.get('access_token');
     if (!token) {
       console.log('loadNotifications: No token available, skipping');
       setLoading(false);

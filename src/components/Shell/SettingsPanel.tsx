@@ -501,10 +501,10 @@ function AppearanceSection({
         <div className="cv-card__header">Обои чатов</div>
         <div className="cv-choice-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
           {([
-            ['dots', 'Точки', 'radial-gradient(circle at 1px 1px, rgba(90,90,120,.28) 1px, transparent 0) 0 0 / 9px 9px, #eef0f7'],
-            ['plain', 'Однотонные', '#eef0f7'],
-            ['dusk', 'Сумерки', 'linear-gradient(160deg, #dcdcff, #eef0f7 50%, #e9dcff)'],
-            ['paper', 'Линии', 'repeating-linear-gradient(0deg, #eef0f7 0 9px, #e2e5ee 9px 10px)'],
+            ['plain', 'Минимализм', 'radial-gradient(60% 50% at 50% 30%, rgba(113,59,255,.12), transparent 70%), #f5f6fa'],
+            ['dots', 'Точки', 'radial-gradient(circle at 1px 1px, rgba(23,25,39,.18) 1px, transparent 0) 0 0 / 9px 9px, #f5f6fa'],
+            ['glow', 'Сияние', 'radial-gradient(55% 50% at 15% 10%, #8b55ff, transparent 70%), radial-gradient(50% 45% at 90% 90%, #2785ff, transparent 70%), #11131c'],
+            ['paper', 'Линии', 'repeating-linear-gradient(0deg, #f5f6fa 0 9px, #e6e8f0 9px 10px)'],
           ] as [UiPreferences['wallpaper'], string, string][]).map(([value, label, bg]) => (
             <button key={value} type="button" className={`cv-choice ${prefs.wallpaper === value ? 'is-active' : ''}`} onClick={() => update('wallpaper', value)} aria-pressed={prefs.wallpaper === value}>
               {prefs.wallpaper === value && <Check className="cv-choice__check" />}

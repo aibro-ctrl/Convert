@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { User, usersAPI, Room, DirectMessage, roomsAPI, dmAPI, notificationsAPI } from '../../utils/api';
+import { User, usersAPI, Room, DirectMessage, roomsAPI, dmAPI, notificationsAPI, authStorage } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -129,7 +129,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
   const loadNotificationCount = async () => {
     // Проверяем наличие токена перед запросом
-    const token = localStorage.getItem('access_token');
+    const token = authStorage.get('access_token');
     if (!token) {
       console.log('loadNotificationCount: No token available, skipping');
       return;

@@ -44,6 +44,7 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
   const isPublic = room.type === 'public';
   const isFavorites = Boolean(room.is_favorites);
   const members = room.members_info || [];
+  const directUsername = isDirect ? members.find((m) => m.user_id === room.other_user_id)?.username : undefined;
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
   const myRole = room.member_roles?.[user?.id || ''];
   const canManage = canModerate || myRole === 'owner' || myRole === 'admin';
@@ -157,7 +158,7 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
         <div className="cv-info__hero">
           <CvAvatar
             name={title}
-            src={isDirect ? undefined : room.avatar_url}
+            src={isFavorites ? undefined : room.avatar_url}
             seed={isDirect ? room.other_user_id || room.id : room.id}
             size="xl"
             group={!isDirect && !isFavorites}
@@ -165,6 +166,7 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
           />
           <div className="cv-info__name">{title}{room.is_favorites && <IconStar style={{ display: 'inline', width: 15, height: 15, marginLeft: 6, color: 'var(--cv-accent)' }} />}</div>
           <div className={`cv-info__status ${isDirect && room.other_user_online ? 'is-online' : ''}`}>{subtitle}</div>
+          {directUsername && <div className="cv-info__status" style={{ color: 'var(--cv-text-3)' }}>@{directUsername}</div>}
           {isDirect && room.other_user_status && <div className="cv-info__status">«{room.other_user_status}»</div>}
           {room.description && <div className="cv-info__status" style={{ maxWidth: 280 }}>{room.description}</div>}
 

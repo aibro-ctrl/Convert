@@ -1,4 +1,5 @@
 // Utility functions for JWT token management
+import { authStorage } from './api';
 
 /**
  * Check if a JWT token is expired
@@ -85,7 +86,7 @@ export function clearStoragePreservingSettings(preserveKeys: string[] = ['app-th
  * This should be called as early as possible
  */
 export function validateAndCleanToken(): boolean {
-  const token = localStorage.getItem('access_token');
+  const token = authStorage.get('access_token');
   
   if (!token) {
     console.log('validateAndCleanToken: No token found');
@@ -95,7 +96,7 @@ export function validateAndCleanToken(): boolean {
   // Проверяем минимальную длину токена (JWT должен быть достаточно длинным)
   if (token.length < 20) {
     console.warn('validateAndCleanToken: Token too short, removing:', token.length);
-    localStorage.removeItem('access_token');
+    authStorage.remove('access_token');
     return false;
   }
   

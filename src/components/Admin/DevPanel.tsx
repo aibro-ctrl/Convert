@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui
 import { toast } from '../ui/sonner';
 import { supabaseUrl, publicAnonKey } from '../../utils/supabase/info';
 import { Trash2, RefreshCw, CheckCircle, XCircle, Database } from '../ui/icons';
-import { adminAPI } from '../../utils/api';
+import { adminAPI, authStorage } from '../../utils/api';
 
 interface UserInfo {
   id: string;
@@ -69,7 +69,7 @@ export function DevPanel() {
   const loadUsers = async () => {
     setLoadingUsers(true);
     try {
-      const token = localStorage.getItem('access_token');
+      const token = authStorage.get('access_token');
       const response = await fetch(
         `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/make-server-b0f1e6d5/auth/list-users`,
         {

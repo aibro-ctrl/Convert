@@ -95,9 +95,9 @@ export function ChatListPanel({
     { key: 'all', label: 'Все', count: counts.all },
     { key: 'direct', label: 'Личные', count: counts.direct },
     { key: 'groups', label: 'Группы', count: counts.groups },
-    { key: 'channels', label: 'Каналы', count: counts.channels },
-    { key: 'favorites', label: 'Избранное', count: counts.favorites },
     { key: 'archive', label: 'Архив', count: counts.archive },
+    { key: 'favorites', label: 'Избранное', count: counts.favorites },
+    { key: 'channels', label: 'Каналы', count: counts.channels },
   ];
 
   const visible = useMemo(() => {
@@ -258,6 +258,78 @@ export function ChatListPanel({
     setDrafting(null);
   };
 
+  // ---- Swipe actions (touch and mouse drag) ----
+  // Swipe left reveals pin / archive / delete on the right, swipe right reveals read / mute on the left.
+  const SWIPE_RIGHT_ACTIONS = 64 * 3;
+  const [swiped, setSwiped] = useState<{ id: string; side: 'left' | 'right' } | null>(null);
+  const [drag, setDrag] = useState<{ id: string; dx: number } | null>(null);
+  const gesture = useRef<{ id: string; x: number; y: number; base: number; axis: 'h' | 'v' | null; moved: boolean; leftW: number; dx: number } | null>(null);
+  const suppressClick = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    // Close an open swipe row when the user clicks/taps anywhere outside it or starts scrolling the list.
+    const onDocDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest('.cv-swipe')) setSwiped(null);
+    };
+    const onScroll = () => { if (!gesture.current) setSwiped(null); };
+    document.addEventListener('mousedown', onDocDown);
+    document.addEventListener('touchstart', onDocDown, { passive: true });
+    const list = listRef.current;
+    list?.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', onDocDown);
+      document.removeEventListener('touchstart', onDocDown);
+      list?.removeEventListener('scroll', onScroll);
+    };
+  }, []);
+
+  const swipeOnPointerDown = (event: React.PointerEvent, room: Room, unread: number) => {
+    if (room.joined === false) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const leftW = 64 * ((unread > 0 ? 1 : 0) + 1);
+    const base = swiped?.id === room.id ? (swiped.side === 'left' ? leftW : -SWIPE_RIGHT_ACTIONS) : 0;
+    gesture.current = { id: room.id, x: event.clientX, y: event.clientY, base, axis: null, moved: false, leftW, dx: base };
+  };
+
+  const swipeOnPointerMove = (event: React.PointerEvent, room: Room) => {
+    const g = gesture.current;
+    if (!g || g.id !== room.id) return;
+    const dx = event.clientX - g.x;
+    const dy = event.clientY - g.y;
+    if (!g.axis) {
+      if (Math.abs(dx) < 7 && Math.abs(dy) < 7) return;
+      g.axis = Math.abs(dx) > Math.abs(dy) * 1.25 ? 'h' : 'v';
+    }
+    if (g.axis !== 'h') return;
+    g.moved = true;
+    const next = Math.max(-SWIPE_RIGHT_ACTIONS - 20, Math.min(g.leftW + 20, g.base + dx));
+    g.dx = next;
+    setDrag({ id: room.id, dx: next });
+  };
+
+  const swipeOnPointerEnd = (event: React.PointerEvent, room: Room) => {
+    const g = gesture.current;
+    gesture.current = null;
+    if (!g || g.id !== room.id) return;
+    if (!g.moved) { setDrag(null); return; }
+    const dx = g.dx;
+    if (dx <= -SWIPE_RIGHT_ACTIONS * 0.28) setSwiped({ id: room.id, side: 'right' });
+    else if (dx >= g.leftW * 0.36) setSwiped({ id: room.id, side: 'left' });
+    else setSwiped(null);
+    setDrag(null);
+    suppressClick.current = room.id;
+    setTimeout(() => { if (suppressClick.current === room.id) suppressClick.current = null; }, 120);
+    try { (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId); } catch { /* not captured */ }
+  };
+
+  const runSwipeAction = (action: () => void) => {
+    setSwiped(null);
+    setDrag(null);
+    action();
+  };
+
   const renderItem = (room: Room, index: number) => {
     const unread = room.unread_count?.[user?.id || ''] || 0;
     const mentions = room.unread_mentions?.[user?.id || ''] || 0;
@@ -267,14 +339,24 @@ export function ChatListPanel({
     const isGroup = room.type === 'private' && !room.is_favorites;
     const isPublic = room.type === 'public';
     const seed = room.type === 'dm' ? room.other_user_id || room.id : room.id;
-    return (
+    const joined = room.joined !== false;
+    const leftW = 64 * ((unread > 0 ? 1 : 0) + 1);
+    const isLeftOpen = swiped?.id === room.id && swiped.side === 'left';
+    const isRightOpen = swiped?.id === room.id && swiped.side === 'right';
+    const dx = drag?.id === room.id ? drag.dx : isLeftOpen ? leftW : isRightOpen ? -SWIPE_RIGHT_ACTIONS : 0;
+    const dragging = drag?.id === room.id;
+
+    const item = (
       <div
-        key={room.id}
-        role="button"
-        tabIndex={0}
         className={`cv-chat-item ${room.id === activeId ? 'is-active' : ''} ${unread > 0 ? 'is-unread' : ''}`}
         style={reduceMotion ? undefined : { animationDelay: `${Math.min(index, 8) * 14}ms` }}
-        onClick={() => onSelect(room)}
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          if (suppressClick.current === room.id) return;
+          if (swiped) { setSwiped(null); if (swiped.id === room.id) return; }
+          onSelect(room);
+        }}
         onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(room); } }}
         onContextMenu={(event) => openMenu(event, room)}
         aria-label={`${room.name}${unread > 0 ? `, ${unread} непрочитанных` : ''}`}
@@ -289,7 +371,7 @@ export function ChatListPanel({
         <div className="cv-chat-item__body">
           <div className="cv-chat-item__top">
             {room.is_favorites && <IconStar className="cv-mini-icon is-accent" />}
-            {isPublic && <span className="cv-mini-icon" title="Публичный чат">{room.joined === false ? '◎' : '#'}</span>}
+            {isPublic && <span className="cv-mini-icon" title="Публичный чат">{joined === false ? '◎' : '#'}</span>}
             <span className="cv-chat-item__name">{highlightParts(room.name, query)}</span>
             {room.is_muted && <IconBellOff className="cv-mini-icon" />}
             <span className="cv-chat-item__time">{formatListTime(room.last_activity)}</span>
@@ -304,23 +386,64 @@ export function ChatListPanel({
                 {highlightParts(preview, query)}
               </span>
             )}
-            {room.joined === false ? null : unread > 0 ? (
+            {joined ? unread > 0 ? (
               <span className={`cv-unread ${mentions > 0 ? 'is-mention' : ''} ${room.is_muted ? 'is-muted' : ''}`} aria-label={`${unread} непрочитанных`}>
                 {unread > 99 ? '99+' : unread}
               </span>
-            ) : null}
+            ) : null : null}
           </div>
         </div>
-        {room.joined !== false && (
+        {joined && (
           <button
             type="button"
             className="cv-chat-item__more"
             aria-label={`Действия с чатом ${room.name}`}
-            onClick={(event) => openMenu(event, room)}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => { setSwiped(null); openMenu(event, room); }}
           >
             <MoreHorizontal />
           </button>
         )}
+      </div>
+    );
+
+    if (!joined) {
+      return <div key={room.id} role="listitem">{item}</div>;
+    }
+
+    return (
+      <div key={room.id} className={`cv-swipe ${dragging || swiped?.id === room.id ? 'is-open' : ''}`} role="listitem">
+        <div className="cv-swipe__actions cv-swipe__actions--left" aria-hidden={!isLeftOpen}>
+          {unread > 0 && (
+            <button type="button" className="cv-swipe__action cv-swipe__action--read" tabIndex={isLeftOpen ? 0 : -1} onClick={() => runSwipeAction(() => markRead(room))}>
+              <IconCheckCheck /><span>Прочитано</span>
+            </button>
+          )}
+          <button type="button" className="cv-swipe__action cv-swipe__action--mute" tabIndex={isLeftOpen ? 0 : -1} onClick={() => runSwipeAction(() => toggleMute(room))}>
+            <IconBellOff /><span>{room.is_muted ? 'Звук вкл.' : 'Без звука'}</span>
+          </button>
+        </div>
+        <div className="cv-swipe__actions cv-swipe__actions--right" aria-hidden={!isRightOpen}>
+          <button type="button" className={`cv-swipe__action ${room.is_pinned ? 'cv-swipe__action--unpin' : 'cv-swipe__action--pin'}`} tabIndex={isRightOpen ? 0 : -1} onClick={() => runSwipeAction(() => setPrefs(room, { pinned: !room.is_pinned }, room.is_pinned ? 'Чат откреплён' : 'Чат закреплён'))}>
+            <Pin /><span>{room.is_pinned ? 'Открепить' : 'Закрепить'}</span>
+          </button>
+          <button type="button" className="cv-swipe__action cv-swipe__action--archive" tabIndex={isRightOpen ? 0 : -1} onClick={() => runSwipeAction(() => setPrefs(room, { archived: !room.is_archived }, room.is_archived ? 'Чат возвращён из архива' : 'Чат в архиве'))}>
+            <IconArchive /><span>{room.is_archived ? 'Вернуть' : 'В архив'}</span>
+          </button>
+          <button type="button" className="cv-swipe__action cv-swipe__action--delete" tabIndex={isRightOpen ? 0 : -1} onClick={() => runSwipeAction(() => removeChat(room))}>
+            <Trash2 /><span>Удалить</span>
+          </button>
+        </div>
+        <div
+          className={`cv-swipe__item ${dragging ? 'is-dragging' : ''}`}
+          style={{ transform: `translate3d(${dx}px, 0, 0)` }}
+          onPointerDown={(event) => swipeOnPointerDown(event, room, unread)}
+          onPointerMove={(event) => swipeOnPointerMove(event, room)}
+          onPointerUp={(event) => swipeOnPointerEnd(event, room)}
+          onPointerCancel={(event) => swipeOnPointerEnd(event, room)}
+        >
+          {item}
+        </div>
       </div>
     );
   };
@@ -329,7 +452,7 @@ export function ChatListPanel({
     <>
       <div className="cv-sidebar__header">
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="cv-sidebar__title">Сообщения</div>
+          <div className="cv-sidebar__title">Чаты</div>
         </div>
         <button type="button" className="cv-icon-btn" onClick={onRefresh} title="Обновить" aria-label="Обновить список чатов">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>
@@ -376,7 +499,7 @@ export function ChatListPanel({
 
       {error && <div className="cv-error-banner" role="alert">{error}</div>}
 
-      <div className="cv-chatlist" role="list">
+      <div className="cv-chatlist" role="list" ref={listRef}>
         {loading && conversations.length === 0 ? (
           Array.from({ length: 6 }).map((_, index) => (
             <div key={index} className="cv-skeleton-row">
@@ -391,7 +514,7 @@ export function ChatListPanel({
           <div className="cv-empty-list">
             <div className="cv-empty-list__icon"><IconInbox /></div>
             <strong>{filter === 'archive' ? 'Архив пуст' : filter === 'favorites' ? 'В избранном пока пусто' : 'Пока нет чатов'}</strong>
-            <span>{filter === 'archive' ? 'Сюда попадают чаты, которые вы archived.' : 'Начните личный диалог или создайте группу.'}</span>
+            <span>{filter === 'archive' ? 'Сюда попадают чаты, которые вы убрали из списка.' : 'Начните личный диалог или создайте группу.'}</span>
             <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" style={{ marginTop: 6 }} onClick={() => setShowNewChat(true)}>
               <Plus /> Новый чат
             </button>

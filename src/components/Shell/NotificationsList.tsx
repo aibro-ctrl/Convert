@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Notification, notificationsAPI, usersAPI } from '../../utils/api';
 import { toast } from '../ui/sonner';
+import { useAuth } from '../../contexts/AuthContext';
 import { IconBell, IconCheckCheck, IconInbox, IconMessageSquare } from '../ui/cv-icons';
 import { Heart, UserPlus, Phone, Trash2, Check, X as XIcon, AtSign } from '../ui/icons';
 
@@ -31,6 +32,7 @@ export function NotificationsList({
   onOpenUser: (userId: string) => void;
   onUnreadChange?: (count: number) => void;
 }) {
+  const { user } = useAuth();
   const [items, setItems] = useState<Notification[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -94,8 +96,7 @@ export function NotificationsList({
     if (!item.fromUserId) return;
     setPending((p) => ({ ...p, [item.id]: true }));
     try {
-      const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
-      await usersAPI.acceptFriendRequest(`${item.fromUserId}:${me}`);
+      await usersAPI.acceptFriendRequest(`${item.fromUserId}:${user?.id || ''}`);
       toast.success('Заявка принята');
       onOpenUser(item.fromUserId);
     } catch (err: any) {
@@ -109,8 +110,7 @@ export function NotificationsList({
     if (!item.fromUserId) return;
     setPending((p) => ({ ...p, [item.id]: true }));
     try {
-      const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
-      await usersAPI.rejectFriendRequest(`${item.fromUserId}:${me}`);
+      await usersAPI.rejectFriendRequest(`${item.fromUserId}:${user?.id || ''}`);
       await notificationsAPI.delete(item.id).catch(() => undefined);
       setItems((prev) => prev.filter((n) => n.id !== item.id));
       toast.success('Заявка отклонена');
