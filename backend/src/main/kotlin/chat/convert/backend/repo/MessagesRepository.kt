@@ -128,8 +128,11 @@ class MessagesRepository(
         val readBy = conn.query("select user_id from message_reads where message_id = ? order by read_at limit 100", messageId) { it.uuid("user_id").toString() }
         val poll = loadPoll(conn, messageId, viewerId)
         val replyPreview = base.replyToId?.let { rid ->
-            conn.queryOne("select content, deleted_at from messages where id = ?", UUID.fromString(rid)) {
-                if (it.instantOrNull("deleted_at") != null) "[сообщение удалено]" else it.getString("content").take(120)
+            conn.queryOne("select content, deleted_at, type from messages where id = ?", UUID.fromString(rid)) {
+                when {
+                    it.instantOrNull("deleted_at") != null -> "[сообщение удалено]"
+                    else -> humanizePreview(it.getString("type"), it.getString("content") ?: "")
+                }
             }
         }
         return base.copy(attachments = attachments, reactions = reactions, readBy = readBy, poll = poll, replyToPreview = replyPreview)
@@ -181,7 +184,7 @@ class MessagesRepository(
         val access = requireAccess(c, conversationId, senderId)
         requireNotBanned(c, senderId)
         requireNotMuted(c, senderId)
-        if (type !in setOf("text", "audio", "video", "voice", "image", "file", "poll")) throw ServiceException(400, "Недопустимый тип сообщения")
+        if (type !in setOf("text", "audio", "video", "video_note", "voice", "image", "file", "poll")) throw ServiceException(400, "Недопустимый тип сообщения")
         val content = rawContent.trim()
         if (content.length > 8000) throw ServiceException(400, "Сообщение слишком длинное")
         if (type != "poll" && content.isEmpty() && attachmentIds.isEmpty()) throw ServiceException(400, "Пустое сообщение")
@@ -466,5 +469,27 @@ class MessagesRepository(
     private fun pollVoterKey(messageId: UUID, userId: UUID, anonymous: Boolean): UUID? = when {
         !anonymous -> userId
         else -> UUID.nameUUIDFromBytes("convert-anon-poll:$messageId:$userId".toByteArray())
+    }
+}
+
+/** Shell-friendly preview used for reply quotes: attachments read as words, never as raw URLs. */
+internal fun humanizePreview(type: String, content: String): String {
+    val raw = content.trim()
+    return when (type) {
+        "voice", "audio" -> "Голосовое сообщение"
+        "video_note" -> "Видеосообщение (кружок)"
+        "video" -> "Видео"
+        "image" -> "Изображение"
+        "file" -> "Файл"
+        "poll" -> "Опрос"
+        else -> {
+            val fileMatch = Regex("^📎\\s*\\[([^\\]]+)]\\([^)]+\\)$").find(raw)
+            when {
+                fileMatch != null -> "Файл: ${fileMatch.groupValues[1]}"
+                raw.startsWith("![") && raw.contains("](") -> "Изображение"
+                raw.startsWith("http://") || raw.startsWith("https://") -> "Вложение"
+                else -> raw.take(120)
+            }
+        }
     }
 }

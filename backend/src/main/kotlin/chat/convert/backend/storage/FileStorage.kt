@@ -123,7 +123,11 @@ class MediaUrlSigner(private val secret: String, private val publicBaseUrl: Stri
     }
 
     fun url(bucket: String, path: String, ttl: Long = ttlSeconds): String {
-        val expires = Instant.now().epochSecond + ttl
+        // Quantize the expiry to an hour boundary so the same media object keeps one stable URL
+        // between polls. Otherwise every list refresh returns a new signed URL and clients
+        // reload (flicker) every avatar and attachment.
+        val bucketSeconds = 3600L
+        val expires = ((Instant.now().epochSecond + ttl + bucketSeconds - 1) / bucketSeconds) * bucketSeconds
         val signature = sign(bucket, path, expires)
         return "${publicBaseUrl.trimEnd('/')}/api/v1/media/$bucket/$path?expires=$expires&signature=$signature"
     }
