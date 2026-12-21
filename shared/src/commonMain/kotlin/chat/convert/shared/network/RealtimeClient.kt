@@ -36,8 +36,10 @@ class RealtimeClient(private val http: HttpClient, private val api: ConvertApi) 
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
     private var job: Job? = null
     private var activeSocket: io.ktor.client.plugins.websocket.DefaultClientWebSocketSession? = null
+    private var lastScope: CoroutineScope? = null
 
     fun start(scope: CoroutineScope) {
+        lastScope = scope
         if (job?.isActive == true) return
         job = scope.launch {
             var attempt = 0
@@ -108,6 +110,13 @@ class RealtimeClient(private val http: HttpClient, private val api: ConvertApi) 
         job = null
         activeSocket = null
         _connected.value = false
+    }
+
+    /** Closes the current socket and reconnects to the current [ConvertApi.baseUrl] (after gateway failover). */
+    fun reconnect() {
+        val scope = lastScope ?: return
+        stop()
+        start(scope)
     }
 
     /** Best-effort typing signal over the already authenticated socket. */

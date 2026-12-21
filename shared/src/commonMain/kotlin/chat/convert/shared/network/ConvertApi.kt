@@ -83,7 +83,16 @@ class ConvertApi(
     private var refreshMutex: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()
 
     fun currentAccessToken(): String? = accessToken
+    fun currentRefreshToken(): String? = refreshToken
     fun isLoggedIn(): Boolean = !accessToken.isNullOrBlank()
+
+    /** Applies tokens refreshed by a mesh gateway transport without dropping the stored session. */
+    fun applyRefreshedTokens(newAccessToken: String, newRefreshToken: String? = null) {
+        accessToken = newAccessToken
+        if (!newRefreshToken.isNullOrBlank()) refreshToken = newRefreshToken
+        val stored = sessionStore.load() ?: return
+        sessionStore.save(stored.copy(accessToken = newAccessToken, refreshToken = newRefreshToken ?: stored.refreshToken))
+    }
 
     fun updateBaseUrl(url: String) {
         baseUrl = normalizeBaseUrl(url)

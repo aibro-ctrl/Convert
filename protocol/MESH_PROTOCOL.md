@@ -13,7 +13,8 @@
 > routing/gateway auth proxying, E2EE (Signal/MLS), encrypted attachments, E2EE calls, push
 > notifications, installers, Windows services, mesh admin UI, and full first-launch onboarding
 > for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
-> adapter (`shared/.../mesh/HttpMeshTransport.kt`), but Compose UI/runtime wiring is still pending.
+> adapter (`shared/.../mesh/HttpMeshTransport.kt`) and Compose runtime/UI wiring (AppController mesh
+> loop, persistent pins/preferences/queue, Settings → «Сервер и сеть», realtime reconnect).
 > The application still must not claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
 
 ## 1. Node identity
@@ -253,6 +254,22 @@ preferred region, provide a custom directory URL, view every verified server wit
 score/exclusion reason and fingerprint, choose a server manually (no silent fallback when it is
 unavailable) or reset network preferences (pins are intentionally kept).
 
+**Compose (Android / Windows / macOS desktop) runtime:** `AppController` owns a 20-second
+`MeshConnectionManager` loop using `HttpMeshTransport` over the shared Ktor client, with token
+callbacks into `ConvertApi` (`currentAccessToken/currentRefreshToken/applyRefreshedTokens`). On a
+successful selection it updates `ConvertApi.baseUrl` to the verified gateway and calls
+`RealtimeClient.reconnect()` when the gateway changes; a user-visible info event is emitted on
+failover. Preferences, public pins and the outgoing queue are persisted through `MeshStorage`
+(desktop: `~/.convert/mesh.json` with owner-only permissions; Android: EncryptedSharedPreferences).
+`AppController.mesh: StateFlow<MeshUiState>` exposes status, gateway, latency, last sync, queue,
+verified servers with exclusion reasons, and preferences. `Settings → Сервер и сеть` in Compose
+shows the same data/actions as Web: auto/manual selection, preferred region chips, verified server
+list with fingerprints and manual buttons, custom directory URL, check/failover/reset, plus the
+legacy manual API address fallback. Selecting a manually unavailable server never silently falls
+back to another gateway. Kotlin runtime limitations: no pre-login first-launch onboarding screen
+yet; pins are remembered per app install (mesh storage) but there is no import/export; the API
+origin is only switched after a successfully authenticated connection.
+
 **Remaining runtime limitation:** independent nodes currently have separate account databases and
 signing keys; a bearer session restored on another node only succeeds if that node shares the auth
 database/trust domain. True cross-node gateway authentication and home-server routing are part of the
@@ -313,8 +330,8 @@ single protected bootstrap super-administrator.
 
 ## 8. Next steps
 
-1. Compose runtime/UI (Settings → Server & network, first-launch server/region chooser) using the
-   already implemented shared engines and `HttpMeshTransport` (Ktor).
+1. First-launch onboarding before login (Web + Compose): choose global network/region/private
+   federation/custom server, live connection status; start sync from the server-provided cursor.
 2. Cross-node identity/home-server routing: regional gateways that authenticate against the user's
    home server (or a shared auth trust domain), global `user@server` identities, remote contacts.
 3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only

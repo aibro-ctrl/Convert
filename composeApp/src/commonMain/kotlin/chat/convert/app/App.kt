@@ -90,7 +90,8 @@ fun App() {
             single { createPlatformHttpClient() }
             single { ConvertApi(get(), services.defaultBaseUrl, services.sessionStore) }
             single { RealtimeClient(get(), get()) }
-            single { AppController(get(), get(), services.cache, get(), scope) }
+            single { services.meshStorage }
+            single { AppController(get(), get(), services.cache, get(), scope, get()) }
         }
         org.koin.dsl.koinApplication { modules(appModule) }
     }
@@ -2258,10 +2259,74 @@ private fun AchievementsSection(controller: AppController) {
     }
 }
 
+private val meshStatusLabels = mapOf(
+    "IDLE" to "Ожидание",
+    "DISCOVERING" to "Поиск серверов",
+    "SELECTING" to "Выбор лучшего сервера",
+    "VERIFYING" to "Проверка идентичности",
+    "CONNECTING" to "Подключение",
+    "CONNECTED" to "Подключено",
+    "RECONNECTING" to "Переподключение",
+    "SWITCHING" to "Смена сервера",
+    "OFFLINE" to "Офлайн",
+    "AUTH_REQUIRED" to "Требуется вход",
+    "SERVER_UNAVAILABLE" to "Сервер недоступен",
+)
+
+private val meshServerStatusLabels = mapOf(
+    "ONLINE" to "Доступен",
+    "DEGRADED" to "Работает с ограничениями",
+    "OVERLOADED" to "Перегружен",
+    "OFFLINE" to "Недоступен",
+    "MAINTENANCE" to "Обслуживание",
+    "UNVERIFIED" to "Не проверен",
+)
+
+private val meshExclusionLabels = mapOf(
+    "STATUS_OFFLINE" to "сервер не отвечает",
+    "STATUS_OVERLOADED" to "сервер перегружен",
+    "STATUS_MAINTENANCE" to "сервер на обслуживании",
+    "STATUS_DEGRADED" to "сервер работает с ограничениями",
+    "STATUS_UNVERIFIED" to "сервер не проверен",
+    "NO_LATENCY" to "нет измерения задержки",
+    "LATENCY_TOO_HIGH" to "слишком высокая задержка",
+    "HEALTH_STALE" to "устаревшие данные о состоянии",
+    "PROTOCOL_UNSUPPORTED" to "несовместимая версия протокола",
+    "MISSING_CAPABILITY" to "не поддерживает сообщения",
+    "MANUAL_SERVER_MISMATCH" to "не выбран вручную",
+)
+
+private val meshRegionLabels = mapOf(
+    "europe" to "Европа",
+    "north-america" to "Северная Америка",
+    "south-america" to "Южная Америка",
+    "asia-pacific" to "АТР",
+    "middle-east" to "Ближний Восток",
+    "africa" to "Африка",
+    "default" to "По умолчанию",
+    "local" to "Локальная сеть",
+)
+
+private fun meshRegionLabel(region: String?): String = meshRegionLabels[region.orEmpty().lowercase()] ?: region.orEmpty().ifBlank { "—" }
+
+@Composable
+private fun MeshInfoRow(label: String, value: String, hint: String? = null) {
+    val colors = convertColors
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.Top) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (hint != null) Text(hint, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(value, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(0.9f))
+    }
+}
+
 @Composable
 private fun SettingsPane(controller: AppController, user: User) {
     val settings by controller.settings.collectAsState()
     val serverUrl by controller.serverUrl.collectAsState()
+    val mesh by controller.mesh.collectAsState()
     val colors = convertColors
     val sections = listOf(
         "profile" to "Профиль",
@@ -2270,11 +2335,20 @@ private fun SettingsPane(controller: AppController, user: User) {
         "notifications" to "Уведомления",
         "achievements" to "Достижения",
         "devices" to "Устройства",
-        "server" to "Сервер",
+        "server" to "Сервер и сеть",
         "about" to "О приложении",
     )
     var section by remember { mutableStateOf("appearance") }
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
+    var directoryInput by remember(mesh.customDirectoryUrl) { mutableStateOf(mesh.customDirectoryUrl ?: "") }
+    val availableRegions = buildList {
+        add("" to "Не важно")
+        val discovered = (mesh.servers.map { it.region } + listOf("europe", "north-america", "south-america", "asia-pacific", "middle-east", "africa"))
+            .filter { it.isNotBlank() }.distinct()
+        discovered.forEach { region -> add(region to meshRegionLabel(region)) }
+        val preferred = mesh.preferredRegion
+        if (!preferred.isNullOrBlank() && discovered.none { it.equals(preferred, ignoreCase = true) }) add(preferred to meshRegionLabel(preferred))
+    }
     var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
     var devicesLoading by remember { mutableStateOf(false) }
     var devicesError by remember { mutableStateOf<String?>(null) }
@@ -2390,10 +2464,131 @@ private fun SettingsPane(controller: AppController, user: User) {
                         }
                         TextButton(onClick = { controller.logout() }) { Text("Выйти на всех устройствах", color = colors.danger) }
                     }
-                    "server" -> SettingsSection("Сервер", "После смены сервера потребуется войти заново.") {
-                        OutlinedTextField(serverInput, { serverInput = it }, label = { Text("Адрес API") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                        GradientButton("Сменить сервер и выйти", onClick = { controller.setServerUrl(serverInput); controller.logout() }, enabled = serverInput.isNotBlank() && serverInput.trimEnd('/') != serverUrl, modifier = Modifier.fillMaxWidth())
-                        Spacer(Modifier.height(6.dp))
+                    "server" -> {
+                        SettingsSection("Текущее подключение", "Состояние защищённого соединения с узлом Convert Mesh.") {
+                            MeshInfoRow("Статус", meshStatusLabels[mesh.status] ?: mesh.status, if (mesh.ready) null else "Идёт первичный поиск серверов")
+                            MeshInfoRow("Текущий сервер", mesh.gatewayName?.let { "$it · ${meshRegionLabel(mesh.gatewayRegion)}" } ?: "Сервер ещё не выбран", mesh.gatewayUrl)
+                            MeshInfoRow("Задержка", mesh.latencyMs?.let { "$it мс" } ?: "—", "Измеряется клиентом до выбранного сервера")
+                            MeshInfoRow("Последняя синхронизация", mesh.lastSyncAtMs?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString().substringAfter('T').take(8) + " UTC" } ?: "—", "Пропущенные события восстанавливаются по курсору")
+                            MeshInfoRow("Очередь сообщений", mesh.pendingMessages.toString(), "Исходящие, ожидающие подтверждения сервера")
+                        }
+
+                        SettingsSection("Выбор сервера", "Автоматический режим измеряет реальную задержку и состояние серверов. При сбое подключение переходит на резервный узел.") {
+                            ToggleRow("Автоматический выбор сервера", "Выключите, чтобы выбрать проверенный сервер вручную", mesh.autoSelection) { enabled -> controller.setMeshAutoSelection(enabled) }
+                            Text("Предпочитаемый регион", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                availableRegions.forEach { (value, label) ->
+                                    val active = (mesh.preferredRegion ?: "") == value
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (active) colors.accentSoft else colors.surfaceAlt,
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
+                                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = mesh.autoSelection) { controller.setMeshPreferredRegion(value.ifBlank { null }) },
+                                    ) {
+                                        Text(
+                                            label, Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (active) colors.accent else colors.textSecondary,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            if (!mesh.autoSelection && mesh.manualServerId == null) {
+                                Text("Автоматический выбор выключен. Выберите доступный сервер из списка ниже.", color = colors.warning, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (mesh.status == "SERVER_UNAVAILABLE" && !mesh.autoSelection) {
+                                Text("Выбранный вручную сервер недоступен или не прошёл проверку. Выберите другой сервер или включите автоматический выбор.", color = colors.danger, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            GradientButton("Проверить сейчас", onClick = { controller.refreshMesh() }, modifier = Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { controller.failoverMesh() }, enabled = mesh.connected, modifier = Modifier.weight(1f)) { Text("На резервный", fontSize = 13.sp) }
+                                TextButton(onClick = { controller.resetMeshPreferences() }, modifier = Modifier.weight(1f)) { Text("Сбросить настройки", fontSize = 13.sp) }
+                            }
+                        }
+
+                        SettingsSection("Проверенные серверы", "Каждый сервер проверяется по подписи Ed25519 и закрепляется при первом подключении. Ручной выбор не отключает проверку идентичности.") {
+                            if (mesh.servers.isEmpty()) {
+                                Text("Пока нет проверенных серверов. Нажмите «Проверить сейчас» или укажите каталог серверов.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                            } else mesh.servers.forEach { server ->
+                                val current = mesh.connected && mesh.gatewayUrl == server.baseUrl && mesh.gatewayName == server.name
+                                val isManual = !mesh.autoSelection && mesh.manualServerId == server.serverId
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.surfaceAlt,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (current) colors.accent else colors.border),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                ) {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(server.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
+                                            Text(meshRegionLabel(server.region), color = colors.accent, style = MaterialTheme.typography.labelSmall)
+                                            if (current) Text("Текущий", color = colors.success, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                            if (isManual) Text("Выбран вручную", color = colors.accent, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Text(server.baseUrl, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                                        val statusText = meshServerStatusLabels[server.status] ?: server.status
+                                        val details = buildString {
+                                            append(statusText)
+                                            if (server.latencyMs != null) append(" · ${server.latencyMs} мс")
+                                            if (!server.eligible) {
+                                                val reason = server.exclusionReason?.let { meshExclusionLabels[it] ?: it }
+                                                if (reason != null) append(" · не участвует в выборе: $reason")
+                                            }
+                                        }
+                                        Text(details, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            if (server.fingerprint.isNotBlank()) server.fingerprint.take(33) + "…" else "отпечаток недоступен",
+                                            color = colors.textTertiary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        )
+                                        OutlinedButton(
+                                            onClick = { controller.selectMeshServer(server.serverId) },
+                                            enabled = server.eligible && !(isManual && current),
+                                            modifier = Modifier.align(Alignment.End),
+                                        ) {
+                                            Text(if (isManual) "Выбран" else "Выбрать вручную", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsSection("Каталог серверов", "Узел, который отдаёт подписанный каталог. Пустое поле — использовать текущий адрес API.") {
+                            OutlinedTextField(
+                                directoryInput,
+                                { directoryInput = it },
+                                label = { Text("Адрес каталога (необязательно)") },
+                                placeholder = { Text("https://directory.example") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifBlank { null }) },
+                                    enabled = directoryInput.trim().removeSuffix("/") != (mesh.customDirectoryUrl ?: ""),
+                                    modifier = Modifier.weight(1f),
+                                ) { Text("Сохранить каталог", fontSize = 13.sp) }
+                                if (mesh.customDirectoryUrl != null) {
+                                    TextButton(onClick = { directoryInput = ""; controller.setMeshCustomDirectory(null) }, modifier = Modifier.weight(1f)) { Text("Сбросить", fontSize = 13.sp) }
+                                }
+                            }
+                            Text("Активные каталоги: ${mesh.directoryUrls.joinToString(" · ").ifBlank { "не настроены" }}", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                        }
+
+                        SettingsSection("Ручной адрес API", "Резервный способ, если каталог серверов недоступен. После смены сервера потребуется войти заново.") {
+                            OutlinedTextField(serverInput, { serverInput = it }, label = { Text("Адрес API") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                            OutlinedButton(
+                                onClick = { controller.setServerUrl(serverInput); controller.logout() },
+                                enabled = serverInput.isNotBlank() && serverInput.trimEnd('/') != serverUrl,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text("Сменить сервер и выйти") }
+                        }
                     }
                     "about" -> SettingsSection("О приложении") {
                         Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)

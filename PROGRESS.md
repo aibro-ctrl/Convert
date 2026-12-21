@@ -241,6 +241,15 @@
 - **Kotlin HTTP-транспорт**: `shared/.../mesh/HttpMeshTransport.kt` (Ktor) повторяет Web-адаптер: directory/health, `/auth/me` + однократный refresh, `/sync`, идемпотентная отправка `SENT_HOME`; 3 теста на MockEngine. В `MeshConnectionManager` добавлены `lastDecision`/`verifiedEntries()` для будущего Compose UI.
 - **Ограничения**: независимые узлы пока имеют отдельные БД/ключи, поэтому реальный failover с восстановлением сессии между разными узлами заработает только после межузловой аутентификации/домашнего сервера (следующий этап). В Compose (Android/Desktop) runtime и экран «Сервер и сеть» ещё не подключены. Первичный онбординг до входа (выбор региона/федерации) не сделан.
 
+## Convert Mesh — Stage 1.6: runtime и «Сервер и сеть» в Compose (Android, Windows, macOS)
+
+- **AppController**: добавлен mesh-runtime поверх уже готовых shared-движков и `HttpMeshTransport`: цикл discovery/health/selection каждые 20 с, восстановление сессии, автоматический перевод `ConvertApi.baseUrl` на выбранный проверенный gateway, `RealtimeClient.reconnect()` при смене узла, информационное событие при failover. Токены обновляются через `ConvertApi.applyRefreshedTokens`.
+- **Персистентность**: `PlatformServices.meshStorage` — desktop `~/.convert/mesh.json` (права 0600), Android `EncryptedSharedPreferences`; хранятся настройки сети, публичные fingerprint-пины и очередь исходящих. Очередь использует `JsonOutgoingQueueStore`.
+- **Настройки → «Сервер и сеть» (Compose)**: статус, текущий сервер/регион/задержка/последняя синхронизация/очередь, автоматический/ручной выбор, чипы предпочитаемого региона, список проверенных серверов (статус, задержка, причина исключения, отпечаток, кнопка ручного выбора), каталог серверов, «Проверить сейчас» / «На резервный» / «Сбросить настройки», а также прежний ручной адрес API как резервный вариант.
+- **Общий слой**: `ConvertApi.currentRefreshToken/applyRefreshedTokens`, `RealtimeClient.reconnect()`. Web и Compose используют одинаковые `MeshSelectionConfig` (включая `manualServerId`) и conformance-сценарии.
+- **Проверено**: `:shared:desktopTest` (24 теста), `:composeApp:compileKotlinDesktop`, `:composeApp:assembleDebug` — PASS. Android-сборка использует Tink для Ed25519 и EncryptedSharedPreferences для mesh-хранилища.
+- **Ограничения**: экран первого запуска до входа (выбор региона/федерации) в Compose ещё не сделан; межузловая аутентификация независимых узлов и федеративная доставка остаются следующими этапами.
+
 ## Что не работает / не проверено (честный список)
 
 1. **Полный серверный стек на VPS** не запускался: нет Docker в среде. Возможны правки при первом реальном `install.sh` (теги образов Supabase, маршруты Envoy, здоровье сервисов).

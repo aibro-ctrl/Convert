@@ -7,10 +7,23 @@ import chat.convert.shared.storage.SessionStore
 
 class PickedFile(val name: String, val bytes: ByteArray, val contentType: String)
 
+/** Small persistent key/value storage for mesh preferences, public pins and the outgoing queue. */
+interface MeshStorage {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+}
+
+class InMemoryMeshStorage : MeshStorage {
+    private val values = mutableMapOf<String, String>()
+    override fun get(key: String): String? = values[key]
+    override fun put(key: String, value: String) { values[key] = value }
+}
+
 class PlatformServices(
     val sessionStore: SessionStore,
     val cache: ChatCache,
     val defaultBaseUrl: String,
+    val meshStorage: MeshStorage = InMemoryMeshStorage(),
 )
 
 expect object PlatformInfo {

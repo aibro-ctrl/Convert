@@ -98,6 +98,19 @@ private class AndroidSessionStore(context: Context) : SessionStore {
     }
 }
 
+private class AndroidMeshStorage(context: Context) : MeshStorage {
+    private val prefs = EncryptedSharedPreferences.create(
+        context,
+        "convert_mesh",
+        MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+    )
+
+    override fun get(key: String): String? = prefs.getString(key, null)
+    override fun put(key: String, value: String) { prefs.edit().putString(key, value).apply() }
+}
+
 @Composable
 actual fun rememberPlatformServices(): PlatformServices {
     val context = LocalContext.current.applicationContext
@@ -107,6 +120,7 @@ actual fun rememberPlatformServices(): PlatformServices {
             sessionStore = AndroidSessionStore(context),
             cache = ChatCache(AndroidSqliteDriver(ConvertDatabase.Schema, context, "convert.db")),
             defaultBaseUrl = BuildConfig.DEFAULT_API_URL,
+            meshStorage = AndroidMeshStorage(context),
         )
     }
 }

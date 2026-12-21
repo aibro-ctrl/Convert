@@ -76,6 +76,26 @@ private class DesktopSessionStore : SessionStore {
     }
 }
 
+private class DesktopMeshStorage : MeshStorage {
+    private val file = convertHome().resolve("mesh.json")
+    private val lock = Any()
+
+    private fun readAll(): Map<String, String> = runCatching {
+        if (!Files.exists(file)) emptyMap() else convertJson.decodeFromString<Map<String, String>>(Files.readString(file))
+    }.getOrDefault(emptyMap())
+
+    override fun get(key: String): String? = synchronized(lock) { readAll()[key] }
+
+    override fun put(key: String, value: String) {
+        synchronized(lock) {
+            val next = readAll().toMutableMap()
+            next[key] = value
+            Files.writeString(file, convertJson.encodeToString(next))
+            runCatching { Files.setPosixFilePermissions(file, setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE)) }
+        }
+    }
+}
+
 @Composable
 actual fun rememberPlatformServices(): PlatformServices = remember {
     val dbFile = convertHome().resolve("convert.db").toFile()
@@ -87,6 +107,7 @@ actual fun rememberPlatformServices(): PlatformServices = remember {
         sessionStore = DesktopSessionStore(),
         cache = ChatCache(driver),
         defaultBaseUrl = PlatformInfo.defaultBaseUrl,
+        meshStorage = DesktopMeshStorage(),
     )
 }
 

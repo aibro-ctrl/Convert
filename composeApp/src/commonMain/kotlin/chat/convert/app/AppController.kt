@@ -1,5 +1,16 @@
 package chat.convert.app
 
+import chat.convert.shared.mesh.HttpMeshTransport
+import chat.convert.shared.mesh.JsonOutgoingQueueStore
+import chat.convert.shared.mesh.MeshConnectResult
+import chat.convert.shared.mesh.MeshConnectionManager
+import chat.convert.shared.mesh.MeshConnectionStatus
+import chat.convert.shared.mesh.MeshDirectoryEntry
+import chat.convert.shared.mesh.MeshEventTypes
+import chat.convert.shared.mesh.MeshPinnedServerStore
+import chat.convert.shared.mesh.MeshScoredCandidate
+import chat.convert.shared.mesh.MeshSelectionConfig
+import chat.convert.shared.mesh.OfflineMessageQueue
 import chat.convert.shared.model.*
 import chat.convert.shared.network.ApiException
 import chat.convert.shared.network.ConvertApi
@@ -9,6 +20,11 @@ import chat.convert.shared.network.randomUuid
 import chat.convert.shared.storage.ChatCache
 import chat.convert.shared.storage.StoredSession
 import chat.convert.shared.validation.Validation
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.Clock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -47,12 +63,69 @@ data class ActiveCallState(
     val conversationTitle: String,
 )
 
+@Serializable
+data class MeshClientPrefs(
+    val autoSelection: Boolean = true,
+    val preferredRegion: String? = null,
+    val manualServerId: String? = null,
+    val customDirectoryUrl: String? = null,
+)
+
+data class MeshServerItem(
+    val serverId: String,
+    val name: String,
+    val baseUrl: String,
+    val region: String,
+    val fingerprint: String,
+    val status: String,
+    val latencyMs: Int? = null,
+    val score: Int? = null,
+    val eligible: Boolean = false,
+    val exclusionReason: String? = null,
+    val capabilities: List<String> = emptyList(),
+)
+
+data class MeshUiState(
+    val status: String = "IDLE",
+    val ready: Boolean = false,
+    val connected: Boolean = false,
+    val gatewayName: String? = null,
+    val gatewayUrl: String? = null,
+    val gatewayRegion: String? = null,
+    val gatewayStatus: String? = null,
+    val latencyMs: Int? = null,
+    val lastSyncAtMs: Long? = null,
+    val pendingMessages: Int = 0,
+    val servers: List<MeshServerItem> = emptyList(),
+    val autoSelection: Boolean = true,
+    val preferredRegion: String? = null,
+    val manualServerId: String? = null,
+    val customDirectoryUrl: String? = null,
+    val directoryUrls: List<String> = emptyList(),
+    val lastEvent: String? = null,
+)
+
+/** Persistent public-key fingerprints for TOFU pinning (never stores private keys). */
+private class StoragePinnedServerStore(private val storage: MeshStorage) : MeshPinnedServerStore {
+    private val pins: MutableMap<String, String> = runCatching {
+        convertJson.decodeFromString<Map<String, String>>(storage.get("pins") ?: "{}").toMutableMap()
+    }.getOrDefault(mutableMapOf())
+
+    override fun fingerprintOf(serverId: String): String? = pins[serverId]
+
+    override fun pin(serverId: String, fingerprint: String) {
+        pins[serverId] = fingerprint
+        runCatching { storage.put("pins", convertJson.encodeToString(pins.toMap())) }
+    }
+}
+
 class AppController(
     val api: ConvertApi,
     private val realtime: RealtimeClient,
     private val cache: ChatCache,
     private val http: io.ktor.client.HttpClient,
     private val scope: CoroutineScope,
+    private val meshStorage: MeshStorage,
 ) {
     private val _auth = MutableStateFlow<AuthState>(AuthState.Loading)
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
@@ -97,6 +170,15 @@ class AppController(
     private val _settings = MutableStateFlow(AppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    private val _mesh = MutableStateFlow(MeshUiState())
+    val mesh: StateFlow<MeshUiState> = _mesh.asStateFlow()
+    private var meshPrefs: MeshClientPrefs = loadMeshPrefs()
+    private val meshQueue = OfflineMessageQueue(JsonOutgoingQueueStore(meshStorage.get("queue")) { meshStorage.put("queue", it) })
+    private val meshPins = StoragePinnedServerStore(meshStorage)
+    private var meshManager: MeshConnectionManager = buildMeshManager()
+    private val meshMutex = Mutex()
+    private var meshReady = false
+
     private var pollingJob: Job? = null
     private var activeCallId: String? = null
 
@@ -110,6 +192,172 @@ class AppController(
                 if (isConnected && _auth.value is AuthState.LoggedIn) refreshAll()
             }
         }
+        // Mesh discovery/health loop runs for the whole lifetime of the controller, independent of login:
+        // before login it only verifies and lists servers; after login it also restores the session.
+        scope.launch {
+            while (isActive) {
+                runCatching { connectMeshInternal(false) }
+                delay(20_000)
+            }
+        }
+    }
+
+    // ---- Convert Mesh (discovery, health, gateway selection/failover) ----
+
+    private fun loadMeshPrefs(): MeshClientPrefs = runCatching {
+        convertJson.decodeFromString<MeshClientPrefs>(meshStorage.get("prefs") ?: "{}")
+    }.getOrDefault(MeshClientPrefs())
+
+    private fun saveMeshPrefs() {
+        runCatching { meshStorage.put("prefs", convertJson.encodeToString(meshPrefs)) }
+    }
+
+    private fun buildMeshManager(): MeshConnectionManager {
+        val transport = HttpMeshTransport(
+            http = http,
+            getAccessToken = { api.currentAccessToken() },
+            getRefreshToken = { api.currentRefreshToken() },
+            onTokensRefreshed = { access, refresh -> api.applyRefreshedTokens(access, refresh) },
+        )
+        val custom = meshPrefs.customDirectoryUrl?.takeIf { it.isNotBlank() }
+        val directories: List<String> = if (custom != null) listOf(custom as String) else listOf(api.baseUrl.trimEnd('/'))
+        val selection = MeshSelectionConfig(
+            preferredRegion = if (meshPrefs.autoSelection) meshPrefs.preferredRegion else null,
+            manualServerId = if (meshPrefs.autoSelection) null else meshPrefs.manualServerId,
+        )
+        return MeshConnectionManager(
+            directoryUrls = directories,
+            transport = transport,
+            queue = meshQueue,
+            selectionConfig = selection,
+            pins = meshPins,
+            failureThreshold = 2,
+            recoveryThreshold = 2,
+            failureCooldownMs = 30_000,
+        )
+    }
+
+    private fun toMeshServer(candidate: MeshScoredCandidate, entries: Map<String, MeshDirectoryEntry>): MeshServerItem {
+        val entry = entries[candidate.serverId]
+        return MeshServerItem(
+            serverId = candidate.serverId,
+            name = entry?.record?.name ?: candidate.serverId,
+            baseUrl = entry?.record?.baseUrl ?: "",
+            region = candidate.region,
+            fingerprint = entry?.record?.fingerprint ?: "",
+            status = candidate.status,
+            latencyMs = candidate.latencyMs,
+            score = candidate.score,
+            eligible = candidate.eligible,
+            exclusionReason = candidate.exclusionReason,
+            capabilities = entry?.record?.capabilities ?: emptyList(),
+        )
+    }
+
+    private fun publishMeshState() {
+        val decision = meshManager.lastDecision
+        val entries = meshManager.verifiedEntries().associateBy { it.record.serverId }
+        val servers = buildList {
+            decision?.ranked?.forEach { add(toMeshServer(it, entries)) }
+            decision?.excluded?.forEach { add(toMeshServer(it, entries)) }
+        }
+        val gateway = meshManager.currentRecord
+        val gatewayCandidate = gateway?.let { record -> decision?.ranked?.firstOrNull { it.serverId == record.serverId } }
+        val activeDirectories: List<String> = meshPrefs.customDirectoryUrl?.let { listOf(it) } ?: listOf(api.baseUrl.trimEnd('/'))
+        _mesh.value = MeshUiState(
+            status = meshManager.status.name,
+            ready = meshReady,
+            connected = meshManager.status == MeshConnectionStatus.CONNECTED && gateway != null,
+            gatewayName = gateway?.name,
+            gatewayUrl = gateway?.baseUrl,
+            gatewayRegion = gateway?.region,
+            gatewayStatus = gatewayCandidate?.status,
+            latencyMs = gatewayCandidate?.latencyMs,
+            lastSyncAtMs = meshManager.lastSyncAtMs,
+            pendingMessages = meshQueue.pendingCount(),
+            servers = servers,
+            autoSelection = meshPrefs.autoSelection,
+            preferredRegion = meshPrefs.preferredRegion,
+            manualServerId = meshPrefs.manualServerId,
+            customDirectoryUrl = meshPrefs.customDirectoryUrl,
+            directoryUrls = activeDirectories,
+            lastEvent = meshManager.events().lastOrNull()?.type,
+        )
+        meshReady = true
+    }
+
+    private suspend fun connectMeshInternal(failover: Boolean): MeshConnectResult = meshMutex.withLock {
+        val previous = meshManager.currentRecord
+        val eventCountBefore = meshManager.events().size
+        val now = Clock.System.now().toEpochMilliseconds()
+        val result = if (failover) meshManager.onCurrentServerFailed(now) else meshManager.connect(now)
+        val record = meshManager.currentRecord
+        if (meshManager.status == MeshConnectionStatus.CONNECTED && record != null) {
+            val baseChanged = api.baseUrl.trimEnd('/') != record.baseUrl.trimEnd('/')
+            val gatewayChanged = previous != null && previous.serverId != record.serverId
+            if (baseChanged || gatewayChanged) {
+                api.updateBaseUrl(record.baseUrl)
+                _serverUrl.value = record.baseUrl
+                if (gatewayChanged && _auth.value is AuthState.LoggedIn) realtime.reconnect()
+            }
+            if (gatewayChanged) {
+                val newEvents = meshManager.events().drop(eventCountBefore)
+                val wasFailover = newEvents.any { it.type == MeshEventTypes.FAILOVER }
+                emitInfo(if (wasFailover) "Соединение переключено на резервный сервер" else "Выбран более подходящий сервер")
+            }
+        }
+        publishMeshState()
+        result
+    }
+
+    fun refreshMesh() {
+        scope.launch { runCatching { connectMeshInternal(false) }.onFailure { emitError(friendlyError(it)) } }
+    }
+
+    fun failoverMesh() {
+        scope.launch { runCatching { connectMeshInternal(true) }.onFailure { emitError(friendlyError(it)) } }
+    }
+
+    private fun applyMeshPreferences(message: String? = null) {
+        saveMeshPrefs()
+        meshManager = buildMeshManager()
+        meshReady = false
+        scope.launch {
+            runCatching { connectMeshInternal(false) }
+            if (message != null) emitInfo(message)
+        }
+    }
+
+    fun setMeshAutoSelection(enabled: Boolean) {
+        val next = meshPrefs.copy(autoSelection = enabled, manualServerId = if (enabled) null else meshPrefs.manualServerId)
+        if (next == meshPrefs) return
+        meshPrefs = next
+        applyMeshPreferences()
+    }
+
+    fun selectMeshServer(serverId: String) {
+        meshPrefs = meshPrefs.copy(autoSelection = false, manualServerId = serverId)
+        applyMeshPreferences("Сервер выбран вручную")
+    }
+
+    fun setMeshPreferredRegion(region: String?) {
+        val normalized = region?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == meshPrefs.preferredRegion) return
+        meshPrefs = meshPrefs.copy(preferredRegion = normalized)
+        applyMeshPreferences()
+    }
+
+    fun setMeshCustomDirectory(url: String?) {
+        val trimmed = url?.trim().orEmpty()
+        val normalized = if (trimmed.isEmpty()) null else runCatching { ConvertApi.normalizeBaseUrl(trimmed) }.getOrNull()
+        if (normalized == meshPrefs.customDirectoryUrl) return
+        meshPrefs = meshPrefs.copy(customDirectoryUrl = normalized)
+        applyMeshPreferences(if (normalized == null) "Каталог серверов сброшен" else "Каталог серверов сохранён")
+    }
+
+    fun resetMeshPreferences() {
+        meshPrefs = MeshClientPrefs()
+        applyMeshPreferences("Сетевые настройки сброшены. Автоматический выбор сервера включён.")
     }
 
     private fun emitInfo(message: String) { _events.tryEmit(UiEvent.Info(message)) }
@@ -175,6 +423,7 @@ class AppController(
         _conversationsLoading.value = true
         realtime.start(scope)
         startPolling()
+        scope.launch { runCatching { connectMeshInternal(false) } }
         scope.launch {
             runCatching { api.registerDevice(PlatformInfo.platform, PlatformInfo.deviceName, PlatformBridge.pushToken()) }
             refreshAll()
