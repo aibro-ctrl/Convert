@@ -88,6 +88,8 @@ class AppController(
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
     private val _syncing = MutableStateFlow(false)
     val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+    private val _achievements = MutableStateFlow<Map<String, Achievement>>(emptyMap())
+    val achievements: StateFlow<Map<String, Achievement>> = _achievements.asStateFlow()
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
     private val _settings = MutableStateFlow(AppSettings())
@@ -272,6 +274,7 @@ class AppController(
                 refreshConversations(silent = true)
                 refreshNotifications()
                 refreshIncomingCalls()
+                refreshAchievements()
             } finally {
                 _syncing.value = false
             }
@@ -382,16 +385,16 @@ class AppController(
         }
     }
 
-    fun uploadAndSend(file: PickedFile, replyToId: String? = null, onDone: () -> Unit = {}) {
+    fun uploadAndSend(file: PickedFile, replyToId: String? = null, typeOverride: String? = null, onDone: () -> Unit = {}) {
         val conv = _activeConversation.value ?: return
         scope.launch {
-            emitInfo("Загрузка файла «${file.name}»…")
+            emitInfo(if (typeOverride == "voice") "Отправка голосового сообщения…" else if (typeOverride == "video_note") "Отправка кружка…" else "Загрузка файла «${file.name}»…")
             try {
                 val uploaded = api.uploadFile(file.bytes, file.name, file.contentType)
-                val type = when {
+                val type = typeOverride ?: when {
                     file.contentType.startsWith("image/") -> "image"
                     file.contentType.startsWith("video/") -> "video"
-                    file.contentType.startsWith("audio/") -> "audio"
+                    file.contentType.startsWith("audio/") -> "voice"
                     else -> "file"
                 }
                 val message = api.sendMessage(conv.id, randomUuid(), "", type, replyToId, listOf(uploaded.id))
@@ -580,6 +583,29 @@ class AppController(
     }
 
     // ---- notifications ----
+    /** Id of the current device row is not exposed by the API; the newest row is treated as "this device". */
+    fun currentDeviceId(): String? = null
+
+    fun loadDevices(onLoaded: (List<DeviceInfo>, String?) -> Unit) {
+        scope.launch {
+            runCatching { api.devices() }
+                .onSuccess { list -> onLoaded(list.sortedByDescending { it.lastSeenAt ?: it.createdAt ?: "" }.let { sorted -> if (sorted.size >= 1) listOf(sorted.first()) + sorted.drop(1) else sorted }, null) }
+                .onFailure { onLoaded(emptyList(), friendlyError(it)) }
+        }
+    }
+
+    fun removeDevice(id: String, onDone: () -> Unit = {}) {
+        scope.launch {
+            try { api.deleteDevice(id); onDone() } catch (e: Exception) { emitError(friendlyError(e)) }
+        }
+    }
+
+    fun refreshAchievements() {
+        scope.launch {
+            runCatching { api.achievements() }.onSuccess { _achievements.value = it.achievements }
+        }
+    }
+
     fun refreshNotifications() {
         scope.launch {
             runCatching { api.notifications() }.onSuccess { _notifications.value = it.notifications }
@@ -901,4 +927,20 @@ data class AppSettings(
     val theme: String = "system",
     /** Message text size: "sm", "md" or "lg". */
     val messageTextSize: String = "md",
+    /** Interface motion; off disables message/composer animations. */
+    val animations: Boolean = true,
+    /** Soft sound on incoming messages. */
+    val sounds: Boolean = true,
+    /** Show message text in system notifications. */
+    val messagePreview: Boolean = true,
+    /** Desktop only: true — Enter sends, Shift+Enter adds a line; false — Ctrl+Enter sends. */
+    val enterToSend: Boolean = true,
+    /** Automatically load images and files in chats. */
+    val autoDownloadMedia: Boolean = true,
+    /** Automatically play videos when they appear in the chat. */
+    val autoplayVideo: Boolean = false,
+    /** Denser chat list rows. */
+    val compactChats: Boolean = false,
+    /** Show online / last seen statuses. */
+    val showOnlineStatus: Boolean = true,
 )

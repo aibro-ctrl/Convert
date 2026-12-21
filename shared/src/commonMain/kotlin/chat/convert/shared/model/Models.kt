@@ -136,12 +136,22 @@ data class Conversation(
         if (m.deleted) "Сообщение удалено"
         else when {
             m.type == "voice" || m.type == "audio" -> "Голосовое сообщение"
+            m.type == "video_note" -> "Видеосообщение (кружок)"
             m.type == "video" -> "Видео"
             m.type == "image" -> "Изображение"
             m.type == "poll" -> "Опрос"
-            m.type == "file" -> "Файл"
-            m.content.isBlank() && m.attachments.isNotEmpty() -> "Вложение"
-            else -> m.content.lineSequence().firstOrNull().orEmpty().take(120)
+            m.type == "file" -> m.attachments.firstOrNull()?.fileName?.let { "Файл: $it" } ?: "Файл"
+            m.content.isBlank() && m.attachments.isNotEmpty() -> m.attachments.first().fileName
+            else -> {
+                val first = m.content.lineSequence().firstOrNull().orEmpty().trim()
+                val file = Regex("^📎\\s*\\[([^\\]]+)]\\([^)]+\\)$").find(first)
+                when {
+                    file != null -> "Файл: ${file.groupValues[1]}"
+                    first.startsWith("![") && first.contains("](") -> "Изображение"
+                    first.startsWith("http://") || first.startsWith("https://") -> "Вложение"
+                    else -> first.take(120)
+                }
+            }
         }
     } ?: "Нет сообщений"
 }
@@ -244,3 +254,14 @@ data class IncomingCallsResponse(val calls: List<Call> = emptyList())
 data class CallResponse(val call: Call)
 @Serializable
 data class HealthResponse(val status: String = "ok", val version: String = "2.0.0", val timestamp: String = "")
+
+@Serializable data class DeviceInfo(
+    val id: String = "",
+    val platform: String = "",
+    val deviceName: String = "",
+    val hasPushToken: Boolean = false,
+    val lastSeenAt: String? = null,
+    val createdAt: String? = null,
+)
+
+@Serializable data class DevicesResponse(val devices: List<DeviceInfo> = emptyList())

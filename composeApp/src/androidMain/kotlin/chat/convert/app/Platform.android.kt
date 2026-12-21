@@ -3,6 +3,22 @@ package chat.convert.app
 import androidx.compose.ui.graphics.asImageBitmap
 
 import android.Manifest
+import android.app.Activity
+import android.content.ContentValues
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.provider.MediaStore
+import android.widget.VideoView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.sp
+import java.io.File
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -44,6 +60,8 @@ import chat.convert.shared.storage.StoredSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal var convertAppContext: Context? = null
 
 actual object PlatformInfo {
     actual val platform: String = "android"
@@ -183,6 +201,7 @@ actual object PlatformBridge {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        convertAppContext = context.applicationContext
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Convert", NotificationManager.IMPORTANCE_HIGH).apply {
@@ -230,4 +249,250 @@ actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.Im
             android.graphics.BitmapFactory.decodeStream(stream)?.asImageBitmap()
         }
     }.getOrNull()
+}
+
+actual class VoiceRecorder {
+    private var recorder: MediaRecorder? = null
+    private var output: File? = null
+
+    actual val isRecording: Boolean get() = recorder != null
+
+    @SuppressLint("MissingPermission")
+    actual fun start(): Boolean {
+        val context = convertAppContext ?: return false
+        if (recorder != null) return true
+        return runCatching {
+            val file = File(context.cacheDir, "voice-${System.currentTimeMillis()}.m4a")
+            val r = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(96_000)
+            r.setAudioSamplingRate(44_100)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r
+            output = file
+            true
+        }.getOrElse {
+            runCatching { recorder?.release() }
+            recorder = null
+            runCatching { output?.delete() }
+            output = null
+            false
+        }
+    }
+
+    actual fun stop(): PickedFile? {
+        val r = recorder ?: return null
+        val file = output
+        recorder = null
+        output = null
+        val ok = runCatching { r.stop() }.isSuccess
+        runCatching { r.release() }
+        if (!ok || file == null || !file.exists() || file.length() <= 0L) {
+            runCatching { file?.delete() }
+            return null
+        }
+        val bytes = runCatching { file.readBytes() }.getOrNull()
+        runCatching { file.delete() }
+        if (bytes == null || bytes.isEmpty()) return null
+        return PickedFile("voice-${System.currentTimeMillis()}.m4a", bytes, "audio/mp4")
+    }
+
+    actual fun cancel() {
+        val r = recorder
+        recorder = null
+        val file = output
+        output = null
+        runCatching { r?.stop() }
+        runCatching { r?.release() }
+        runCatching { file?.delete() }
+    }
+}
+
+actual class AudioPlayer {
+    private var player: MediaPlayer? = null
+    private var currentUrl: String? = null
+    val playingUrl: String? get() = currentUrl
+
+    actual fun play(url: String, onComplete: () -> Unit) {
+        if (currentUrl == url && player != null) { stop(); return }
+        stop()
+        runCatching {
+            val mp = MediaPlayer()
+            mp.setAudioStreamType(android.media.AudioManager.STREAM_MUSIC)
+            mp.setDataSource(url)
+            mp.setOnPreparedListener { runCatching { it.start() } }
+            mp.setOnCompletionListener { completed ->
+                player = null
+                currentUrl = null
+                runCatching { completed.release() }
+                onComplete()
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                player = null
+                currentUrl = null
+                onComplete()
+                true
+            }
+            mp.prepareAsync()
+            player = mp
+            currentUrl = url
+        }.onFailure {
+            player = null
+            currentUrl = null
+            onComplete()
+        }
+    }
+
+    actual fun stop() {
+        val mp = player
+        player = null
+        currentUrl = null
+        runCatching { if (mp?.isPlaying == true) mp.stop() }
+        runCatching { mp?.release() }
+    }
+}
+
+@Composable
+actual fun rememberPermissionRequest(permission: String, onResult: (Boolean) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val androidPermission = if (permission == "microphone") Manifest.permission.RECORD_AUDIO else Manifest.permission.CAMERA
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> onResult(granted) }
+    return {
+        if (ContextCompat.checkSelfPermission(context, androidPermission) == PackageManager.PERMISSION_GRANTED) onResult(true)
+        else runCatching { launcher.launch(androidPermission) }.onFailure { onResult(false) }
+    }
+}
+
+@Composable
+actual fun rememberVideoNotePicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = pendingUri
+        pendingUri = null
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            if (uri != null) runCatching { context.contentResolver.delete(uri, null, null) }
+            onPicked(null)
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    val resolver = context.contentResolver
+                    var mime = resolver.getType(uri) ?: "video/mp4"
+                    var name = "circle-${System.currentTimeMillis()}.mp4"
+                    resolver.query(uri, arrayOf(MediaStore.Video.Media.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.let { if (it.isNotBlank()) name = it }
+                    }
+                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    runCatching { resolver.delete(uri, null, null) }
+                    if (bytes.isEmpty()) null else PickedFile(name, bytes, mime)
+                }.getOrNull()
+            }
+            onPicked(picked)
+        }
+    }
+    return {
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "circle-${System.currentTimeMillis()}.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("MediaStore unavailable")
+            pendingUri = uri
+            val intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
+                putExtra(MediaStore.EXTRA_DURATION_LIMIT, 60)
+                putExtra("android.intent.extras.CAMERA_FACING", 1)
+            }
+            launcher.launch(intent)
+        }.onFailure {
+            pendingUri = null
+            onPicked(null)
+        }
+    }
+}
+
+@Composable
+actual fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingUri
+        pendingUri = null
+        if (!ok || uri == null) { onPicked(null); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    if (bytes.isEmpty()) null else PickedFile("photo-${System.currentTimeMillis()}.jpg", bytes, "image/jpeg")
+                }.getOrNull()
+            }
+            onPicked(picked)
+        }
+    }
+    return {
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "photo-${System.currentTimeMillis()}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore unavailable")
+            pendingUri = uri
+            launcher.launch(uri)
+        }.onFailure {
+            pendingUri = null
+            onPicked(null)
+        }
+    }
+}
+
+@Composable
+actual fun PlatformVideoNote(url: String, modifier: Modifier) {
+    var playing by remember(url) { mutableStateOf(false) }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                VideoView(ctx).apply {
+                    setOnPreparedListener { mp -> if (playing) runCatching { mp.start() } }
+                    setOnCompletionListener { playing = false }
+                    // Suppress the system "Не удалось воспроизвести видео" dialog: a failed circle should
+                    // simply return to the poster state instead of interrupting the chat.
+                    setOnErrorListener { _, _, _ ->
+                        playing = false
+                        true
+                    }
+                }
+            },
+            update = { view ->
+                if (playing) {
+                    if (view.tag != url && url.isNotBlank()) {
+                        view.tag = url
+                        runCatching { view.setVideoPath(url) }
+                    }
+                } else if (view.isPlaying) {
+                    runCatching { view.pause() }
+                    runCatching { view.seekTo(0) }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (!playing) {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)).clickable(enabled = url.isNotBlank()) { playing = true },
+                contentAlignment = Alignment.Center,
+            ) { Text("▶", color = Color.White, fontSize = 34.sp) }
+        } else {
+            Box(Modifier.fillMaxSize().clickable { playing = false })
+        }
+    }
 }

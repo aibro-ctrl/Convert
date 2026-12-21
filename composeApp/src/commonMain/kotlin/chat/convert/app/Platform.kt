@@ -1,6 +1,7 @@
 package chat.convert.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import chat.convert.shared.storage.ChatCache
 import chat.convert.shared.storage.SessionStore
 
@@ -38,3 +39,32 @@ expect fun PlatformCallScreen(url: String, onEnded: () -> Unit)
 
 /** Loads a remote image (avatars) into a Compose bitmap; returns null when unavailable. */
 expect suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap?
+
+/** Platform audio recorder used for voice messages. Returns false from [start] when recording is unavailable. */
+expect class VoiceRecorder() {
+    val isRecording: Boolean
+    fun start(): Boolean
+    fun stop(): PickedFile?
+    fun cancel()
+}
+
+/** Simple streaming audio player for voice messages. */
+expect class AudioPlayer() {
+    fun play(url: String, onComplete: () -> Unit)
+    fun stop()
+}
+
+/** Asks for a runtime permission ("microphone" or "camera"); desktop grants media access immediately. */
+@Composable
+expect fun rememberPermissionRequest(permission: String, onResult: (Boolean) -> Unit): () -> Unit
+
+/** System camera capture for round video messages ("кружки") and photos. */
+@Composable
+expect fun rememberVideoNotePicker(onPicked: (PickedFile?) -> Unit): () -> Unit
+
+@Composable
+expect fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit
+
+/** Renders a round video message. Android plays it inline with VideoView; desktop shows a compact placeholder. */
+@Composable
+expect fun PlatformVideoNote(url: String, modifier: Modifier)

@@ -669,13 +669,23 @@ private fun ConvertLogo(size: Int = 46) {
     }
 }
 
+private val avatarCache = mutableMapOf<String, ImageBitmap>()
+
 @Composable
 private fun Avatar(name: String, size: Int = 48, url: String? = null) {
     val colors = convertColors
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(url) {
-        if (!url.isNullOrBlank()) {
-            bitmap = runCatching { loadImageBitmap(url) }.getOrNull()
+    // Signed media URLs rotate their expiry/signature; key the cache by the stable object path so
+    // polling never clears an already loaded avatar (which looked like flickering every few seconds).
+    val stableKey = remember(url) { url?.substringBefore('?')?.takeIf { it.isNotBlank() } }
+    var bitmap by remember(stableKey) { mutableStateOf(stableKey?.let { avatarCache[it] }) }
+    LaunchedEffect(stableKey, url) {
+        if (stableKey != null && url != null && bitmap == null) {
+            val loaded = runCatching { loadImageBitmap(url) }.getOrNull()
+            if (loaded != null) {
+                if (avatarCache.size > 240) avatarCache.clear()
+                avatarCache[stableKey] = loaded
+                bitmap = loaded
+            }
         }
     }
     val palettes = listOf(
@@ -1130,6 +1140,35 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
     }
 }
 
+private fun formatDurationSeconds(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    return "${safe / 60}:${(safe % 60).toString().padStart(2, '0')}"
+}
+
+/** Human-friendly one-line preview: voice notes, circles and files never leak raw URLs into reply quotes. */
+private fun previewOfMessage(message: Message): String {
+    if (message.deleted) return "Сообщение удалено"
+    return when (message.type) {
+        "voice", "audio" -> "Голосовое сообщение"
+        "video_note" -> "Видеосообщение (кружок)"
+        "video" -> "Видео"
+        "image" -> "Изображение"
+        "file" -> message.attachments.firstOrNull()?.fileName?.let { "Файл: $it" } ?: "Файл"
+        "poll" -> "Опрос"
+        else -> {
+            val raw = message.content.trim()
+            val fileMatch = Regex("^📎\\s*\\[([^\\]]+)]\\([^)]+\\)$").find(raw)
+            when {
+                fileMatch != null -> "Файл: ${fileMatch.groupValues[1]}"
+                raw.startsWith("![") && raw.contains("](") -> "Изображение"
+                raw.startsWith("http://") || raw.startsWith("https://") -> "Вложение"
+                raw.isBlank() && message.attachments.isNotEmpty() -> message.attachments.first().fileName
+                else -> raw.take(120)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     val messages by controller.messages.collectAsState()
@@ -1147,6 +1186,52 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val pickFile = rememberFilePicker { file -> if (file != null) controller.uploadAndSend(file, replyTo?.id) { replyTo = null } }
+    val pickPhoto = rememberPhotoPicker { file -> if (file != null) controller.uploadAndSend(file, replyTo?.id) { replyTo = null } }
+    val pickCircle = rememberVideoNotePicker { file -> if (file != null) controller.uploadAndSend(file, replyTo?.id, "video_note") { replyTo = null } }
+    val recorder = remember(conv.id) { VoiceRecorder() }
+    val player = remember(conv.id) { AudioPlayer() }
+    var recording by remember(conv.id) { mutableStateOf(false) }
+    var recordSeconds by remember(conv.id) { mutableStateOf(0) }
+    var recError by remember(conv.id) { mutableStateOf<String?>(null) }
+    var playingMessageId by remember(conv.id) { mutableStateOf<String?>(null) }
+    var attachOpen by remember { mutableStateOf(false) }
+    val requestMic = rememberPermissionRequest("microphone") { granted ->
+        if (!granted) recError = "Разрешите доступ к микрофону в настройках приложения"
+        else if (recorder.start()) { recError = null; recording = true; recordSeconds = 0 }
+        else recError = "Не удалось начать запись на этом устройстве"
+    }
+    val requestCameraForCircle = rememberPermissionRequest("camera") { granted ->
+        if (!granted) recError = "Разрешите доступ к камере в настройках приложения" else pickCircle()
+    }
+    val requestCameraForPhoto = rememberPermissionRequest("camera") { granted ->
+        if (!granted) recError = "Разрешите доступ к камере в настройках приложения" else pickPhoto()
+    }
+    val stopRecordingAndSend = {
+        if (recording) {
+            recording = false
+            val file = recorder.stop()
+            if (file != null) controller.uploadAndSend(file, replyTo?.id, "voice") { replyTo = null }
+        }
+    }
+    DisposableEffect(conv.id) {
+        onDispose {
+            runCatching { recorder.cancel() }
+            runCatching { player.stop() }
+        }
+    }
+    LaunchedEffect(recording) {
+        if (recording) {
+            while (recording) {
+                delay(1000)
+                recordSeconds += 1
+                if (recordSeconds >= 300) {
+                    recording = false
+                    val file = recorder.stop()
+                    if (file != null) controller.uploadAndSend(file, replyTo?.id, "voice") { replyTo = null }
+                }
+            }
+        }
+    }
     val typingNames = typingMap[conv.id].orEmpty().filter { it != me.id }
     val canSend = conv.joined
 
@@ -1247,6 +1332,19 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             onAddReaction = { reactionTarget = message },
                             onVote = { index -> controller.votePoll(message.id, index) },
                             contentSizeSp = messageTextSize,
+                            playing = playingMessageId == message.id,
+                            onPlayVoice = {
+                                if (playingMessageId == message.id) {
+                                    player.stop()
+                                    playingMessageId = null
+                                } else {
+                                    val audioUrl = message.content.ifBlank { message.attachments.firstOrNull()?.url ?: "" }
+                                    if (audioUrl.isNotBlank()) {
+                                        playingMessageId = message.id
+                                        player.play(audioUrl) { if (playingMessageId == message.id) playingMessageId = null }
+                                    }
+                                }
+                            },
                         )
                     }
                     if (typingNames.isNotEmpty()) {
@@ -1269,22 +1367,76 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                     val edit = editing
                     if (reply != null || edit != null) {
                         Surface(
-                            color = colors.surface, shape = RoundedCornerShape(14.dp), border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                            color = colors.surface, shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                         ) {
                             Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.width(3.dp).height(30.dp).clip(RoundedCornerShape(3.dp)).background(Brush.verticalGradient(listOf(colors.gradientStart, colors.accent2))))
+                                Box(Modifier.width(3.dp).height(32.dp).clip(RoundedCornerShape(3.dp)).background(Brush.verticalGradient(listOf(colors.gradientStart, colors.accent2))))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(if (edit != null) "Редактирование" else "Ответ ${reply?.senderName ?: ""}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.accent)
-                                    Text((edit ?: reply)?.content?.take(100) ?: "Вложение", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                    Text(if (edit != null) "Редактирование" else "Ответ · ${reply?.senderName ?: ""}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.accent)
+                                    Text(previewOfMessage(edit ?: reply!!).take(100), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                                 }
                                 IconButton(onClick = { replyTo = null; editing = null; text = "" }) { Icon(Icons.Default.Close, "Отмена", tint = colors.textSecondary) }
                             }
                         }
                     }
+                    if (recError != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(recError ?: "", style = MaterialTheme.typography.bodySmall, color = colors.danger, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { recError = null }) { Text("Скрыть", color = colors.textSecondary, fontSize = 12.sp) }
+                        }
+                    }
+                    if (recording) {
+                        Surface(
+                            color = colors.surface, shape = RoundedCornerShape(22.dp), border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                        ) {
+                            Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(colors.danger))
+                                Spacer(Modifier.width(10.dp))
+                                Text(formatDurationSeconds(recordSeconds), color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Spacer(Modifier.width(10.dp))
+                                Text("Запись голосового…", color = colors.textSecondary, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton(onClick = { recording = false; recorder.cancel(); recordSeconds = 0 }, modifier = Modifier.size(40.dp)) {
+                                    Box(Modifier.size(36.dp).clip(CircleShape).background(colors.surfaceAlt), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Close, "Отменить запись", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier.size(40.dp).clip(CircleShape).background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))).clickable { stopRecordingAndSend() },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить голосовое", tint = Color.White, modifier = Modifier.size(18.dp)) }
+                            }
+                        }
+                    }
                     Row(verticalAlignment = Alignment.Bottom) {
-                        IconButton(onClick = { pickFile() }, modifier = Modifier.size(46.dp)) { Icon(Icons.Default.AttachFile, "Прикрепить файл", tint = colors.textSecondary) }
+                        Box {
+                            IconButton(onClick = { attachOpen = true }, enabled = !recording, modifier = Modifier.size(46.dp)) { Icon(Icons.Default.AttachFile, "Прикрепить", tint = colors.textSecondary) }
+                            DropdownMenu(expanded = attachOpen, onDismissRequest = { attachOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Column { Text("Кружок"); Text("Видеосообщение до 60 секунд", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) } },
+                                    leadingIcon = { Icon(Icons.Default.Videocam, null, tint = colors.accent) },
+                                    onClick = { attachOpen = false; requestCameraForCircle() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Column { Text("Фото и видео"); Text("Из галереи или проводника", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) } },
+                                    leadingIcon = { Icon(Icons.Default.Image, null, tint = colors.accent2) },
+                                    onClick = { attachOpen = false; pickFile() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Column { Text("Камера"); Text("Сделать снимок", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) } },
+                                    leadingIcon = { Icon(Icons.Default.PhotoCamera, null, tint = colors.success) },
+                                    onClick = { attachOpen = false; requestCameraForPhoto() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Column { Text("Файл"); Text("Документ до 50 МБ", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary) } },
+                                    leadingIcon = { Icon(Icons.Default.InsertDriveFile, null, tint = Color(0xFFFFB454)) },
+                                    onClick = { attachOpen = false; pickFile() },
+                                )
+                            }
+                        }
                         OutlinedTextField(
                             value = text,
                             onValueChange = { value ->
@@ -1293,45 +1445,59 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                                     scope.launch { delay(700); if (text.isNotBlank()) controller.sendTyping() }
                                 }
                             },
-                            placeholder = { Text(if (editing != null) "Изменить сообщение…" else "Написать сообщение…", color = colors.textTertiary) },
+                            enabled = !recording,
+                            placeholder = { Text(if (recording) "Идёт запись голосового сообщения…" else if (editing != null) "Изменить сообщение…" else "Написать сообщение…", color = colors.textTertiary) },
                             maxLines = 5,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(24.dp),
                             textStyle = MaterialTheme.typography.bodyMedium,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = colors.accent.copy(alpha = 0.6f),
                                 unfocusedBorderColor = colors.border,
+                                disabledBorderColor = colors.border,
                                 focusedContainerColor = colors.surface,
                                 unfocusedContainerColor = colors.surface,
+                                disabledContainerColor = colors.surface,
                                 cursorColor = colors.accent,
                                 focusedTextColor = colors.textPrimary,
                                 unfocusedTextColor = colors.textPrimary,
+                                disabledTextColor = colors.textSecondary,
                             ),
                         )
-                        Spacer(Modifier.width(8.dp))
-                        val canSubmit = (text.isNotBlank() || editing != null) && !controller.authLoading.collectAsState().value
-                        val sendShape = RoundedCornerShape(50)
-                        Box(
-                            Modifier.size(46.dp).clip(sendShape)
-                                .background(
-                                    if (canSubmit) Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))
-                                    else Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)),
-                                )
-                                .clickable(enabled = canSubmit) {
-                                    val currentText = text
-                                    val editMessage = editing
-                                    val replyMessage = replyTo
-                                    text = ""
-                                    if (editMessage != null) {
-                                        editing = null
-                                        controller.sendMessage(currentText, editingId = editMessage.id)
-                                    } else {
-                                        replyTo = null
-                                        controller.sendMessage(currentText, replyToId = replyMessage?.id)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = if (canSubmit) Color.White else colors.textTertiary, modifier = Modifier.size(20.dp)) }
+                        Spacer(Modifier.width(6.dp))
+                        val canSubmit = (text.isNotBlank() || editing != null) && !recording
+                        if (canSubmit) {
+                            Box(
+                                Modifier.size(46.dp).clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                                    .clickable {
+                                        val currentText = text
+                                        val editMessage = editing
+                                        val replyMessage = replyTo
+                                        text = ""
+                                        if (editMessage != null) {
+                                            editing = null
+                                            controller.sendMessage(currentText, editingId = editMessage.id)
+                                        } else {
+                                            replyTo = null
+                                            controller.sendMessage(currentText, replyToId = replyMessage?.id)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.AutoMirrored.Filled.Send, "Отправить", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                        } else {
+                            IconButton(onClick = { if (!recording) requestCameraForCircle() }, enabled = !recording, modifier = Modifier.size(42.dp)) {
+                                Icon(Icons.Default.Videocam, "Записать кружок", tint = colors.accent, modifier = Modifier.size(21.dp))
+                            }
+                            Box(
+                                Modifier.size(46.dp).clip(CircleShape)
+                                    .background(if (recording) Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)) else Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                                    .clickable(enabled = !recording) {
+                                        if (recording) stopRecordingAndSend() else requestMic()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(if (recording) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic, if (recording) "Отправить голосовое" else "Записать голосовое", tint = if (recording) colors.textTertiary else Color.White, modifier = Modifier.size(20.dp)) }
+                        }
                     }
                 }
             }
@@ -1348,6 +1514,88 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
 }
 
 @Composable
+private fun VoiceBubble(mine: Boolean, playing: Boolean, hasUrl: Boolean, onPlay: () -> Unit) {
+    val colors = convertColors
+    val fg = if (mine) colors.bubbleOutText else colors.bubbleInText
+    Row(Modifier.widthIn(min = 200.dp, max = 300.dp).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(42.dp).clip(CircleShape)
+                .background(if (mine) Color.White.copy(alpha = 0.22f) else colors.accentSoft)
+                .clickable(enabled = hasUrl) { onPlay() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                if (playing) "Пауза" else "Воспроизвести голосовое",
+                tint = if (mine) Color.White else colors.accent,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if (playing) "Воспроизведение…" else "Голосовое сообщение", color = fg, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+            Spacer(Modifier.height(5.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+                val heights = listOf(6, 11, 16, 9, 14, 8, 12, 17, 10, 15, 7, 13, 9, 16, 8, 12, 10, 6, 14, 9)
+                heights.forEachIndexed { index, h ->
+                    val active = playing && index < (heights.size * 2) / 3
+                    Box(
+                        Modifier.width(3.dp).height(h.dp).clip(RoundedCornerShape(2.dp))
+                            .background(if (active) (if (mine) Color.White else colors.accent) else fg.copy(alpha = 0.32f)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaCard(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, mine: Boolean, onClick: () -> Unit) {
+    val colors = convertColors
+    val fg = if (mine) colors.bubbleOutText else colors.bubbleInText
+    Row(
+        Modifier.padding(top = 2.dp).widthIn(min = 210.dp, max = 300.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (mine) Color.White.copy(alpha = 0.16f) else colors.accentSoft.copy(alpha = 0.55f))
+            .clickable { onClick() }.padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, color = fg, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = fg.copy(alpha = 0.7f), fontSize = 11.sp, maxLines = 1)
+        }
+        Icon(Icons.Default.ChevronRight, null, tint = fg.copy(alpha = 0.55f), modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun MessageImage(url: String, mine: Boolean) {
+    val colors = convertColors
+    val stableKey = remember(url) { url.substringBefore('?') }
+    var bitmap by remember(stableKey) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(stableKey, url) {
+        if (bitmap == null) {
+            val loaded = runCatching { loadImageBitmap(url) }.getOrNull()
+            if (loaded != null) bitmap = loaded
+        }
+    }
+    val image = bitmap
+    if (image != null) {
+        Image(
+            bitmap = image,
+            contentDescription = "Изображение",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.widthIn(max = 280.dp).heightIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).clickable { PlatformBridge.openUrl(url) },
+        )
+    } else {
+        MediaCard(title = "Изображение", subtitle = "Нажмите, чтобы открыть", icon = Icons.Default.Image, mine = mine, onClick = { PlatformBridge.openUrl(url) })
+    }
+}
+
+@Composable
 private fun MessageRow(
     message: Message,
     me: User,
@@ -1359,6 +1607,8 @@ private fun MessageRow(
     onAddReaction: () -> Unit,
     onVote: (Int) -> Unit,
     contentSizeSp: Float = 14.5f,
+    playing: Boolean = false,
+    onPlayVoice: () -> Unit = {},
 ) {
     val mine = message.senderId == me.id
     var menu by remember { mutableStateOf(false) }
@@ -1387,16 +1637,61 @@ private fun MessageRow(
                 }
                 if (message.forwarded) Text("Переслано", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (message.deleted) {
-                    Text("[сообщение удалено]", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("[сообщение удалено]", color = colors.bubbleMeta)
                 } else {
-                    if (message.content.isNotBlank()) {
-                        Text(message.content, style = MaterialTheme.typography.bodyMedium, fontSize = contentSizeSp.sp, lineHeight = (contentSizeSp * 1.4f).sp)
-                    }
-                    message.attachments.forEach { att ->
-                        Row(Modifier.padding(top = 6.dp).clickable { att.url?.let { PlatformBridge.openUrl(it) } }, verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (att.contentType.startsWith("image/")) Icons.Default.Image else Icons.Default.InsertDriveFile, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("${att.fileName} · ${formatSize(att.sizeBytes)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    val firstUrl = message.content.ifBlank { message.attachments.firstOrNull()?.url ?: "" }
+                    val imageMarkdown = Regex("^!\\[[^\\]]*]\\(([^)]+)\\)$").find(message.content.trim())
+                    val fileMarkdown = Regex("^📎\\s*\\[([^\\]]+)]\\(([^)]+)\\)$").find(message.content.trim())
+                    when {
+                        message.type == "voice" || message.type == "audio" -> VoiceBubble(mine = mine, playing = playing, hasUrl = firstUrl.isNotBlank(), onPlay = onPlayVoice)
+                        message.type == "video_note" -> {
+                            Box(Modifier.size(188.dp).clip(CircleShape).background(Color(0xFF0C0D14))) {
+                                PlatformVideoNote(firstUrl, Modifier.fillMaxSize())
+                            }
+                        }
+                        message.type == "video" -> MediaCard(
+                            title = "Видео",
+                            subtitle = "Нажмите, чтобы открыть",
+                            icon = Icons.Default.PlayCircle,
+                            mine = mine,
+                            onClick = { if (firstUrl.isNotBlank()) PlatformBridge.openUrl(firstUrl) },
+                        )
+                        fileMarkdown != null -> MediaCard(
+                            title = fileMarkdown.groupValues[1],
+                            subtitle = "Файл",
+                            icon = Icons.Default.InsertDriveFile,
+                            mine = mine,
+                            onClick = { PlatformBridge.openUrl(fileMarkdown.groupValues[2]) },
+                        )
+                        imageMarkdown != null -> MessageImage(imageMarkdown.groupValues[1], mine)
+                        message.type == "image" && message.attachments.isNotEmpty() -> MessageImage(firstUrl, mine)
+                        message.type == "file" && message.attachments.isNotEmpty() -> message.attachments.forEach { att ->
+                            MediaCard(
+                                title = att.fileName,
+                                subtitle = "Файл · ${formatSize(att.sizeBytes)}",
+                                icon = Icons.Default.InsertDriveFile,
+                                mine = mine,
+                                onClick = { att.url?.let { PlatformBridge.openUrl(it) } ?: firstUrl.takeIf { it.isNotBlank() }?.let { PlatformBridge.openUrl(it) } },
+                            )
+                        }
+                        else -> {
+                            if (message.content.isNotBlank()) {
+                                val isPlainUrl = message.content.trim().startsWith("http://") || message.content.trim().startsWith("https://")
+                                if (isPlainUrl) {
+                                    MediaCard(title = "Вложение", subtitle = "Нажмите, чтобы открыть", icon = Icons.Default.InsertDriveFile, mine = mine, onClick = { PlatformBridge.openUrl(message.content.trim()) })
+                                } else {
+                                    Text(message.content, style = MaterialTheme.typography.bodyMedium, fontSize = contentSizeSp.sp, lineHeight = (contentSizeSp * 1.4f).sp)
+                                }
+                            }
+                            (if (message.type == "image") emptyList() else message.attachments).forEach { att ->
+                                MediaCard(
+                                    title = att.fileName,
+                                    subtitle = "${if (att.contentType.startsWith("image/")) "Изображение" else "Файл"} · ${formatSize(att.sizeBytes)}",
+                                    icon = if (att.contentType.startsWith("image/")) Icons.Default.Image else Icons.Default.InsertDriveFile,
+                                    mine = mine,
+                                    onClick = { att.url?.let { PlatformBridge.openUrl(it) } },
+                                )
+                            }
                         }
                     }
                     message.poll?.let { poll ->
@@ -1693,92 +1988,294 @@ private fun roleLabel(role: String): String = when (role) {
     else -> "Пользователь"
 }
 
+private data class Ach(val id: String, val name: String, val description: String, val icon: String, val maxProgress: Int)
+
+private val ACHIEVEMENT_CATALOG = listOf(
+    Ach("first_message", "Первое слово", "Отправить первое сообщение", "✍️", 1),
+    Ach("voice_master", "Голосовуха", "Отправить 250 голосовых сообщений", "🎤", 250),
+    Ach("reaction_brain", "Реакция мозга", "Использовать все доступные эмодзи-реакции на сообщения", "🧠", 10),
+    Ach("soul_of_party", "Душа компании", "Создать свой первый групповой чат", "🎉", 1),
+    Ach("magnet", "Магнит", "Пригласить 10 участников в групповой чат", "🧲", 10),
+    Ach("popular_person", "Популярная персона", "Получить 20 реакций на одно свое сообщение", "⭐", 20),
+    Ach("rescuer", "Спасатель", "Добавить в чат человека с призывом «Кто-нибудь, добавьте Сашу!»", "🚑", 1),
+    Ach("silent_listener", "Тихий слушатель", "Прочитать 1000 сообщений в групповых чатах, не написав ни одного", "👂", 1000),
+    Ach("initiator", "Заводила", "Начать 10 разных бесед за день", "🔥", 10),
+    Ach("chatterbox", "Болтун", "Написать 10 000 сообщений", "💬", 10000),
+    Ach("night_owl", "Полуночник", "Написать сообщение между 2:00 и 5:00 ночи", "🦉", 1),
+    Ach("speed_shooter", "Скорострел", "Отправить 10 сообщений подряд в течение 15 секунд", "⚡", 1),
+    Ach("quote_king", "Король цитирования", "Ответить на 300 различных сообщений", "👑", 300),
+    Ach("history_keeper", "Хранитель истории", "Закрепить 20 сообщений в разных чатах", "📌", 20),
+    Ach("photographer", "Фотограф", "Отправить 500 фотографий", "📸", 500),
+    Ach("reactor", "Реактор", "Поставить 500 реакций в одной комнате", "💥", 500),
+    Ach("documentalist", "Документалист", "Отправить 200 файлов", "📄", 200),
+    Ach("collector", "Коллекционер", "Сохранить 100 сообщений в Избранное", "⭐", 100),
+    Ach("self_director", "Сам себе режиссер", "Отправить 50 кружочков в одной комнате", "🎬", 50),
+    Ach("oops_all", "Ой, всё!", "Удалить сообщение через 2 секунды после отправки", "🤦", 1),
+    Ach("paradox", "Парадокс", "Написать «скоро буду» и появиться в сети через 3 часа", "⏰", 1),
+    Ach("chips_pretzel", "Чипс-крендель", "Стать другом с 50 пользователями чата", "🥨", 50),
+    Ach("ninja", "Ниндзя", "Написать и удалить сообщение так, чтобы его никто не увидел", "🥷", 1),
+    Ach("nostalgia", "Ностальгия", "Найти в истории чата сообщение, которому больше года", "📜", 1),
+    Ach("beacon", "Маяк", "Упомянуть (@) 5 человек в одном сообщении", "🔦", 1),
+    Ach("perfect_taste", "Безупречный вкус", "Установить кастомную тему для чата", "🎨", 1),
+    Ach("striker", "Стрикер", "Не терять ежедневную активность 30 дней подряд", "🔥", 30),
+    Ach("new_year_miracle", "Новогоднее чудо", "Написать сообщение 1 января в 00:01", "🎄", 1),
+)
+
+@Composable
+private fun SettingsSection(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    val colors = convertColors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+        if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+        Surface(shape = RoundedCornerShape(18.dp), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.border), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = convertColors
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (subtitle != null) Text(subtitle, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White, checkedTrackColor = colors.accent,
+                uncheckedThumbColor = colors.textSecondary, uncheckedTrackColor = colors.surfaceHigh,
+                uncheckedBorderColor = colors.border,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun ChoiceRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    val colors = convertColors
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { (value, label) ->
+            val active = selected == value
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (active) colors.accentSoft else colors.surfaceAlt,
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
+                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { onSelect(value) },
+            ) {
+                Text(
+                    label, Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (active) colors.accent else colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AchievementsSection(controller: AppController) {
+    val colors = convertColors
+    val unlocked by controller.achievements.collectAsState()
+    LaunchedEffect(Unit) { controller.refreshAchievements() }
+    val unlockedCount = ACHIEVEMENT_CATALOG.count { unlocked[it.id]?.isUnlocked == true }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.border), modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.EmojiEvents, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Достижения", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("Открыто $unlockedCount из ${ACHIEVEMENT_CATALOG.size}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+            }
+        }
+        ACHIEVEMENT_CATALOG.forEach { ach ->
+            val state = unlocked[ach.id]
+            val isUnlocked = state?.isUnlocked == true
+            val progress = (state?.progress ?: 0).coerceIn(0, ach.maxProgress)
+            Surface(shape = RoundedCornerShape(16.dp), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, if (isUnlocked) colors.accent.copy(alpha = 0.45f) else colors.border), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(if (isUnlocked) colors.accentSoft else colors.surfaceAlt), contentAlignment = Alignment.Center) {
+                        Text(if (isUnlocked) ach.icon else "🔒", fontSize = 20.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(ach.name, color = if (isUnlocked) colors.textPrimary else colors.textSecondary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(ach.description, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                        if (!isUnlocked && ach.maxProgress > 1) {
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { progress.toFloat() / ach.maxProgress },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                                color = colors.accent, trackColor = colors.surfaceHigh,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text("$progress / ${ach.maxProgress}", color = colors.textTertiary, fontSize = 11.sp)
+                        }
+                    }
+                    if (isUnlocked) {
+                        Icon(Icons.Default.CheckCircle, "Получено", tint = colors.success, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsPane(controller: AppController, user: User) {
     val settings by controller.settings.collectAsState()
     val serverUrl by controller.serverUrl.collectAsState()
+    val colors = convertColors
+    val sections = listOf(
+        "profile" to "Профиль",
+        "appearance" to "Оформление",
+        "chats" to "Чаты",
+        "notifications" to "Уведомления",
+        "achievements" to "Достижения",
+        "devices" to "Устройства",
+        "server" to "Сервер",
+        "about" to "О приложении",
+    )
+    var section by remember { mutableStateOf("appearance") }
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Настройки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Оформление", fontWeight = FontWeight.SemiBold)
-                Text("Тема применяется ко всем экранам и сохраняется на устройстве.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val colors = convertColors
-                    listOf(
-                        Triple("system", "Система", Icons.Default.SettingsBrightness),
-                        Triple("light", "Светлая", Icons.Default.LightMode),
-                        Triple("dark", "Тёмная", Icons.Default.DarkMode),
-                    ).forEach { (value, label, icon) ->
-                        val active = settings.theme == value
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) colors.accentSoft else colors.surfaceAlt,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { controller.setSetting { it.copy(theme = value) } },
-                        ) {
-                            Row(Modifier.padding(vertical = 10.dp, horizontal = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                Icon(icon, null, Modifier.size(16.dp), tint = if (active) colors.accent else colors.textSecondary)
-                                Spacer(Modifier.width(5.dp))
-                                Text(label, style = MaterialTheme.typography.labelLarge, color = if (active) colors.accent else colors.textSecondary, maxLines = 1)
+    var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
+    var devicesLoading by remember { mutableStateOf(false) }
+    var devicesError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(section) {
+        if (section == "devices") {
+            devicesLoading = true
+            devicesError = null
+            controller.loadDevices { list, error -> devices = list; devicesError = error; devicesLoading = false }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)) {
+            Text("Настройки", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text("Одинаковые разделы на Web, Android и Windows", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary)
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            sections.forEach { (key, label) ->
+                val active = section == key
+                Surface(
+                    shape = RoundedCornerShape(11.dp),
+                    color = if (active) colors.accentSoft else Color.Transparent,
+                    modifier = Modifier.clickable { section = key },
+                ) {
+                    Text(
+                        label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        color = if (active) colors.accent else colors.textSecondary,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = colors.border)
+        if (section == "profile") {
+            ProfilePane(controller, user)
+        } else {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                when (section) {
+                    "appearance" -> {
+                        SettingsSection("Тема", "Применяется ко всем экранам и сохраняется на устройстве.") {
+                            ChoiceRow(listOf("system" to "Система", "light" to "Светлая", "dark" to "Тёмная"), settings.theme) { value -> controller.setSetting { it.copy(theme = value) } }
+                        }
+                        SettingsSection("Размер текста сообщений", "Влияет на текст в пузырях чата.") {
+                            ChoiceRow(listOf("sm" to "Мелкий", "md" to "Обычный", "lg" to "Крупный"), settings.messageTextSize) { value -> controller.setSetting { it.copy(messageTextSize = value) } }
+                        }
+                        SettingsSection("Интерфейс") {
+                            ToggleRow("Анимации интерфейса", "Плавные появления и переходы", settings.animations) { v -> controller.setSetting { it.copy(animations = v) } }
+                            ToggleRow("Показывать статус «в сети»", "Зелёная точка и «в сети» рядом с именем", settings.showOnlineStatus) { v -> controller.setSetting { it.copy(showOnlineStatus = v) } }
+                        }
+                    }
+                    "chats" -> {
+                        SettingsSection("Чаты") {
+                            ToggleRow("Компактный список чатов", "Меньше отступов между строками", settings.compactChats) { v -> controller.setSetting { it.copy(compactChats = v) } }
+                            ToggleRow("Автозагрузка медиа", "Автоматически загружать изображения и файлы", settings.autoDownloadMedia) { v -> controller.setSetting { it.copy(autoDownloadMedia = v) } }
+                            ToggleRow("Автовоспроизведение видео", "Запускать видео при появлении в чате", settings.autoplayVideo) { v -> controller.setSetting { it.copy(autoplayVideo = v) } }
+                        }
+                        SettingsSection("Отправка сообщений") {
+                            ToggleRow(if (PlatformInfo.platform == "android") "Отправлять по Enter" else "Enter отправляет сообщение", "Выключено — Enter переносит строку, отправка по Shift+Enter", settings.enterToSend) { v -> controller.setSetting { it.copy(enterToSend = v) } }
+                        }
+                        SettingsSection("Голосовые и кружки", "Запись доступна на Android и в Web; на Windows можно отправить готовый файл.") {
+                            Text("Голосовое — кнопка микрофона в строке ввода. Кружок — кнопка камеры или «Прикрепить → Кружок». Длительность кружка — до 60 секунд, голосового — до 5 минут.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        }
+                    }
+                    "notifications" -> {
+                        SettingsSection("Уведомления") {
+                            ToggleRow("Системные уведомления", "Показывать новые сообщения и звонки", settings.desktopNotifications) { v -> controller.setSetting { it.copy(desktopNotifications = v) } }
+                            ToggleRow("Звуки сообщений", "Мягкий сигнал при входящем сообщении", settings.sounds) { v -> controller.setSetting { it.copy(sounds = v) } }
+                            ToggleRow("Текст сообщения в уведомлении", "Выключено — показывается только имя отправителя", settings.messagePreview) { v -> controller.setSetting { it.copy(messagePreview = v) } }
+                        }
+                        SettingsSection("Запуск") {
+                            ToggleRow("Автозапуск при входе в систему", "Доступно в установленной версии для Windows", settings.autostart) { checked ->
+                                if (PlatformBridge.setAutostart(checked)) controller.setSetting { it.copy(autostart = checked) }
+                            }
+                            ToggleRow("Сворачивать в трей при закрытии окна", "Windows и macOS", settings.minimizeToTray) { v -> controller.setSetting { it.copy(minimizeToTray = v) } }
+                        }
+                    }
+                    "achievements" -> AchievementsSection(controller)
+                    "devices" -> {
+                        SettingsSection("Устройства", "Активные сессии вашего аккаунта. Удалённое устройство потребует повторный вход.") {
+                            if (devicesLoading) {
+                                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accent)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Загрузка…", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                                }
+                            } else if (devicesError != null) {
+                                Text(devicesError ?: "", color = colors.danger, style = MaterialTheme.typography.bodySmall)
+                            } else if (devices.isEmpty()) {
+                                Text("Устройства не найдены", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                            } else devices.forEachIndexed { index, device ->
+                                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(if (device.platform == "android") Icons.Default.PhoneAndroid else Icons.Default.Computer, null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(device.deviceName.ifBlank { device.platform }, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text("${device.platform} · активность ${formatShortTime(device.lastSeenAt)}", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (index != 0) {
+                                        TextButton(onClick = { controller.removeDevice(device.id) { controller.loadDevices { list, _ -> devices = list } } }) {
+                                            Text("Выйти", color = colors.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    } else {
+                                        Text("Это устройство", color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
+                        TextButton(onClick = { controller.logout() }) { Text("Выйти на всех устройствах", color = colors.danger) }
+                    }
+                    "server" -> SettingsSection("Сервер", "После смены сервера потребуется войти заново.") {
+                        OutlinedTextField(serverInput, { serverInput = it }, label = { Text("Адрес API") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                        GradientButton("Сменить сервер и выйти", onClick = { controller.setServerUrl(serverInput); controller.logout() }, enabled = serverInput.isNotBlank() && serverInput.trimEnd('/') != serverUrl, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    "about" -> SettingsSection("О приложении") {
+                        Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("Пользователь: @${user.username} (${user.id})", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                        Text("Пароли и токены хранятся в защищённом хранилище устройства. Сквозное шифрование (E2EE) не заявлено: транспорт защищён TLS, доступ ограничен RLS и приватным хранилищем файлов.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
-                Text("Размер текста сообщений", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val colors = convertColors
-                    listOf("sm" to "Мелкий", "md" to "Обычный", "lg" to "Крупный").forEach { (value, label) ->
-                        val active = settings.messageTextSize == value
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (active) colors.accentSoft else colors.surfaceAlt,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable { controller.setSetting { it.copy(messageTextSize = value) } },
-                        ) {
-                            Text(
-                                label,
-                                Modifier.padding(vertical = 10.dp),
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) colors.accent else colors.textSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                if (section == "about" || section == "profile") {
+                    OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
                 }
             }
         }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Сервер", fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(serverInput, { serverInput = it }, label = { Text("Адрес API") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Text("После смены сервера потребуется войти заново.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = { controller.setServerUrl(serverInput); controller.logout() }, enabled = serverInput.isNotBlank() && serverInput.trimEnd('/') != serverUrl) { Text("Сменить сервер и выйти") }
-            }
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Уведомления и запуск", fontWeight = FontWeight.SemiBold)
-                SettingSwitch("Системные уведомления", settings.desktopNotifications) { checked -> controller.setSetting { it.copy(desktopNotifications = checked) } }
-                SettingSwitch("Автозапуск при входе в систему", settings.autostart) { checked ->
-                    val applied = PlatformBridge.setAutostart(checked)
-                    if (applied) controller.setSetting { it.copy(autostart = checked) }
-                }
-                SettingSwitch("Сворачивать в трей при закрытии окна", settings.minimizeToTray) { checked -> controller.setSetting { it.copy(minimizeToTray = checked) } }
-                Text("Автозапуск доступен в установленной версии для Windows.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("О приложении", fontWeight = FontWeight.SemiBold)
-                Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}")
-                Text("Пользователь: @${user.username} (${user.id})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Пароли и токены хранятся в защищённом хранилище устройства. Сквозное шифрование (E2EE) не заявлено: транспорт защищён TLS, доступ ограничен RLS и приватным хранилищем файлов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
     }
 }
 

@@ -2,6 +2,8 @@ package chat.convert.app
 
 import androidx.compose.ui.graphics.toComposeImageBitmap
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -13,7 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.dp
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import chat.convert.shared.db.ConvertDatabase
@@ -215,4 +220,73 @@ actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.Im
         val bytes = connection.getInputStream().use { it.readBytes() }
         org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
     }.getOrNull()
+}
+
+// Desktop: recording and streaming playback are not implemented in this build yet;
+// users can still send existing audio/video files through the file picker.
+actual class VoiceRecorder {
+    actual val isRecording: Boolean = false
+    actual fun start(): Boolean = false
+    actual fun stop(): PickedFile? = null
+    actual fun cancel() {}
+}
+
+actual class AudioPlayer {
+    actual fun play(url: String, onComplete: () -> Unit) { onComplete() }
+    actual fun stop() {}
+}
+
+@Composable
+actual fun rememberPermissionRequest(permission: String, onResult: (Boolean) -> Unit): () -> Unit =
+    remember { { onResult(true) } }
+
+private fun pickLocalFile(title: String, extensions: List<String>, mimeFor: (String) -> String, onPicked: (PickedFile?) -> Unit) {
+    runCatching {
+        val chooser = JFileChooser().apply {
+            dialogTitle = title
+            fileSelectionMode = JFileChooser.FILES_ONLY
+            if (extensions.isNotEmpty()) fileFilter = FileNameExtensionFilter(title, *extensions.toTypedArray())
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) { onPicked(null); return }
+        val file = chooser.selectedFile
+        if (file == null || !file.exists()) { onPicked(null); return }
+        if (file.length() > 50L * 1024 * 1024) { onPicked(null); return }
+        val name = file.name
+        val ext = name.substringAfterLast('.', "").lowercase()
+        onPicked(PickedFile(name, file.readBytes(), mimeFor(ext)))
+    }.onFailure { onPicked(null) }
+}
+
+@Composable
+actual fun rememberVideoNotePicker(onPicked: (PickedFile?) -> Unit): () -> Unit = remember {
+    {
+        pickLocalFile(
+            "Выберите видеосообщение",
+            listOf("mp4", "webm", "mov", "mkv"),
+            { ext -> if (ext == "webm") "video/webm" else if (ext == "mov") "video/quicktime" else "video/mp4" },
+            onPicked,
+        )
+    }
+}
+
+@Composable
+actual fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit = remember {
+    {
+        pickLocalFile(
+            "Выберите фото",
+            listOf("jpg", "jpeg", "png", "webp", "gif"),
+            { ext -> when (ext) { "png" -> "image/png"; "webp" -> "image/webp"; "gif" -> "image/gif"; else -> "image/jpeg" } },
+            onPicked,
+        )
+    }
+}
+
+@Composable
+actual fun PlatformVideoNote(url: String, modifier: Modifier) {
+    Box(
+        modifier.clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFF713BFF), Color(0xFF2785FF)))).clickable { if (url.isNotBlank()) PlatformBridge.openUrl(url) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("▶", color = Color.White)
+    }
 }

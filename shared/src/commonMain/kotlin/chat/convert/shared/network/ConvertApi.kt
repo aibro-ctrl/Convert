@@ -60,6 +60,7 @@ import kotlinx.serialization.json.put
 @Serializable private data class StartCallBody(val kind: String = "audio")
 @Serializable private data class BanBody(val hours: Int? = null, val reason: String? = null)
 @Serializable private data class MuteUserBody(val hours: Int? = null)
+@Serializable data class AchievementsResponse(val userId: String = "", val achievements: Map<String, Achievement> = emptyMap(), val lastUpdated: String = "")
 @Serializable private data class ProgressBody(val achievementId: String, val increment: Int = 1)
 @Serializable private data class UnlockBody(val achievementId: String)
 @Serializable private data class ClearBody(val conversationId: String? = null, val confirm: Boolean = true)
@@ -319,6 +320,8 @@ class ConvertApi(
     suspend fun markAllNotificationsRead(): SimpleResponse = post("/notifications/read-all")
     suspend fun deleteNotification(id: String): SimpleResponse = delete("/notifications/$id")
     suspend fun registerDevice(platform: String, deviceName: String? = null, pushToken: String? = null): SimpleResponse = send(HttpMethod.Post, "/devices", DeviceBody(platform, deviceName, pushToken))
+    suspend fun devices(): List<DeviceInfo> = get<DevicesResponse>("/devices").devices
+    suspend fun deleteDevice(id: String): SimpleResponse = delete("/devices/$id")
 
     // ---- calls ----
     suspend fun startCall(conversationId: String, kind: String): CallStartResponse = send(HttpMethod.Post, "/conversations/$conversationId/calls", StartCallBody(kind))
@@ -335,6 +338,7 @@ class ConvertApi(
     suspend fun callToken(callId: String): CallToken = post("/calls/$callId/token")
 
     // ---- achievements ----
+    suspend fun achievements(): AchievementsResponse = get("/achievements/me")
     suspend fun achievementStats(): JsonObject = get("/achievements/stats")
     suspend fun achievementActivity(): JsonObject = post("/achievements/activity")
     suspend fun unlockAchievement(achievementId: String): JsonObject = send(HttpMethod.Post, "/achievements/unlock", UnlockBody(achievementId))
