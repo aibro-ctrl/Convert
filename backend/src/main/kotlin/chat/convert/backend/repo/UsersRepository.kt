@@ -75,6 +75,10 @@ class UsersRepository(private val db: Db, private val mediaResolver: (String?) -
         }?.let { enrich(c, it, null) }
     }
 
+    /** Resolves a username to the account email so sign-in can accept "email or username" without exposing emails to clients. */
+    fun findEmailByUsername(conn: Connection, username: String): String? =
+        conn.queryOne("select email from profiles where lower(username) = lower(?) and deleted_at is null", username) { it.getString("email") }
+
     fun usernameExists(conn: Connection, username: String): Boolean =
         conn.queryOne("select 1 as x from profiles where lower(username) = lower(?)", username) { true } == true
 

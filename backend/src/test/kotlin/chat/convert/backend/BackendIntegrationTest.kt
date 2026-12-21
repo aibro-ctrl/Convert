@@ -467,6 +467,29 @@ class BackendIntegrationTest {
         val alice = client.register(client, "prefs-alice-$suffix@example.com", "prefs_alice_$suffix")
         val bob = client.register(client, "prefs-bob-$suffix@example.com", "prefs_bob_$suffix")
         val outsider = client.register(client, "prefs-eve-$suffix@example.com", "prefs_eve_$suffix")
+
+        // registration helpers: username availability and sign-in by username (not only email)
+        suspend fun checkUsername(name: String): JsonObject = client.get("/api/v1/auth/check-username?username=$name").decode()
+        assertEquals(false, checkUsername("prefs_alice_$suffix").jsonObject["available"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(true, checkUsername("free_name_$suffix").jsonObject["available"]!!.jsonPrimitive.content.toBoolean())
+        val invalidName = checkUsername("x")
+        assertEquals(false, invalidName.jsonObject["available"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(false, invalidName.jsonObject["valid"]!!.jsonPrimitive.content.toBoolean())
+        val loginByName = client.post("/api/v1/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"prefs_alice_$suffix","password":"password123"}""")
+        }
+        assertEquals(HttpStatusCode.OK, loginByName.status, loginByName.bodyAsText())
+        val wrongByName = client.post("/api/v1/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"prefs_alice_$suffix","password":"wrong-password"}""")
+        }
+        assertEquals(HttpStatusCode.BadRequest, wrongByName.status)
+        val unknownName = client.post("/api/v1/auth/login") {
+            contentType(ContentType.Application.Json)
+            setBody("""{"identifier":"no_such_user_$suffix","password":"password123"}""")
+        }
+        assertEquals(HttpStatusCode.Unauthorized, unknownName.status)
         val created = client.post("/api/v1/conversations") {
             header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
             contentType(ContentType.Application.Json)

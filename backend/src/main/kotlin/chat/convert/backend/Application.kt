@@ -201,6 +201,7 @@ fun Application.module(app: ConvertApp) {
 
         route("/api/v1") {
             rateLimit(RateLimitName("auth")) {
+                get("/auth/check-username") { call.handleCheckUsername(app) }
                 post("/auth/register") { call.handleRegister(app) }
                 post("/auth/login") { call.handleLogin(app) }
                 post("/auth/recover") { call.handleRecover(app) }
@@ -323,7 +324,7 @@ private fun Application.health() = HealthDto(timestamp = Instant.now().toString(
 private fun humanizeAuthError(message: String?): String {
     val m = message.orEmpty()
     return when {
-        m.contains("Invalid login credentials", ignoreCase = true) -> "Неверный email или пароль"
+        m.contains("Invalid login credentials", ignoreCase = true) -> "Неверный email, имя пользователя или пароль"
         m.contains("already registered", ignoreCase = true) || m.contains("already been registered", ignoreCase = true) -> "Пользователь с таким email уже существует"
         m.contains("Email not confirmed", ignoreCase = true) -> "Email не подтверждён"
         m.contains("Password should be", ignoreCase = true) -> "Пароль должен содержать не менее 8 символов"
@@ -378,10 +379,24 @@ private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
     }
 }
 
+private suspend fun ApplicationCall.handleCheckUsername(app: ConvertApp) {
+    val username = request.queryParameters["username"]?.trim().orEmpty()
+    val valid = Regex("^[A-Za-z0-9_.-]{3,32}$").matches(username)
+    val available = valid && app.db.readOnly { c -> !app.users.usernameExists(c, username) }
+    respond(buildJsonObject { put("available", available); put("valid", valid) })
+}
+
 private suspend fun ApplicationCall.handleLogin(app: ConvertApp) {
     val req = receive<LoginRequest>()
-    val email = req.email.trim().lowercase()
-    if (email.isBlank() || req.password.isBlank()) throw ServiceException(400, "Email и пароль обязательны")
+    val identifier = (req.identifier ?: req.email).trim()
+    if (identifier.isBlank() || req.password.isBlank()) throw ServiceException(400, "Укажите email или имя пользователя и пароль")
+    // Login accepts either an email or a username; usernames are resolved to the account email on the server.
+    val email = if (identifier.contains('@')) {
+        identifier.lowercase()
+    } else {
+        app.db.readOnly { c -> app.users.findEmailByUsername(c, identifier) }
+            ?: throw ServiceException(401, "Неверный email, имя пользователя или пароль", "INVALID_CREDENTIALS")
+    }
     val session = app.auth.signIn(email, req.password)
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, null, null, app.config.firstUserAdmin) }
     app.users.touch(session.user.id)

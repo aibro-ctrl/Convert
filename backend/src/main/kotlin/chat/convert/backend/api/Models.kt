@@ -227,7 +227,7 @@ data class HealthDto(val status: String = "ok", val version: String = "2.0.0", v
 
 // Requests
 @Serializable data class RegisterRequest(val email: String, val password: String, val username: String, val displayName: String? = null)
-@Serializable data class LoginRequest(val email: String, val password: String)
+@Serializable data class LoginRequest(val email: String = "", val identifier: String? = null, val password: String)
 @Serializable data class RefreshRequest(val refreshToken: String? = null, val refresh_token: String? = null) {
     fun token(): String? = refreshToken ?: refresh_token
 }
