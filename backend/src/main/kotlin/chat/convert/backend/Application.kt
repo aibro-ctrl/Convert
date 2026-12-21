@@ -234,7 +234,9 @@ fun Application.module(app: ConvertApp) {
                 post("/friends/requests/{id}/reject") { call.handleFriendRequestDecision(app, false) }
 
                 // ---- devices / notifications ----
+                get("/devices") { call.handleListDevices(app) }
                 post("/devices") { call.handleRegisterDevice(app) }
+                delete("/devices/{id}") { call.handleDeleteDevice(app) }
                 get("/notifications") { call.handleNotifications(app) }
                 post("/notifications/read-all") { call.handleNotificationsReadAll(app) }
                 post("/notifications/{id}/read") { call.handleNotificationRead(app) }
@@ -255,6 +257,7 @@ fun Application.module(app: ConvertApp) {
                 patch("/conversations/{id}/members/{userId}") { call.handleChangeMemberRole(app) }
                 post("/conversations/{id}/read") { call.handleRead(app) }
                 post("/conversations/{id}/mute") { call.handleMuteConversation(app) }
+                patch("/conversations/{id}/preferences") { call.handleConversationPrefs(app) }
                 get("/conversations/{id}/pins") { call.handlePins(app) }
                 post("/conversations/{id}/pin") { call.handlePin(app, true) }
                 delete("/conversations/{id}/pin") { call.handlePin(app, false) }
@@ -531,6 +534,18 @@ private suspend fun ApplicationCall.handleFriendRequestDecision(app: ConvertApp,
     respond(OkResponse())
 }
 
+private suspend fun ApplicationCall.handleListDevices(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("devices", appJson.encodeToJsonElement(app.notifications.listDevices(p.id))) })
+}
+
+private suspend fun ApplicationCall.handleDeleteDevice(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано устройство"))
+    app.notifications.deleteDevice(p.id, id)
+    respond(OkResponse())
+}
+
 private suspend fun ApplicationCall.handleRegisterDevice(app: ConvertApp) {
     val p = auth(app)
     app.notifications.registerDevice(p.id, receive<DeviceRequest>())
@@ -778,6 +793,14 @@ private suspend fun ApplicationCall.handleMuteConversation(app: ConvertApp) {
     val req = receive<MuteConversationRequest>()
     app.conversations.setMuted(id, p.id, req.muted)
     respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleConversationPrefs(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val updated = app.conversations.updatePrefs(id, p.id, receive())
+    app.hub.broadcast(listOf(p.id), "conversation.updated", jsonPayload(updated), updated.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
 }
 
 private suspend fun ApplicationCall.handlePins(app: ConvertApp) {

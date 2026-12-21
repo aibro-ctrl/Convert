@@ -28,6 +28,7 @@ import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.testing.testApplication
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterAll
@@ -453,5 +454,74 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    fun `conversation preferences are private, idempotent and authorized`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val alice = client.register(client, "prefs-alice-$suffix@example.com", "prefs_alice_$suffix")
+        val bob = client.register(client, "prefs-bob-$suffix@example.com", "prefs_bob_$suffix")
+        val outsider = client.register(client, "prefs-eve-$suffix@example.com", "prefs_eve_$suffix")
+        val created = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"group","name":"Prefs group","memberIds":["${bob.user.id}"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, created.status, created.bodyAsText())
+        val group = created.decode<JsonObject>()["conversation"]!!.let { appJson.decodeFromJsonElement(ConversationDto.serializer(), it) }
+
+        suspend fun prefs(token: String, body: String): HttpResponse = client.patch("/api/v1/conversations/${group.id}/preferences") {
+            header(HttpHeaders.Authorization, "Bearer $token")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        suspend fun HttpResponse.conversation(): ConversationDto =
+            appJson.decodeFromJsonElement(ConversationDto.serializer(), decode<JsonObject>()["conversation"]!!)
+
+        val pinned = prefs(alice.accessToken, """{"pinned":true,"draft":"незаконченное сообщение"}""")
+        assertEquals(HttpStatusCode.OK, pinned.status, pinned.bodyAsText())
+        val pinnedConv = pinned.conversation()
+        assertTrue(pinnedConv.isPinned)
+        assertFalse(pinnedConv.isArchived)
+        assertNotNull(pinnedConv.pinnedAt)
+        assertEquals("незаконченное сообщение", pinnedConv.draft)
+
+        // archiving clears the pin, and the chat moves to the archive
+        val archived = prefs(alice.accessToken, """{"archived":true}""").conversation()
+        assertTrue(archived.isArchived)
+        assertFalse(archived.isPinned)
+
+        // list for Alice returns her private state, while Bob's copy stays untouched
+        suspend fun listFor(token: String): List<ConversationDto> =
+            client.get("/api/v1/conversations") { header(HttpHeaders.Authorization, "Bearer $token") }
+                .decode<JsonObject>()["conversations"]!!.jsonArray
+                .map { appJson.decodeFromJsonElement(ConversationDto.serializer(), it) }
+        val aliceGroup = listFor(alice.accessToken).first { it.id == group.id }
+        assertTrue(aliceGroup.isArchived)
+        val bobGroup = listFor(bob.accessToken).first { it.id == group.id }
+        assertFalse(bobGroup.isPinned)
+        assertFalse(bobGroup.isArchived)
+        assertEquals(null, bobGroup.draft)
+
+        // drafts and pins are not leaked to other members and outsiders cannot change anything
+        assertEquals(HttpStatusCode.Forbidden, prefs(outsider.accessToken, """{"pinned":true}""").status)
+        // unarchive + unpin restores defaults; repeated unpin is idempotent
+        val restored = prefs(alice.accessToken, """{"archived":false,"pinned":false,"draft":""}""").conversation()
+        assertFalse(restored.isArchived)
+        assertFalse(restored.isPinned)
+        assertEquals(null, restored.draft)
+        assertEquals(HttpStatusCode.OK, prefs(alice.accessToken, """{"pinned":false}""").status)
+        // overlong drafts are rejected
+        assertEquals(HttpStatusCode.BadRequest, prefs(alice.accessToken, """{"draft":"${"x".repeat(4001)}"}""").status)
+
+        // leave the shared database empty so the first-user-becomes-admin scenario is independent of test order
+        db.tx { c ->
+            c.exec("delete from auth.users where id::text in (?, ?, ?)", alice.user.id, bob.user.id, outsider.user.id)
+        }
     }
 }

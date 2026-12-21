@@ -2,6 +2,7 @@ package chat.convert.backend.repo
 
 import chat.convert.backend.api.AddMembersRequest
 import chat.convert.backend.api.ConversationDto
+import chat.convert.backend.api.ConversationPrefsRequest
 import chat.convert.backend.api.CreateConversationRequest
 import chat.convert.backend.api.MemberDto
 import chat.convert.backend.api.MessageDto
@@ -35,6 +36,9 @@ class ConversationsRepository(
         val lastReadMessageId: UUID?,
         val muted: Boolean,
         val isFavorites: Boolean,
+        val pinnedAt: Instant? = null,
+        val archivedAt: Instant? = null,
+        val draft: String? = null,
     )
 
     private fun ResultSet.toMemberRow(): MemberRow = MemberRow(
@@ -45,11 +49,14 @@ class ConversationsRepository(
         lastReadMessageId = uuidOrNull("last_read_message_id"),
         muted = getBoolean("muted"),
         isFavorites = getBoolean("is_favorites"),
+        pinnedAt = instantOrNull("pinned_at"),
+        archivedAt = instantOrNull("archived_at"),
+        draft = strOrNull("draft"),
     )
 
     private fun memberRow(conn: Connection, conversationId: UUID, userId: UUID): MemberRow? =
         conn.queryOne(
-            "select user_id, role, joined_at, last_read_at, last_read_message_id, muted, is_favorites from conversation_members where conversation_id = ? and user_id = ? and left_at is null",
+            "select user_id, role, joined_at, last_read_at, last_read_message_id, muted, is_favorites, pinned_at, archived_at, draft from conversation_members where conversation_id = ? and user_id = ? and left_at is null",
             conversationId, userId,
         ) { it.toMemberRow() }
 
@@ -123,6 +130,7 @@ class ConversationsRepository(
         val otherUser = if (base.type == "direct") {
             members.firstOrNull { it.userId != viewerId.toString() }?.let { UUID.fromString(it.userId) }?.let { users.findById(it, viewerId, conn) }
         } else null
+        val prefs = memberRow(conn, conversationId, viewerId)
         val displayName = if (base.type == "direct") otherUser?.let { it.displayName ?: it.username } else base.name
         val displayAvatar = if (base.type == "direct") otherUser?.avatarUrl else base.avatarUrl
 
@@ -137,6 +145,11 @@ class ConversationsRepository(
             pinnedMessageIds = pinnedIds,
             isFavorites = base.isFavorites || accessRow.isFavorites,
             isMuted = accessRow.muted,
+            isPinned = prefs?.pinnedAt != null,
+            isArchived = prefs?.archivedAt != null,
+            pinnedAt = prefs?.pinnedAt?.toString(),
+            archivedAt = prefs?.archivedAt?.toString(),
+            draft = prefs?.draft,
             lastReadAt = accessRow.lastReadAt?.toString(),
             lastReadMessageId = accessRow.lastReadMessageId?.toString(),
             otherUser = otherUser,
@@ -151,7 +164,7 @@ class ConversationsRepository(
                left join conversation_members cm on cm.conversation_id = c.id and cm.user_id = ?
                where c.deleted_at is null
                  and ((cm.user_id is not null and cm.left_at is null) or (c.type = 'public' and ? = true))
-               order by c.last_message_at desc, c.created_at desc limit 200""",
+               order by (cm.pinned_at is not null) desc, cm.pinned_at desc nulls last, c.last_message_at desc nulls last, c.created_at desc limit 200""",
             userId, true,
         ) { rs ->
             val id = rs.uuid("id")
@@ -356,6 +369,33 @@ class ConversationsRepository(
         // End any active call in this conversation.
         c.exec("update call_sessions set status = 'ended', ended_at = now(), ended_by = ?, ended_reason = 'conversation_deleted' where conversation_id = ? and status in ('ringing','active')", principal.id, conversationId)
         true
+    }
+
+    /**
+     * Per-user conversation preferences (pin, archive, draft). Only the member row of the caller is touched,
+     * so one participant pinning or archiving a chat never affects anyone else.
+     */
+    fun updatePrefs(conversationId: UUID, userId: UUID, req: ConversationPrefsRequest): ConversationDto = db.tx { c ->
+        val access = messages.requireAccess(c, conversationId, userId, allowPublicAutoJoin = false)
+        if (req.draft != null && req.draft.length > 4000) throw ServiceException(400, "Черновик слишком длинный")
+        if (req.pinned != null) {
+            c.exec(
+                "update conversation_members set pinned_at = case when ? then coalesce(pinned_at, now()) else null end where conversation_id = ? and user_id = ?",
+                req.pinned, conversationId, userId,
+            )
+            if (req.pinned) c.exec("update conversation_members set archived_at = null where conversation_id = ? and user_id = ?", conversationId, userId)
+        }
+        if (req.archived != null) {
+            c.exec(
+                "update conversation_members set archived_at = case when ? then coalesce(archived_at, now()) else null end where conversation_id = ? and user_id = ?",
+                req.archived, conversationId, userId,
+            )
+            if (req.archived) c.exec("update conversation_members set pinned_at = null where conversation_id = ? and user_id = ?", conversationId, userId)
+        }
+        if (req.draft != null) {
+            c.exec("update conversation_members set draft = ? where conversation_id = ? and user_id = ?", req.draft.ifBlank { null }, conversationId, userId)
+        }
+        load(c, conversationId, userId, access) ?: throw ServiceException(404, "Чат не найден")
     }
 
     fun setMuted(conversationId: UUID, userId: UUID, muted: Boolean): Boolean = db.tx { c ->

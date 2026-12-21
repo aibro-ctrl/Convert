@@ -80,6 +80,28 @@ class NotificationsRepository(private val db: Db) {
             }
         }
     }
+
+    fun listDevices(userId: UUID): List<chat.convert.backend.api.DeviceDto> = db.readOnly { c ->
+        c.query(
+            "select id, platform, device_name, push_token is not null as has_push, last_seen_at, created_at from user_devices where user_id = ? order by last_seen_at desc limit 50",
+            userId,
+        ) { rs ->
+            chat.convert.backend.api.DeviceDto(
+                id = rs.getObject("id").toString(),
+                platform = rs.getString("platform"),
+                deviceName = rs.getString("device_name"),
+                hasPushToken = rs.getBoolean("has_push"),
+                lastSeenAt = rs.getTimestamp("last_seen_at").toInstant().toString(),
+                createdAt = rs.getTimestamp("created_at").toInstant().toString(),
+            )
+        }
+    }
+
+    /** Removes one of the caller's own devices (and therefore its push token). Other users' devices are never touched. */
+    fun deleteDevice(userId: UUID, deviceId: UUID): Boolean = db.tx { c ->
+        c.exec("delete from user_devices where id = ? and user_id = ?", deviceId, userId)
+        true
+    }
 }
 
 class AchievementsRepository(private val db: Db) {

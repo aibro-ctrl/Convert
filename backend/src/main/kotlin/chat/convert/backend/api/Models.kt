@@ -132,10 +132,22 @@ data class ConversationDto(
     val pinnedMessageIds: List<String> = emptyList(),
     val isFavorites: Boolean = false,
     val isMuted: Boolean = false,
+    val isPinned: Boolean = false,
+    val isArchived: Boolean = false,
+    val pinnedAt: String? = null,
+    val archivedAt: String? = null,
+    val draft: String? = null,
     val lastReadAt: String? = null,
     val lastReadMessageId: String? = null,
     val otherUser: UserDto? = null,
     val joined: Boolean = true,
+)
+
+@Serializable
+data class ConversationPrefsRequest(
+    val pinned: Boolean? = null,
+    val archived: Boolean? = null,
+    val draft: String? = null,
 )
 
 @Serializable
@@ -262,6 +274,14 @@ data class HealthDto(val status: String = "ok", val version: String = "2.0.0", v
 @Serializable data class CreatePollRequest(val question: String, val options: List<String>, val anonymous: Boolean = false)
 @Serializable data class VoteRequest(val optionIndex: Int)
 @Serializable data class DeviceRequest(val platform: String, val deviceName: String? = null, val pushToken: String? = null)
+@Serializable data class DeviceDto(
+    val id: String,
+    val platform: String,
+    val deviceName: String? = null,
+    val hasPushToken: Boolean = false,
+    val lastSeenAt: String,
+    val createdAt: String,
+)
 @Serializable data class StartCallRequest(val kind: String = "audio")
 @Serializable data class AchievementProgressRequest(val achievementId: String, val increment: Int = 1)
 @Serializable data class AchievementUnlockRequest(val achievementId: String)
