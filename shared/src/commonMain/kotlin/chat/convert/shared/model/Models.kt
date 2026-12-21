@@ -128,7 +128,8 @@ data class Conversation(
     val otherUser: User? = null,
     val joined: Boolean = true,
 ) {
-    val title: String get() = name?.takeIf { it.isNotBlank() } ?: otherUser?.displayNameOrUsername ?: if (type == "direct") "Личный чат" else "Чат"
+    // The server names the favorites chat "⭐ Избранное"; the star is shown as an icon, so strip it from the title.
+    val title: String get() = name?.trim()?.removePrefix("⭐")?.trim()?.takeIf { it.isNotBlank() } ?: otherUser?.displayNameOrUsername ?: if (type == "direct") "Личный чат" else "Чат"
     val isDirect: Boolean get() = type == "direct"
     val isGroup: Boolean get() = type == "group"
     val preview: String get() = lastMessage?.let { m -> if (m.deleted) "Сообщение удалено" else m.content.lineSequence().firstOrNull().orEmpty().take(120) } ?: "Нет сообщений"

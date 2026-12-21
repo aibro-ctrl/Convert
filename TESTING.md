@@ -59,6 +59,8 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 | Реальный сценарий на телефоне через `adb reverse` к `backend:devServer`: регистрация → вход → поиск пользователя → открытие чата → отправка «Hello from Android» | PASS (UI и backend) |
 | `node scripts/e2e-smoke.mjs` к `backend:devServer` | 30/30 PASS (прогон до редизайна; существующий API-контракт не менялся, добавлены только новые поля и endpoint'ы) |
 | UI в браузере (Chromium, 800×600 CSS px): список чатов, фильтры, закреплённые, черновик, архив, чат с реальными сообщениями, composer, панель информации, настройки; тёмная и светлая темы | PASS (скриншоты в ходе сессии) |
+| APK после редизайна на физическом телефоне (Samsung SM-A566B, Android 15): экран входа, вход, список чатов (закреплённый чат, «Избранное», черновик, счётчики), шапка группового чата, «Настройки → Оформление» | PASS (скриншоты в ходе сессии) |
+| Пересоздание Activity без убийства процесса (системная настройка «Не оставлять активности»): два цикла home → запуск | PASS, 0 крашей (ранее — `KoinApplicationAlreadyStartedException`) |
 | Docker Compose config / сборка образов / полный VPS-стек | Не выполнялось в локальной среде (Docker отсутствует); проверяется в CI job `docker` и на VPS |
 | Реальные звонки между Android/Web/Windows через LiveKit + TURN | Не выполнялось (нужен развёрнутый LiveKit с публичным IP и TURN-сертификатом) |
 | Windows MSI/EXE | Не собиралось локально (macOS); job `windows` в CI |
