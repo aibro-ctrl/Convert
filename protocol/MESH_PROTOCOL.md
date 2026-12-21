@@ -12,9 +12,9 @@
 > **Not implemented yet:** federated message delivery between independent nodes, home-server
 > routing/gateway auth proxying, E2EE (Signal/MLS), encrypted attachments, E2EE calls, push
 > notifications, installers, Windows services, mesh admin UI, and full first-launch onboarding
-> for choosing a region/federation before login. Kotlin/Desktop/Android still need the real HTTP
-> transport adapter and UI wiring (engines are shared and tested). The application still must not
-> claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
+> for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
+> adapter (`shared/.../mesh/HttpMeshTransport.kt`), but Compose UI/runtime wiring is still pending.
+> The application still must not claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
 
 ## 1. Node identity
 
@@ -313,8 +313,8 @@ single protected bootstrap super-administrator.
 
 ## 8. Next steps
 
-1. Kotlin HTTP `MeshGatewayTransport` (Ktor) + Compose UI (Settings → Server & network, first-launch
-   server/region chooser) using the already implemented shared engines.
+1. Compose runtime/UI (Settings → Server & network, first-launch server/region chooser) using the
+   already implemented shared engines and `HttpMeshTransport` (Ktor).
 2. Cross-node identity/home-server routing: regional gateways that authenticate against the user's
    home server (or a shared auth trust domain), global `user@server` identities, remote contacts.
 3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only

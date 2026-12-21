@@ -104,12 +104,18 @@ class MeshConnectionManager(
         private set
     var pendingEvents: List<String> = emptyList()
         private set
+    /** Last selection decision, including eligible ranking and exclusion reasons (for diagnostics/UI). */
+    var lastDecision: MeshSelectionDecision? = null
+        private set
 
     private val directoryCache = LinkedHashMap<String, MeshDirectoryEntry>()
     private val unhealthyUntilMs = mutableMapOf<String, Long>()
     private val eventLog = mutableListOf<MeshConnectionEvent>()
 
     fun events(): List<MeshConnectionEvent> = eventLog.toList()
+
+    /** Verified directory entries currently known to the client (safe to show in settings). */
+    fun verifiedEntries(): List<MeshDirectoryEntry> = directoryCache.values.toList()
 
     suspend fun connect(nowMs: Long): MeshConnectResult = connectInternal(nowMs)
 
@@ -176,6 +182,7 @@ class MeshConnectionManager(
         while (true) {
             val usable = candidates.filter { it.record.serverId !in blocked }
             val decision = selector.select(usable, nowMs, currentRecord?.serverId, connectedSinceMs)
+            lastDecision = decision
             if (decision == null) {
                 val previous = currentRecord
                 val previousFailed = previous != null && (nowMs < (unhealthyUntilMs[previous.serverId] ?: Long.MIN_VALUE))
