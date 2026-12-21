@@ -2542,3 +2542,9 @@ html.dark .cv-auth-input:focus-within { background: #1b1e2b; }
   .cv-call__round svg { width: 21px; height: 21px; }
   .cv-call__avatar { width: 88px; height: 88px; font-size: 28px; }
 }
+
+/* Notice shown inside the call when the embedded browser delivers no camera frames */
+.cv-call__notice { position: absolute; top: 76px; left: 50%; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 10px; max-width: calc(100% - 28px); padding: 8px 8px 8px 14px; border-radius: 16px; background: rgba(30, 24, 12, 0.82); border: 1px solid rgba(255, 180, 84, 0.35); color: #ffe6c2; font-size: 12.5px; backdrop-filter: blur(14px); }
+.cv-call__notice button { flex: 0 0 auto; height: 32px; padding: 0 12px; border: 0; border-radius: 10px; background: linear-gradient(135deg, #8B55FF, #2785FF); color: #fff; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.cv-call__notice button:active { transform: scale(0.97); }
+@media (max-width: 560px) { .cv-call__notice { flex-direction: column; align-items: stretch; text-align: center; gap: 6px; } }
