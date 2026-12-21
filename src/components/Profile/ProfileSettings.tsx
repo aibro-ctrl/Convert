@@ -88,7 +88,7 @@ export function ProfileSettings() {
     try {
       await usersAPI.updateProfile({
         display_name: displayName || undefined,
-        gender: gender || undefined,
+        gender: gender && gender !== 'none' ? gender : undefined,
         age: age ? parseInt(age) : undefined,
         interests: interests || undefined,
         privacySettings,
@@ -182,7 +182,7 @@ export function ProfileSettings() {
                     <SelectValue placeholder="Выберите пол" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="">Не указано</SelectItem>
+                    <SelectItem value="none">Не указано</SelectItem>
                     <SelectItem value="male">Мужской</SelectItem>
                     <SelectItem value="female">Женский</SelectItem>
                     <SelectItem value="other">Другой</SelectItem>

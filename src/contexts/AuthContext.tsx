@@ -191,11 +191,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
       
-      // Инициализация E2EE ключей после успешного входа
-      // CryptoContext инициализирует ключи автоматически через useEffect при появлении user
-      // Используем пароль для расшифровки приватного ключа
-      localStorage.setItem('temp_password', password);
-      setTimeout(() => localStorage.removeItem('temp_password'), 5000); // Удаляем через 5 сек
+      // Пароль никогда не сохраняется в localStorage. Старые сообщения расшифровываются
+      // legacy-ключом только для чтения; новые сообщения не используют псевдо-E2EE.
       
       console.log('AuthContext: Signin completed successfully');
       
@@ -234,10 +231,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       setUser(data.user);
       
-      // Инициализация E2EE ключей для нового пользователя
-      // Сохраняем пароль временно для генерации ключей
-      localStorage.setItem('temp_password', password);
-      setTimeout(() => localStorage.removeItem('temp_password'), 5000);
     } catch (error: any) {
       console.error('AuthContext: Signup error:', error);
       // Пробрасываем ошибку дальше с понятным сообщением
@@ -358,6 +351,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     localStorage.setItem('godModeEnabled', godModeEnabled.toString());
   }, [godModeEnabled]);
+
+  // The API adapter needs the current user id for optimistic unread counters; keep it in sync.
+  useEffect(() => {
+    if (user) localStorage.setItem('user', JSON.stringify(user));
+    else localStorage.removeItem('user');
+  }, [user]);
 
   return (
     <AuthContext.Provider value={{ 

@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useConnection } from '../../contexts/ConnectionContext';
-import { useCrypto } from '../../contexts/CryptoContext';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { Checkbox } from '../ui/checkbox';
 import { toast } from '../ui/sonner';
-import { supabase } from '../../utils/supabase/client';
+import { authAPI } from '../../utils/api';
 
 interface LoginProps {
   onSwitchToRegister: () => void;
@@ -46,17 +45,7 @@ export function Login({ onSwitchToRegister }: LoginProps) {
     setResettingPassword(true);
 
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(resetEmail, {
-        redirectTo: `${window.location.origin}/#reset-password`,
-      });
-
-      if (error) {
-        console.error('Reset password error:', error);
-        toast.error('Ошибка', {
-          description: error.message || 'Не удалось отправить письмо для восстановления пароля'
-        });
-        return;
-      }
+      await authAPI.recover(resetEmail.trim());
 
       toast.success('Письмо отправлено!', {
         description: `Проверьте ваш email ${resetEmail}. Мы отправили ссылку для восстановления пароля.`,

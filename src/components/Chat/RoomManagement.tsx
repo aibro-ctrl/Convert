@@ -65,10 +65,10 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
     if (!roomName.trim() || roomName === room.name) return;
 
     try {
-      // В реальном API здесь был бы запрос на обновление названия
+      const result = await roomsAPI.update(room.id, { name: roomName.trim() });
+      room.name = result.room?.name || roomName.trim();
+      setRoomName(room.name);
       toast.success('Название комнаты обновлено');
-      // Временно обновляем локально
-      room.name = roomName;
     } catch (error: any) {
       toast.error(error.message || 'Ошибка обновления названия');
     }
@@ -130,9 +130,9 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
     if (!confirm('Удалить участника из комнаты?')) return;
 
     try {
-      // В реальном API здесь был бы запрос на удаление участника
-      toast.success('Участник удален');
-      loadRoomData();
+      await roomsAPI.removeMember(room.id, userId);
+      setMembers(prev => prev.filter(m => m.id !== userId));
+      toast.success('Участник удалён');
     } catch (error: any) {
       toast.error(error.message || 'Ошибка удаления участника');
     }
@@ -154,14 +154,8 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
 
   const confirmClearHistory = async () => {
     try {
-      const messagesData = await messagesAPI.get(room.id);
-      const messages = messagesData.messages;
-
-      // Удаляем все сообщения
-      for (const msg of messages) {
-        await messagesAPI.delete(msg.id);
-      }
-
+      await roomsAPI.clearHistory(room.id);
+      setPinnedMessages([]);
       toast.success('История чата очищена');
       setClearHistoryDialogOpen(false);
     } catch (error: any) {

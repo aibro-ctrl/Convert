@@ -50,29 +50,12 @@ function isMediaUrl(content: string): boolean {
  */
 export async function encryptMessageContent(
   content: string,
-  sessionCryptoContext: SessionCryptoContextType | null
+  _sessionCryptoContext: SessionCryptoContextType | null
 ): Promise<string> {
-  // НЕ шифруем URL медиа-файлов - они должны оставаться доступными для воспроизведения
-  if (isMediaUrl(content)) {
-    return content;
-  }
-  
-  // Если сессионное шифрование не готово, возвращаем как есть (не шифруем)
-  // Это нормально - сообщение будет незашифрованным в базе, но пользователь сможет его видеть
-  if (!sessionCryptoContext || !sessionCryptoContext.isReady) {
-    console.warn('SessionCrypto: Encryption not ready, sending unencrypted');
-    return content;
-  }
-
-  try {
-    // Шифруем контент сессионным ключом
-    const encrypted = await sessionCryptoContext.encrypt(content);
-    return encrypted;
-  } catch (error: any) {
-    console.error('SessionCrypto: Encryption failed:', error);
-    // При ошибке возвращаем незашифрованный контент (лучше чем блокировка отправки)
-    return content;
-  }
+  // Convert 1.x used a hard-coded global AES key. That was obfuscation, not E2EE, so Convert 2.0
+  // no longer applies it to new messages. Transport is protected by TLS, storage by RLS and private
+  // buckets. Legacy v1 ciphertext remains readable via decryptMessageContent below.
+  return content;
 }
 
 /**
@@ -109,9 +92,9 @@ export async function decryptMessageContent(
     return encryptedContent;
   }
   
-  // Если сессионное шифрование не готово, возвращаем заглушку вместо зашифрованного JSON
+  // Legacy v1 ciphertext is still readable with the old read-only key; new messages are plaintext.
   if (!sessionCryptoContext || !sessionCryptoContext.isReady) {
-    return '[сообщение]';
+    return '[загрузка сообщения...]';
   }
 
   try {
@@ -156,4 +139,10 @@ export async function decryptMessages(
   );
 
   return decryptedMap;
+}
+
+
+/** @deprecated Legacy helper kept for the unmounted CryptoContext; new messages are not encrypted client-side. */
+export async function basicDecrypt(content: string): Promise<string> {
+  return content;
 }

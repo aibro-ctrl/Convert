@@ -4,6 +4,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ConnectionProvider, useConnection } from './contexts/ConnectionContext';
 import { AchievementsProvider } from './contexts/AchievementsContext';
 import { SessionCryptoProvider } from './contexts/SessionCryptoContext';
+import { CallProvider } from './contexts/CallContext';
 import { Login } from './components/Auth/Login';
 import { Register } from './components/Auth/Register';
 import { ResetPassword } from './components/Auth/ResetPassword';
@@ -34,7 +35,8 @@ function AuthScreen() {
   useEffect(() => {
     // Check if URL has reset password hash
     const hash = window.location.hash;
-    if (hash && hash.includes('reset-password')) {
+    const path = window.location.pathname;
+    if (path === '/reset-password' || (hash && (hash.includes('type=recovery') || hash.includes('reset-password')))) {
       setShowResetPassword(true);
     }
   }, []);
@@ -43,14 +45,14 @@ function AuthScreen() {
     setShowResetPassword(false);
     setShowLogin(true);
     // Clear hash
-    window.location.hash = '';
+    window.history.replaceState(null, '', window.location.pathname);
   };
 
   const handleResetCancel = () => {
     setShowResetPassword(false);
     setShowLogin(true);
     // Clear hash
-    window.location.hash = '';
+    window.history.replaceState(null, '', window.location.pathname);
   };
 
   return (
@@ -94,7 +96,7 @@ function MainApp() {
     setSelectedRoom(null);
     setSelectedDM(null);
     setViewingUserId(null);
-    setActiveTab('profile');
+    setActiveTab('friends');
   };
 
   // Обновление счетчиков непрочитанных и уведомления с мемоизацией
@@ -169,7 +171,7 @@ function MainApp() {
 
         // Подсчет непрочитанных уведомлений и проверка на новые запросы в друзья
         const notifications = await notificationsAPI.getAll();
-        const unreadNotifications = notifications.notifications.filter((n: any) => !n.read);
+        const unreadNotifications = notifications.notifications.filter((n: any) => !n.read && n.type === 'friend_request');
         
         // Показываем уведомление о новых запросах в друзья
         unreadNotifications.forEach((notif: any) => {
@@ -474,7 +476,9 @@ export default function App() {
           <AuthProvider>
             <AchievementsProvider>
               <SessionCryptoProvider>
-                <MainApp />
+                <CallProvider>
+                  <MainApp />
+                </CallProvider>
               </SessionCryptoProvider>
             </AchievementsProvider>
           </AuthProvider>

@@ -403,7 +403,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     if (validOptions.length < 2) return;
 
     const anonymousTag = isAnonymousPoll ? ' 🔒 [Анонимный]' : '';
-    const pollText = `📊 ${pollQuestion}\n\n${validOptions.map((opt, i) => `${i + 1}. ${opt}`).join('\n')}`;
+    const pollText = `📊 ${pollQuestion}${anonymousTag}\n\n${validOptions.map((opt, i) => `${i + 1}. ${opt}`).join('\n')}`;
     onSend(pollText, 'poll', replyingTo?.id);
     
     setShowPollDialog(false);

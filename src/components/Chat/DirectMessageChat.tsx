@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { DirectMessage, Message, dmAPI, messagesAPI, usersAPI, User } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
+import { useCalls } from '../../contexts/CallContext';
 import { useAchievements } from '../../contexts/AchievementsContext';
 import { encryptMessageContent } from '../../utils/messageEncryption';
 import { MessageBubble } from './MessageBubble';
@@ -9,7 +10,7 @@ import { MessageInput } from './MessageInput';
 import { Button } from '../ui/button';
 import { Avatar, AvatarImage, AvatarFallback } from '../ui/avatar';
 import { toast } from '../ui/sonner';
-import { ArrowLeft, ArrowDown } from '../ui/icons';
+import { ArrowLeft, ArrowDown, Phone, Video } from '../ui/icons';
 import { fixMediaUrl } from '../../utils/urlFix';
 
 interface DirectMessageChatProps {
@@ -21,6 +22,7 @@ interface DirectMessageChatProps {
 export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: DirectMessageChatProps) {
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
+  const { startCall } = useCalls();
   const { tracker } = useAchievements();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
@@ -197,8 +199,9 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
     }
   };
 
-  // Отметить как прочитанное при входе
+  // Отмечать прочитанным при входе и при каждом новом входящем сообщении, пока чат открыт.
   useEffect(() => {
+    if (document.visibilityState !== 'visible') return;
     const markAsRead = async () => {
       try {
         await dmAPI.markAsRead(dm.id);
@@ -207,7 +210,7 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
       }
     };
     markAsRead();
-  }, [dm.id]);
+  }, [dm.id, messages.length]);
 
   const isMuted = user?.muted;
   const isBanned = user?.banned;
@@ -246,6 +249,26 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
               </div>
             </div>
           )}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="icon"
+            title="Аудиозвонок"
+            disabled={Boolean(user?.banned)}
+            onClick={() => startCall(dm.id, (otherUser as any)?.display_name || otherUser?.username || 'Личный чат', 'audio')}
+          >
+            <Phone className="w-4 h-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            title="Видеозвонок"
+            disabled={Boolean(user?.banned)}
+            onClick={() => startCall(dm.id, (otherUser as any)?.display_name || otherUser?.username || 'Личный чат', 'video')}
+          >
+            <Video className="w-4 h-4" />
+          </Button>
         </div>
       </div>
 

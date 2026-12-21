@@ -72,7 +72,7 @@ export function convertLayout(
   
   // Автоопределение раскладки
   if (fromLayout === 'auto') {
-    fromLayout = detectLayout(text);
+    fromLayout = detectLayout(text) as 'en' | 'ru' | 'auto';
   }
   
   // Если целевая раскладка 'auto', выбираем противоположную

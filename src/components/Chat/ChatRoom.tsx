@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Room, Message, messagesAPI, roomsAPI, User, usersAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
+import { useCalls } from '../../contexts/CallContext';
 import { useAchievements } from '../../contexts/AchievementsContext';
 import { encryptMessageContent, decryptMessageContent } from '../../utils/messageEncryption';
 import { MessageBubble } from './MessageBubble';
@@ -15,7 +16,7 @@ import { Badge } from '../ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { toast } from '../ui/sonner';
-import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle } from '../ui/icons';
+import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video } from '../ui/icons';
 
 interface ChatRoomProps {
   room: Room;
@@ -28,6 +29,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { user, godModeEnabled } = useAuth();
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
+  const { startCall } = useCalls();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
@@ -493,8 +495,10 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           setTimeout(() => scrollToBottom(), 300);
         }
         
-        // НЕ сбрасываем счетчики упоминаний при входе - они должны оставаться до явного просмотра
-        // await roomsAPI.markAsRead(room.id, false, false);
+        // Открытый и видимый пользователю чат считается прочитанным на всех устройствах.
+        if (document.visibilityState === 'visible') {
+          roomsAPI.markAsRead(room.id, true, true).catch((error) => console.error('markAsRead failed:', error));
+        }
       } else {
         // В режиме Глаз Бога просто прокручиваем вниз
         setLastReadMessageId(null);
@@ -656,6 +660,26 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               </DialogContent>
             </Dialog>
           )}
+
+          <Button
+            variant="outline"
+            size="icon"
+            title="Аудиозвонок"
+            onClick={() => startCall(room.id, currentRoom.name || room.name, 'audio')}
+            disabled={room.isGodMode || Boolean(user?.banned)}
+          >
+            <Phone className="w-4 h-4" />
+          </Button>
+
+          <Button
+            variant="outline"
+            size="icon"
+            title="Видеозвонок"
+            onClick={() => startCall(room.id, currentRoom.name || room.name, 'video')}
+            disabled={room.isGodMode || Boolean(user?.banned)}
+          >
+            <Video className="w-4 h-4" />
+          </Button>
 
           <Button
             variant="outline"

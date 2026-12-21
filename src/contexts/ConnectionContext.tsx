@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { supabaseUrl, publicAnonKey } from '../utils/supabase/info';
+import { API_ORIGIN } from '../utils/api';
 
 interface ConnectionContextType {
   isOnline: boolean;
@@ -15,16 +15,11 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
 
   const checkConnection = useCallback(async () => {
     try {
-      const response = await fetch(
-        `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/make-server-b0f1e6d5/health`,
-        {
-          method: 'GET',
-          headers: {
-            'Authorization': `Bearer ${publicAnonKey}`,
-          },
-          signal: AbortSignal.timeout(5000), // 5 second timeout
-        }
-      );
+      setIsConnecting(true);
+      const response = await fetch(`${API_ORIGIN}/api/v1/health`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(5000),
+      });
       
       const online = response.ok;
       setIsOnline(online);
@@ -32,6 +27,8 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     } catch (error) {
       setIsOnline(false);
       return false;
+    } finally {
+      setIsConnecting(false);
     }
   }, []);
 

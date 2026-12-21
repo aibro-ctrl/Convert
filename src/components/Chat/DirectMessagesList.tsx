@@ -192,7 +192,7 @@ export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
     if (!dmToDelete) return;
 
     try {
-      await roomsAPI.delete(dmToDelete.id);
+      await dmAPI.delete(dmToDelete.id);
       toast.success('Чат удален');
       await loadDMs();
       setDeleteDialogOpen(false);
@@ -205,9 +205,13 @@ export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
     }
   };
 
-  // Если есть критическая ошибка и не загружается, не показываем компонент
   if (hasError && !loading) {
-    return null;
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-muted-foreground">Не удалось загрузить личные сообщения.</p>
+        <Button variant="outline" onClick={() => loadDMs()}>Повторить</Button>
+      </div>
+    );
   }
 
   if (loading) {
@@ -261,9 +265,13 @@ export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
     return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
   };
 
-  // Если есть критическая ошибка и не загружается, не показываем компонент
   if (hasError && !loading) {
-    return null;
+    return (
+      <div className="h-full flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-muted-foreground">Не удалось загрузить личные сообщения.</p>
+        <Button variant="outline" onClick={() => loadDMs()}>Повторить</Button>
+      </div>
+    );
   }
 
   return (

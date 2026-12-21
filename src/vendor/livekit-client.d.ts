@@ -1,0 +1,4 @@
+// Minimal typings for the vendored LiveKit Web SDK bundle (livekit-client 2.26.3, Apache-2.0).
+export const Room: any;
+export const RoomEvent: any;
+export const Track: any;

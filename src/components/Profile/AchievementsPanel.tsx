@@ -58,8 +58,8 @@ export function AchievementsPanel({ userId }: AchievementsPanelProps) {
     }
     
     try {
-      console.log('AchievementsPanel: Loading achievements for user:', userId);
-      setLoading(true);
+      // Show the spinner only on the initial load; background polling must not flash the panel.
+      setLoading((prev) => prev && achievementData === null);
       const data = await fetchAPI(`/achievements/${userId}`);
       console.log('AchievementsPanel: Data received from API:', data);
       

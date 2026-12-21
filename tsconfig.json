@@ -1,0 +1,75 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": false,
+    "noImplicitAny": false,
+    "types": [
+      "vite/client",
+      "node"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@/*": [
+        "src/*"
+      ],
+      "class-variance-authority@0.7.1": [
+        "node_modules/class-variance-authority"
+      ],
+      "lucide-react@0.487.0": [
+        "node_modules/lucide-react"
+      ],
+      "react-day-picker@8.10.1": [
+        "node_modules/react-day-picker"
+      ],
+      "embla-carousel-react@8.6.0": [
+        "node_modules/embla-carousel-react"
+      ],
+      "recharts@2.15.2": [
+        "node_modules/recharts"
+      ],
+      "cmdk@1.1.1": [
+        "node_modules/cmdk"
+      ],
+      "vaul@1.1.2": [
+        "node_modules/vaul"
+      ],
+      "react-hook-form@7.55.0": [
+        "node_modules/react-hook-form"
+      ],
+      "input-otp@1.4.2": [
+        "node_modules/input-otp"
+      ],
+      "react-resizable-panels@2.1.7": [
+        "node_modules/react-resizable-panels"
+      ],
+      "@jsr/supabase__supabase-js@2.49.8": [
+        "node_modules/@jsr/supabase__supabase-js"
+      ],
+      "@jsr/supabase__supabase-js@2": [
+        "node_modules/@jsr/supabase__supabase-js"
+      ]
+    }
+  },
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "src/supabase",
+    "src/contexts/CryptoContext.tsx",
+    "src/utils/crypto.ts"
+  ]
+}

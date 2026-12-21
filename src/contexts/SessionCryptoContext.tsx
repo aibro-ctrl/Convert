@@ -13,7 +13,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useAuth } from './AuthContext';
 import * as sessionCrypto from '../utils/sessionCrypto';
 
-interface SessionCryptoContextType {
+export interface SessionCryptoContextType {
   isReady: boolean;
   sessionKey: CryptoKey | null;
   encrypt: (content: string) => Promise<string>;

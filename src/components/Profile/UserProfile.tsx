@@ -474,7 +474,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
   const handleDeleteDM = async (roomId: string) => {
     try {
-      await roomsAPI.delete(roomId);
+      await dmAPI.delete(roomId);
       toast.success('Чат удален');
       loadDMRooms();
     } catch (error: any) {
@@ -885,10 +885,61 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                   <MessageCircle className="w-4 h-4 mr-2" />
                   Написать
                 </Button>
+
+                {isUserBlocked(viewedUser.id) ? (
+                  <Button variant="outline" onClick={handleUnblockUser} className="w-full">
+                    <UserMinus className="w-4 h-4 mr-2" />
+                    Разблокировать
+                  </Button>
+                ) : (
+                  <Button variant="outline" onClick={() => setShowBlockDialog(true)} className="w-full">
+                    <Ban className="w-4 h-4 mr-2" />
+                    Заблокировать
+                  </Button>
+                )}
+
+                {isAdmin && viewedUser.id !== user?.id && (
+                  <Button variant="destructive" onClick={() => setShowDeleteUserDialog(true)} className="w-full">
+                    <Trash2 className="w-4 h-4 mr-2" />
+                    Удалить пользователя
+                  </Button>
+                )}
               </div>
             </CardContent>
           </Card>
         </div>
+
+        {/* Block user confirmation */}
+        <Dialog open={showBlockDialog} onOpenChange={setShowBlockDialog}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Заблокировать пользователя?</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Пользователь не сможет писать вам, а существующая дружба будет удалена.
+            </p>
+            <div className="flex gap-2 pt-2">
+              <Button variant="outline" className="flex-1" onClick={() => setShowBlockDialog(false)}>Отмена</Button>
+              <Button variant="destructive" className="flex-1" onClick={handleBlockUser}>Заблокировать</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+
+        {/* Delete user confirmation (admin only) */}
+        <Dialog open={showDeleteUserDialog} onOpenChange={setShowDeleteUserDialog}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Удалить пользователя?</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Аккаунт будет деактивирован, а вход — заблокирован. Это действие доступно только администратору.
+            </p>
+            <div className="flex gap-2 pt-2">
+              <Button variant="outline" className="flex-1" onClick={() => setShowDeleteUserDialog(false)}>Отмена</Button>
+              <Button variant="destructive" className="flex-1" onClick={handleDeleteUser}>Удалить</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
 
         {/* Mute Dialog */}
         <Dialog open={showMuteDialog} onOpenChange={setShowMuteDialog}>

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Message, messagesAPI, roomsAPI, usersAPI } from '../../utils/api';
+import { Message, User, messagesAPI, roomsAPI, usersAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
 import { decryptMessageContent, encryptMessageContent } from '../../utils/messageEncryption';
@@ -477,7 +477,7 @@ export function MessageBubble({
               try {
                 const response = await usersAPI.getById(userId);
                 // API возвращает { user: {...} }
-                const user = response.user || response;
+                const user = (response.user || response) as User;
                 if (!user || !user.username) {
                   console.warn('User data incomplete for userId:', userId, response);
                   return {

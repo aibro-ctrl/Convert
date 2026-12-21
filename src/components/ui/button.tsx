@@ -49,4 +49,7 @@ function Button({
   );
 }
 
-export { Button };
+const buttonVariants = (options?: { variant?: ButtonVariant; size?: ButtonSize }) =>
+  getButtonClasses(options?.variant, options?.size);
+
+export { Button, buttonVariants };

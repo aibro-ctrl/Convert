@@ -17,10 +17,11 @@ interface SelectProps {
   value?: string;
   defaultValue?: string;
   onValueChange?: (value: string) => void;
+  disabled?: boolean;
   children: React.ReactNode;
 }
 
-function Select({ value: controlledValue, defaultValue, onValueChange, children }: SelectProps) {
+function Select({ value: controlledValue, defaultValue, onValueChange, disabled, children }: SelectProps) {
   const [internalValue, setInternalValue] = React.useState(defaultValue || "");
   const [open, setOpen] = React.useState(false);
   const value = controlledValue !== undefined ? controlledValue : internalValue;
@@ -34,7 +35,7 @@ function Select({ value: controlledValue, defaultValue, onValueChange, children 
   };
 
   return (
-    <SelectContext.Provider value={{ value, onValueChange: handleValueChange, open, setOpen }}>
+    <SelectContext.Provider value={{ value, onValueChange: (v) => { if (!disabled) handleValueChange(v); }, open, setOpen }}>
       {children}
     </SelectContext.Provider>
   );

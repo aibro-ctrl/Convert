@@ -66,6 +66,10 @@ export function NotificationsPanel({ onClose, onFriendRequestHandled, onNavigate
         });
       });
 
+      if (validNotifications.some((n) => !n.read)) {
+        notificationsAPI.markAllAsRead().catch((error) => console.warn('markAllAsRead failed:', error));
+        validNotifications.forEach((n) => { n.read = true; });
+      }
       setNotifications(validNotifications);
     } catch (error: any) {
       console.error('Failed to load notifications:', error);

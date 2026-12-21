@@ -1,28 +1,51 @@
-import { supabaseUrl, publicAnonKey } from './supabase/info';
-import { isTokenExpired, clearStoragePreservingSettings } from './tokenUtils';
-import { apiCache, createCacheKey, APICache } from './cache';
+// Convert 2.0 Web API adapter.
+// The React UI keeps using the familiar roomsAPI/dmAPI/messagesAPI interfaces below,
+// while every request goes to the unified Kotlin backend (/api/v1).
 
-// База для Supabase Edge Functions. Для self‑hosted/арендованной Supabase используем полный URL.
-// Пример: http://158.255.0.177:8000/functions/v1/make-server-b0f1e6d5
-const API_URL = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/make-server-b0f1e6d5`;
+const env = import.meta.env as unknown as {
+  VITE_API_URL?: string;
+  VITE_SUPABASE_URL?: string;
+  DEV?: boolean;
+  PROD?: boolean;
+};
+
+export const API_ORIGIN = (
+  env.VITE_API_URL ||
+  env.VITE_SUPABASE_URL ||
+  (env.DEV ? 'http://localhost:8080' : '')
+).replace(/\/+$/, '');
+
+const API_BASE = `${API_ORIGIN}/api/v1`;
 
 export interface User {
   id: string;
   email: string;
   username: string;
-  display_name?: string; // Отображаемое имя (может быть на русском)
+  display_name?: string;
   role: 'admin' | 'moderator' | 'vip' | 'user';
   avatar_url?: string;
-  avatar?: string; // URL аватара
+  avatar?: string;
   status: 'online' | 'offline';
-  last_activity?: string; // Время последней активности
+  last_activity?: string;
   created_at: string;
   banned?: boolean;
-  ban_until?: string; // До какого времени забанен
+  ban_until?: string;
   muted?: boolean;
+  mute_until?: string;
+  muted_until?: string;
   friends?: string[];
-  blocked_users?: string[]; // Array of blocked user IDs
-  public_key?: string; // RSA публичный ключ для E2EE
+  blocked_users?: string[];
+  public_key?: string;
+  gender?: string;
+  age?: number;
+  interests?: string;
+  privacySettings?: {
+    showGender?: boolean;
+    showAge?: boolean;
+    showInterests?: boolean;
+  };
+  privacy_last_seen?: string;
+  privacy_profile?: string;
 }
 
 export interface Room {
@@ -32,21 +55,28 @@ export interface Room {
   created_by: string;
   created_at: string;
   members: string[];
-  pinned_message_id?: string; // Текущее закрепленное сообщение
-  pinned_message_ids?: string[]; // История всех закрепленных сообщений
-  is_favorites?: boolean; // Флаг комнаты "Избранное"
+  pinned_message_id?: string;
+  pinned_message_ids?: string[];
+  is_favorites?: boolean;
   isGodMode?: boolean;
   dm_participants?: string[];
   unread_mentions?: Record<string, number>;
   unread_reactions?: Record<string, number>;
-  unread_count?: Record<string, number>; // Счетчик непрочитанных сообщений для каждого пользователя
+  unread_count?: Record<string, number>;
   last_message?: {
+    id?: string;
     content: string;
+    sender_id?: string;
     sender_username: string;
     created_at: string;
+    type?: string;
   };
-  last_activity?: string; // Время последней активности
-  last_read?: Record<string, string>; // Время последнего прочтения для каждого пользователя
+  last_activity?: string;
+  last_read?: Record<string, string>;
+  joined?: boolean;
+  deleted?: boolean;
+  description?: string;
+  member_roles?: Record<string, string>;
 }
 
 export interface Message {
@@ -54,598 +84,685 @@ export interface Message {
   room_id: string;
   sender_id: string;
   sender_username: string;
-  sender_display_name?: string; // Отображаемое имя (может быть на русском)
+  sender_display_name?: string;
   sender_avatar?: string;
   content: string;
-  type: 'text' | 'audio' | 'video' | 'poll' | 'voice';
+  type: 'text' | 'audio' | 'video' | 'poll' | 'voice' | 'image' | 'file';
   reply_to?: string;
   created_at: string;
+  updated_at?: string;
   reactions?: Record<string, string[]>;
   forwarded?: boolean;
   mentions?: string[];
   edited?: boolean;
   edited_at?: string;
+  deleted?: boolean;
 }
 
-// Retry функция для временных ошибок сервера
-async function fetchWithRetry(
-  url: string,
-  options: RequestInit,
-  maxRetries: number = 3,
-  retryDelay: number = 1000
-): Promise<Response> {
-  let lastError: Error | null = null;
-  const isCriticalRequest = url.includes('/auth/signin') || url.includes('/auth/signup');
-  
-  // Для критичных запросов (вход/регистрация) увеличиваем количество попыток
-  const actualMaxRetries = isCriticalRequest ? 5 : maxRetries;
-  
-  for (let attempt = 0; attempt < actualMaxRetries; attempt++) {
-    try {
-      // Увеличиваем timeout для запросов (30 секунд для обычных, 60 для критичных)
-      const timeout = isCriticalRequest ? 60000 : 30000;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), timeout);
-      
-      const response = await fetch(url, {
-        ...options,
-        signal: controller.signal,
-      });
-      
-      clearTimeout(timeoutId);
-      
-      // Если получили временную ошибку сервера (502, 503, 504), пробуем повторить
-      if (response.status === 502 || response.status === 503 || response.status === 504) {
-        if (attempt < actualMaxRetries - 1) {
-          const delay = retryDelay * (attempt + 1);
-          console.log(`Retrying request (attempt ${attempt + 1}/${actualMaxRetries}) for ${url} after ${delay}ms`);
-          await new Promise(resolve => setTimeout(resolve, delay));
-          continue;
-        }
-      }
-      
-      return response;
-    } catch (error: any) {
-      lastError = error;
-      
-      // Если это timeout или network error, пробуем повторить
-      if (
-        (error.name === 'AbortError' || 
-         error.message?.includes('timeout') || 
-         error.message?.includes('Failed to fetch') ||
-         error.message?.includes('NetworkError')) &&
-        attempt < actualMaxRetries - 1
-      ) {
-        const delay = retryDelay * (attempt + 1);
-        console.log(`Retrying request after network error (attempt ${attempt + 1}/${actualMaxRetries}) for ${url} after ${delay}ms`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-        continue;
-      }
-      
-      // Если это последняя попытка, выбрасываем ошибку
-      if (attempt === actualMaxRetries - 1) {
-        throw error;
-      }
-    }
-  }
-  
-  throw lastError || new Error('Request failed after retries');
+interface LegacyPoll {
+  id: string;
+  message_id: string;
+  question: string;
+  options: string[];
+  votes: Record<string, string[]>;
+  anonymous: boolean;
+  created_by: string;
+  created_at: string;
 }
 
-export async function fetchAPI(endpoint: string, options: RequestInit = {}) {
-  // Кэширование для GET запросов
-  const isGetRequest = !options.method || options.method === 'GET';
-  const cacheKey = isGetRequest ? createCacheKey(endpoint, options.body ? JSON.parse(options.body as string) : undefined) : null;
-  
-  // НЕ кэшируем сообщения и списки комнат - они должны обновляться в реальном времени
-  const shouldCache = isGetRequest && cacheKey && 
-    !endpoint.includes('/messages') && 
-    !(endpoint.includes('/room/') && endpoint.includes('/messages')) &&
-    endpoint !== '/rooms' && 
-    !endpoint.startsWith('/rooms?') &&
-    endpoint !== '/dm/list';
-  
-  // Проверяем кэш для GET запросов (кроме сообщений)
-  if (shouldCache) {
-    const cached = apiCache.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
-  
-  let token = localStorage.getItem('access_token');
-  
-  // Check if token is expired before making request
-  // Используем большой buffer (10 минут) - не выкидываем пользователя слишком рано
-  if (token && isTokenExpired(token, 600)) {
-    // НЕ очищаем токен - пользователь остается в системе
-    // Токен будет обновлен автоматически через refresh token
-  }
-  
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-    ...(options.headers || {}),
+function legacyUser(raw: any): User {
+  if (!raw) return raw;
+  const settings = raw.settings || {};
+  const privacy = settings.privacySettings || {
+    showGender: (raw.privacyProfile ?? 'everyone') === 'everyone',
+    showAge: (raw.privacyProfile ?? 'everyone') === 'everyone',
+    showInterests: (raw.privacyProfile ?? 'everyone') === 'everyone',
   };
+  const now = Date.now();
+  const banUntil = raw.bannedUntil ?? raw.ban_until;
+  const muteUntil = raw.mutedUntil ?? raw.mute_until;
+  return {
+    id: raw.id,
+    email: raw.email || '',
+    username: raw.username,
+    display_name: raw.displayName ?? raw.display_name ?? raw.username,
+    role: raw.role || 'user',
+    avatar_url: raw.avatarUrl ?? raw.avatar_url ?? raw.avatar,
+    avatar: raw.avatarUrl ?? raw.avatar ?? raw.avatar_url,
+    status: raw.status || 'offline',
+    last_activity: raw.lastSeenAt ?? raw.last_activity,
+    created_at: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    banned: Boolean(banUntil && new Date(banUntil).getTime() > now),
+    ban_until: banUntil,
+    muted: Boolean(muteUntil && new Date(muteUntil).getTime() > now),
+    mute_until: muteUntil,
+    muted_until: muteUntil,
+    friends: raw.friendIds ?? raw.friends ?? [],
+    blocked_users: raw.blockedUserIds ?? raw.blocked_users ?? [],
+    public_key: raw.publicKey ?? raw.public_key,
+    gender: settings.gender ?? raw.gender,
+    age: settings.age ?? raw.age,
+    interests: settings.interests ?? raw.interests,
+    privacySettings: privacy,
+    privacy_last_seen: raw.privacyLastSeen,
+    privacy_profile: raw.privacyProfile,
+  };
+}
 
-  // Use user token if available, otherwise use anon key for public endpoints
-  // Supabase Edge Functions require Authorization header for all requests
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  } else {
-    headers['Authorization'] = `Bearer ${publicAnonKey}`;
+function legacyMessage(raw: any, fallbackRoomId?: string): Message {
+  if (!raw) return raw;
+  const attachments = raw.attachments || [];
+  const first = attachments[0];
+  let content: string = raw.content ?? '';
+  if (!content && first?.url) content = first.url;
+  let type: Message['type'] = 'text';
+  if (raw.type === 'poll') type = 'poll';
+  else if (raw.type === 'voice' || (raw.type === 'audio' && first?.fileName?.startsWith('voice'))) type = 'voice';
+  else if (raw.type === 'audio' || first?.contentType?.startsWith('audio/')) type = 'audio';
+  else if (raw.type === 'video' || first?.contentType?.startsWith('video/')) type = 'video';
+  return {
+    id: raw.id,
+    room_id: raw.conversationId ?? raw.room_id ?? fallbackRoomId ?? '',
+    sender_id: raw.senderId ?? raw.sender_id ?? '',
+    sender_username: raw.senderUsername ?? raw.sender_username ?? 'unknown',
+    sender_display_name: raw.senderDisplayName ?? raw.sender_display_name,
+    sender_avatar: raw.senderAvatarUrl ?? raw.sender_avatar ?? raw.sender_avatar_url,
+    content,
+    type,
+    reply_to: raw.replyToId ?? raw.reply_to,
+    created_at: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    updated_at: raw.updatedAt ?? raw.updated_at,
+    reactions: raw.reactions || {},
+    forwarded: raw.forwarded ?? Boolean(raw.forwardedFromId),
+    mentions: raw.mentions || [],
+    edited: raw.editedAt != null || raw.edited === true,
+    edited_at: raw.editedAt ?? raw.edited_at,
+    deleted: raw.deleted === true,
+  };
+}
+
+function roomType(raw: any): Room['type'] {
+  if (raw.type === 'direct') return 'dm';
+  if (raw.type === 'public') return 'public';
+  return 'private';
+}
+
+function legacyRoom(raw: any, myId: string): Room {
+  const members: string[] = raw.memberIds ?? raw.members ?? [];
+  const last = raw.lastMessage ?? raw.last_message;
+  return {
+    id: raw.id,
+    name: raw.name || (raw.type === 'direct' ? 'Личный чат' : 'Чат'),
+    type: roomType(raw),
+    created_by: raw.createdBy ?? raw.created_by ?? '',
+    created_at: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    members,
+    pinned_message_id: raw.pinnedMessageId ?? raw.pinned_message_id,
+    pinned_message_ids: raw.pinnedMessageIds ?? raw.pinned_message_ids ?? (raw.pinnedMessageId ? [raw.pinnedMessageId] : []),
+    is_favorites: Boolean(raw.isFavorites ?? raw.is_favorites),
+    isGodMode: false,
+    dm_participants: raw.type === 'direct' ? members : undefined,
+    unread_mentions: raw.mentionsCount ? { [myId]: raw.mentionsCount } : {},
+    unread_reactions: {},
+    unread_count: raw.unreadCount ? { [myId]: raw.unreadCount } : {},
+    last_message: last
+      ? {
+          id: last.id,
+          content: last.deleted ? '' : (last.content || last.attachments?.[0]?.url || ''),
+          sender_id: last.senderId,
+          sender_username: last.senderUsername || 'unknown',
+          created_at: last.createdAt,
+          type: last.type,
+        }
+      : undefined,
+    last_activity: raw.lastMessageAt ?? raw.last_message_at ?? raw.updatedAt ?? raw.updated_at,
+    last_read: raw.lastReadAt ? { [myId]: raw.lastReadAt } : {},
+    joined: raw.joined !== false,
+    description: raw.description,
+    member_roles: raw.members
+      ? Object.fromEntries(raw.members.map((m: any) => [m.userId, m.role]))
+      : undefined,
+  };
+}
+
+function legacyDM(raw: any, myId: string): DirectMessage {
+  const members: string[] = raw.memberIds ?? raw.members?.map((m: any) => m.userId) ?? [];
+  const other = members.find((id) => id !== myId) || '';
+  const participants: [string, string] = myId ? [myId, other] : [members[0] || '', members[1] || ''];
+  const last = raw.lastMessage;
+  return {
+    id: raw.id,
+    participants,
+    created_at: raw.createdAt ?? new Date().toISOString(),
+    last_message: last
+      ? {
+          content: last.deleted ? '' : (last.content || last.attachments?.[0]?.url || ''),
+          sender_id: last.senderId || '',
+          sender_username: last.senderUsername || 'unknown',
+          created_at: last.createdAt,
+        }
+      : undefined,
+    last_activity: raw.lastMessageAt ?? raw.updatedAt,
+    unread_count: raw.unreadCount ? { [myId]: raw.unreadCount } : {},
+    last_read: raw.lastReadAt ? { [myId]: raw.lastReadAt } : {},
+  };
+}
+
+function mapPoll(raw: any, myId: string | null): LegacyPoll {
+  const votes: Record<string, string[]> = {};
+  for (const opt of raw.options || []) {
+    const idx = String(opt.index);
+    if (raw.anonymous) {
+      const synthetic = Array.from({ length: opt.votes || 0 }, (_, i) => `anon-${opt.id}-${i}`);
+      if (opt.votedByMe && myId) {
+        if (synthetic.length > 0) synthetic[0] = myId;
+        else synthetic.push(myId);
+      }
+      votes[idx] = synthetic;
+    } else {
+      votes[idx] = opt.voters?.length ? opt.voters : Array.from({ length: opt.votes || 0 }, (_, i) => `voter-${opt.id}-${i}`);
+    }
   }
+  return {
+    id: raw.messageId ?? raw.id,
+    message_id: raw.messageId ?? raw.message_id,
+    question: raw.question,
+    options: (raw.options || []).slice().sort((a: any, b: any) => a.index - b.index).map((o: any) => o.text),
+    votes,
+    anonymous: Boolean(raw.anonymous),
+    created_by: raw.createdBy ?? raw.created_by ?? '',
+    created_at: raw.createdAt ?? new Date().toISOString(),
+  };
+}
 
-  const url = `${API_URL}${endpoint}`;
-
+function parseLegacyPollContent(content: string): { question: string; options: string[]; anonymous: boolean } {
   try {
-    const response = await fetchWithRetry(url, {
-      ...options,
-      headers,
-    });
-
-    // Убрали лишнее логирование для оптимизации
-    // Логируем только ошибки
-
-    if (!response.ok) {
-      // Для 404 ошибок при удалении реакций - это нормально, если реакция уже удалена
-      if (response.status === 404 && endpoint.includes('/react') && options.method === 'DELETE') {
-        console.log('Reaction already removed (404), this is OK');
-        // Возвращаем пустой объект вместо ошибки
-        return { data: null };
-      }
-      
-      // Try to parse as JSON first
-      let error;
-      const contentType = response.headers.get('content-type');
-      
-      if (contentType && contentType.includes('application/json')) {
-        error = await response.json().catch(() => ({ error: 'Failed to parse error response' }));
-      } else {
-        // Not JSON, maybe HTML error page
-        const text = await response.text();
-        console.error(`API ${endpoint}: Non-JSON response:`, text.substring(0, 200));
-        error = { error: `Server error: ${response.status} ${response.statusText}` };
-      }
-      
-      // Handle 401 errors - НЕ выкидываем пользователя, пробуем обновить токен
-      if (response.status === 401) {
-        if (token) {
-          // Пробуем обновить токен через refresh token
-          const refreshToken = localStorage.getItem('refresh_token');
-          if (refreshToken) {
-            try {
-              const refreshData = await fetch(`${API_URL}/auth/refresh`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': `Bearer ${publicAnonKey}`,
-                },
-                body: JSON.stringify({ refresh_token: refreshToken }),
-              });
-              
-              if (refreshData.ok) {
-                const refreshResult = await refreshData.json();
-                localStorage.setItem('access_token', refreshResult.access_token);
-                if (refreshResult.refresh_token) {
-                  localStorage.setItem('refresh_token', refreshResult.refresh_token);
-                }
-                // Повторяем запрос с новым токеном
-                return fetchAPI(endpoint, options);
-              }
-            } catch (refreshError) {
-              // Тихая ошибка - не логируем для оптимизации
-            }
-          }
-          // Если не удалось обновить, НЕ выкидываем пользователя
-          // Просто возвращаем ошибку, пользователь останется в системе
-        }
-      } else if (response.status === 502 || response.status === 503 || response.status === 504) {
-        // Gateway/Service Unavailable/Timeout - временные ошибки сервера
-        const errorMessage = response.status === 504 
-          ? 'Сервер не отвечает. Пожалуйста, попробуйте еще раз через несколько секунд.'
-          : 'Сервер временно недоступен. Пожалуйста, попробуйте еще раз.';
-        console.error(`API Gateway Error: ${endpoint}`, error);
-        throw new Error(errorMessage);
-      } else {
-        // Логируем только критические ошибки
-        if (response.status >= 500) {
-          console.error(`API Error: ${endpoint}`, error);
-        }
-      }
-      
-      throw new Error(error.error || `Request failed with status ${response.status}`);
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed.question === 'string' && Array.isArray(parsed.options)) {
+      return { question: parsed.question, options: parsed.options.map(String), anonymous: Boolean(parsed.anonymous) };
     }
-
-    const data = await response.json();
-    
-    // Кэшируем GET запросы, но НЕ кэшируем сообщения в открытом чате (они должны быть всегда актуальными)
-    if (isGetRequest && cacheKey && response.ok) {
-      // НЕ кэшируем сообщения и списки комнат - они должны обновляться в реальном времени
-      if (endpoint.includes('/messages') || 
-          (endpoint.includes('/room/') && endpoint.includes('/messages')) ||
-          endpoint === '/rooms' || 
-          endpoint.startsWith('/rooms?') ||
-          endpoint === '/dm/list') {
-        // Пропускаем кэширование для сообщений и списков комнат/DM
-        // Это нужно для обновления счетчиков уведомлений в реальном времени
-      } else {
-        // Используем разное время кэширования в зависимости от типа данных
-        let cacheDuration = APICache.DURATION_MEDIUM; // 5 минут по умолчанию
-        
-        if (endpoint.includes('/users/') || endpoint.includes('/profile')) {
-          cacheDuration = APICache.DURATION_LONG; // 30 минут для профилей
-        }
-        
-        apiCache.set(cacheKey, data, cacheDuration);
-      }
-    }
-    
-    // Инвалидируем кэш при изменении данных (POST, PUT, DELETE)
-    if (!isGetRequest && response.ok) {
-      // При отправке сообщения инвалидируем все связанные кэши
-      if (endpoint.includes('/messages') || endpoint.includes('/send')) {
-        apiCache.invalidate('/messages');
-        apiCache.invalidate('/rooms');
-        apiCache.invalidate('/dm');
-      } else if (endpoint.includes('/rooms')) {
-        apiCache.invalidate('/rooms');
-      } else if (endpoint.includes('/users') || endpoint.includes('/profile')) {
-        apiCache.invalidate('/users');
-        apiCache.invalidate('/profile');
-      } else if (endpoint.includes('/friend')) {
-        apiCache.invalidate('/users');
-        apiCache.invalidate('/friend');
-      }
-    }
-    
-    return data;
-  } catch (error: any) {
-    // Network error or other fetch error
-    if (error.name === 'AbortError' || error.message?.includes('timeout')) {
-      console.error(`API Timeout: ${endpoint}`, error);
-      throw new Error('Превышено время ожидания ответа сервера. Пожалуйста, проверьте подключение к интернету и попробуйте еще раз.');
-    }
-    
-    // Обработка ERR_CONNECTION_REFUSED и других ошибок подключения
-    const errorMessage = error.message || error.toString() || '';
-    const isConnectionRefused = errorMessage.includes('ERR_CONNECTION_REFUSED') || 
-                                errorMessage.includes('Failed to fetch') ||
-                                errorMessage.includes('NetworkError') ||
-                                errorMessage.includes('Network request failed');
-    
-    if (isConnectionRefused) {
-      console.error(`API Connection Refused: ${endpoint}`, error);
-      const serverUrl = supabaseUrl.replace(/\/+$/, '');
-      throw new Error(`Сервер недоступен. Убедитесь, что сервер запущен и доступен по адресу ${serverUrl}. Проверьте подключение к интернету.`);
-    }
-    
-    if (error.message && !error.message.includes('Request failed') && !error.message.includes('Сервер') && !error.message.includes('недоступен')) {
-      console.error(`API Network Error: ${endpoint}`, error);
-      throw new Error(`Ошибка сети: ${error.message}`);
-    }
-    
-    throw error;
+  } catch {
+    // human-readable legacy poll format
   }
+  const lines = content.split('\n').map((l) => l.trim()).filter(Boolean);
+  const first = lines[0] || '';
+  const anonymous = /🔒|анонимн/i.test(first);
+  const question = first.replace(/^📊\s*/, '').replace(/\s*🔒.*$/, '').trim() || 'Опрос';
+  const options = lines
+    .slice(1)
+    .map((line) => line.match(/^\d+\.\s*(.+)$/)?.[1]?.trim())
+    .filter((v): v is string => Boolean(v));
+  return { question, options, anonymous };
+}
+
+function uuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+let refreshPromise: Promise<boolean> | null = null;
+
+async function refreshAccessToken(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+  refreshPromise = (async () => {
+    const refreshToken = localStorage.getItem('refresh_token');
+    if (!refreshToken) return false;
+    try {
+      const response = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
+      });
+      if (!response.ok) return false;
+      const data = await response.json();
+      if (!data.accessToken) return false;
+      localStorage.setItem('access_token', data.accessToken);
+      if (data.refreshToken) localStorage.setItem('refresh_token', data.refreshToken);
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
+
+function networkError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(`Сервер недоступен. Проверьте подключение к интернету и адрес API (${API_ORIGIN || 'same-origin'}). ${message}`);
+}
+
+async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {
+  const token = localStorage.getItem('access_token');
+  const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const headers: Record<string, string> = {
+    ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  let response: Response;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
+    try {
+      response = await fetch(`${API_BASE}${path}`, { ...options, headers, signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (error) {
+    throw networkError(error);
+  }
+
+  if (response.status === 401 && retryOn401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/register') && !path.startsWith('/auth/refresh')) {
+    if (await refreshAccessToken()) return request(path, options, false);
+  }
+
+  if (!response.ok) {
+    let payload: any = null;
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) payload = await response.json().catch(() => null);
+    else {
+      const text = await response.text().catch(() => '');
+      payload = { error: text && text.length < 300 ? text : null };
+    }
+    const err: any = new Error(payload?.error || `Ошибка сервера (${response.status})`);
+    err.status = response.status;
+    err.code = payload?.code;
+    throw err;
+  }
+  if (response.status === 204) return null;
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
+}
+
+function jsonBody(value: unknown): RequestInit {
+  return { method: 'POST', body: JSON.stringify(value) };
+}
+
+// fetchAPI is kept for achievements and legacy utility calls used by existing components.
+export async function fetchAPI(endpoint: string, options: RequestInit = {}): Promise<any> {
+  const method = (options.method || 'GET').toUpperCase();
+  const body = options.body && typeof options.body === 'string' ? JSON.parse(options.body) : undefined;
+  const achievement = endpoint.match(/^\/achievements\/([^/]+)(?:\/(progress|unlock|stats|activity))?$/);
+  if (achievement) {
+    const action = achievement[2];
+    if (action === 'progress') return request('/achievements/progress', jsonBody({ achievementId: body?.achievementId, increment: body?.increment ?? 1 }));
+    if (action === 'unlock') return request('/achievements/unlock', jsonBody({ achievementId: body?.achievementId }));
+    if (action === 'stats') return request('/achievements/stats');
+    if (action === 'activity') return request('/achievements/activity', { method: 'POST' });
+    return request('/achievements/me');
+  }
+  if (endpoint === '/heartbeat') return request('/auth/activity', { method: 'POST' });
+  return request(endpoint, options);
 }
 
 // Auth APIs
 export const authAPI = {
-  signup: (email: string, password: string, username: string) =>
-    fetchAPI('/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify({ email, password, username }),
-    }),
+  signup: async (email: string, password: string, username: string) => {
+    const data: any = await request('/auth/register', jsonBody({ email, password, username }));
+    return {
+      user: legacyUser(data.user),
+      access_token: data.accessToken,
+      refresh_token: data.refreshToken,
+      email_confirmation_required: Boolean(data.emailConfirmationRequired),
+      error: undefined as string | undefined,
+    };
+  },
 
-  signin: (email: string, password: string) =>
-    fetchAPI('/auth/signin', {
-      method: 'POST',
-      body: JSON.stringify({ email, password }),
-    }),
+  signin: async (email: string, password: string) => {
+    const data: any = await request('/auth/login', jsonBody({ email, password }), false);
+    return { user: legacyUser(data.user), access_token: data.accessToken, refresh_token: data.refreshToken };
+  },
 
-  getMe: () => fetchAPI('/auth/me'),
+  getMe: async () => {
+    const data: any = await request('/auth/me');
+    return { user: legacyUser(data.user) };
+  },
 
-  signout: () => 
-    fetchAPI('/auth/signout', {
-      method: 'POST',
-    }),
+  signout: async () => {
+    try {
+      return await request('/auth/logout', { method: 'POST' });
+    } catch {
+      return { success: true };
+    }
+  },
 
-  updateLastActivity: () =>
-    fetchAPI('/auth/activity', {
-      method: 'POST',
-    }),
-  
-  refreshToken: (refresh_token: string) =>
-    fetchAPI('/auth/refresh', {
-      method: 'POST',
-      body: JSON.stringify({ refresh_token }),
-    }),
+  updateLastActivity: () => request('/auth/activity', { method: 'POST' }),
+
+  refreshToken: async (refresh_token: string) => {
+    const data: any = await request('/auth/refresh', jsonBody({ refreshToken: refresh_token, refresh_token }), false);
+    return { access_token: data.accessToken, refresh_token: data.refreshToken };
+  },
+
+  recover: (email: string) => request('/auth/recover', jsonBody({ email }), false),
+
+  resetPassword: (accessToken: string, newPassword: string) =>
+    request('/auth/reset-password', jsonBody({ accessToken, newPassword }), false),
 };
 
 // Users APIs
 export const usersAPI = {
-  search: (query: string) => fetchAPI(`/users/search?q=${encodeURIComponent(query)}`),
-
-  getById: (userId: string) => fetchAPI(`/users/${userId}`),
-
-  updateRole: (userId: string, role: User['role']) =>
-    fetchAPI(`/users/${userId}/role`, {
-      method: 'PUT',
-      body: JSON.stringify({ role }),
-    }),
-
-  ban: (userId: string, hours?: number) =>
-    fetchAPI(`/users/${userId}/ban`, {
-      method: 'POST',
-      body: JSON.stringify({ hours }),
-    }),
-
-  unban: (userId: string) =>
-    fetchAPI(`/users/${userId}/unban`, {
-      method: 'POST',
-    }),
-
-  mute: (userId: string, hours?: number) =>
-    fetchAPI(`/users/${userId}/mute`, {
-      method: 'POST',
-      body: JSON.stringify({ hours: hours || 24 }),
-    }),
-
-  unmute: (userId: string) =>
-    fetchAPI(`/users/${userId}/unmute`, {
-      method: 'POST',
-    }),
-
-  addFriend: (userId: string) =>
-    fetchAPI(`/users/${userId}/friend`, {
-      method: 'POST',
-    }),
-
-  removeFriend: (userId: string) =>
-    fetchAPI(`/users/${userId}/friend`, {
-      method: 'DELETE',
-    }),
-
-  getFriends: () => fetchAPI('/users/friends/list'),
-  
-  sendFriendRequest: (userId: string) =>
-    fetchAPI(`/friend-requests/${userId}`, {
-      method: 'POST',
-    }),
-
-  checkFriendRequest: (userId: string) =>
-    fetchAPI(`/friend-requests/${userId}/check`),
-
-  acceptFriendRequest: (requestKey: string) =>
-    fetchAPI(`/friend-requests/${requestKey}/accept`, {
-      method: 'POST',
-    }),
-
-  rejectFriendRequest: (requestKey: string) =>
-    fetchAPI(`/friend-requests/${requestKey}/reject`, {
-      method: 'POST',
-    }),
-
-  changePassword: (oldPassword: string, newPassword: string) =>
-    fetchAPI('/profile/change-password', {
-      method: 'POST',
-      body: JSON.stringify({ oldPassword, newPassword }),
-    }),
-
-  changeEmail: (newEmail: string, password: string) =>
-    fetchAPI('/profile/change-email', {
-      method: 'POST',
-      body: JSON.stringify({ newEmail, password }),
-    }),
-
-  updateProfile: (updates: { display_name?: string; gender?: string; age?: number; interests?: string; privacySettings?: any }) =>
-    fetchAPI('/profile', {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-    }),
-
-  uploadAvatar: async (file: File): Promise<{ user: User; avatarUrl: string }> => {
-    const token = localStorage.getItem('access_token');
-    
-    if (!token) {
-      throw new Error('Authentication required for avatar upload');
-    }
-    
-    const formData = new FormData();
-    formData.append('file', file);
-
-    const headers: HeadersInit = {
-      'Authorization': `Bearer ${token}`
-    };
-
-    console.log('Uploading avatar file:', file.name, file.size, file.type);
-
-    const response = await fetch(`${API_URL}/profile/avatar`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: 'Upload failed' }));
-      console.error('Avatar upload failed:', error);
-      throw new Error(error.error || 'Upload failed');
-    }
-
-    const result = await response.json();
-    console.log('Avatar upload response:', {
-      avatarUrl: result.avatarUrl?.substring(0, 100) + '...',
-      userHasAvatar: !!result.user?.avatar
-    });
-    
-    return result;
+  search: async (query: string) => {
+    const data: any = await request(`/users/search?q=${encodeURIComponent(query)}`);
+    return { users: (data.users || []).map(legacyUser) };
   },
 
-  deleteUser: (userId: string) =>
-    fetchAPI(`/users/${userId}/permanent`, {
-      method: 'DELETE',
-    }),
+  getById: async (userId: string) => {
+    const data: any = await request(`/users/${encodeURIComponent(userId)}`);
+    return { user: legacyUser(data.user) };
+  },
 
-  blockUser: (userId: string) =>
-    fetchAPI(`/users/${userId}/block`, {
-      method: 'POST',
-    }),
+  updateRole: async (userId: string, role: User['role']) => {
+    const data: any = await request(`/admin/users/${encodeURIComponent(userId)}/role`, { method: 'PATCH', body: JSON.stringify({ role }) });
+    return { user: legacyUser(data.user) };
+  },
 
-  unblockUser: (userId: string) =>
-    fetchAPI(`/users/${userId}/unblock`, {
-      method: 'POST',
-    }),
+  ban: async (userId: string, hours?: number) => {
+    const data: any = await request(`/admin/users/${encodeURIComponent(userId)}/ban`, jsonBody({ hours: hours ?? null }));
+    return { user: legacyUser(data.user) };
+  },
 
-  // E2EE: Обновить публичный ключ пользователя
-  updatePublicKey: (publicKey: string) =>
-    fetchAPI('/users/public-key', {
-      method: 'PUT',
-      body: JSON.stringify({ publicKey }),
-    }),
+  unban: async (userId: string) => {
+    const data: any = await request(`/admin/users/${encodeURIComponent(userId)}/unban`, { method: 'POST' });
+    return { user: legacyUser(data.user) };
+  },
 
-  // E2EE: Получить зашифрованный ключ комнаты для текущего пользователя
-  getRoomKey: (roomId: string) =>
-    fetchAPI(`/rooms/${roomId}/key`),
+  mute: async (userId: string, hours?: number) => {
+    const data: any = await request(`/admin/users/${encodeURIComponent(userId)}/mute`, jsonBody({ hours: hours ?? 24 }));
+    return { user: legacyUser(data.user) };
+  },
 
-  // E2EE: Сохранить зашифрованные ключи комнаты для участников
-  saveRoomKeys: (roomId: string, encryptedKeys: { [userId: string]: string }) =>
-    fetchAPI(`/rooms/${roomId}/keys`, {
-      method: 'POST',
-      body: JSON.stringify({ encryptedKeys }),
-    }),
+  unmute: async (userId: string) => {
+    const data: any = await request(`/admin/users/${encodeURIComponent(userId)}/unmute`, { method: 'POST' });
+    return { user: legacyUser(data.user) };
+  },
+
+  addFriend: (userId: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, { method: 'POST' }),
+
+  removeFriend: (userId: string) => request(`/users/friends/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+
+  getFriends: async () => {
+    const data: any = await request('/users/friends');
+    return { friends: (data.friends || []).map(legacyUser) };
+  },
+
+  sendFriendRequest: (userId: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, { method: 'POST' }),
+
+  checkFriendRequest: async (userId: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null');
+    const data: any = await request('/friends/requests');
+    const pending = (data.requests || []).some((u: any) => u.id === userId);
+    return { pending, requestKey: pending ? `${userId}:${me?.id || ''}` : null };
+  },
+
+  acceptFriendRequest: (requestKey: string) => {
+    const requester = requestKey.split(':')[0];
+    return request(`/friends/requests/${encodeURIComponent(requester)}/accept`, { method: 'POST' });
+  },
+
+  rejectFriendRequest: (requestKey: string) => {
+    const requester = requestKey.split(':')[0];
+    return request(`/friends/requests/${encodeURIComponent(requester)}/reject`, { method: 'POST' });
+  },
+
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request('/auth/change-password', jsonBody({ currentPassword: oldPassword, newPassword })),
+
+  changeEmail: async (newEmail: string, password: string) => {
+    const data: any = await request('/auth/change-email', jsonBody({ newEmail, password }));
+    return { user: legacyUser(data.user) };
+  },
+
+  updateProfile: async (updates: {
+    display_name?: string;
+    gender?: string;
+    age?: number;
+    interests?: string;
+    privacySettings?: any;
+  }) => {
+    const payload: any = { displayName: updates.display_name };
+    const settings: any = {};
+    if (updates.gender !== undefined) settings.gender = updates.gender;
+    if (updates.age !== undefined) settings.age = updates.age;
+    if (updates.interests !== undefined) settings.interests = updates.interests;
+    if (updates.privacySettings !== undefined) settings.privacySettings = updates.privacySettings;
+    if (Object.keys(settings).length > 0) payload.settings = settings;
+    const data: any = await request('/users/me', { method: 'PATCH', body: JSON.stringify(payload) });
+    return { user: legacyUser(data.user) };
+  },
+
+  uploadAvatar: async (file: File): Promise<{ user: User; avatarUrl: string }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const data: any = await request('/users/me/avatar', { method: 'POST', body: formData });
+    return { user: legacyUser(data.user), avatarUrl: data.avatarUrl };
+  },
+
+  deleteUser: (userId: string) => request(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+
+  blockUser: (userId: string) => request(`/users/${encodeURIComponent(userId)}/block`, { method: 'POST' }),
+
+  unblockUser: (userId: string) => request(`/users/${encodeURIComponent(userId)}/block`, { method: 'DELETE' }),
+
+  // Legacy E2EE endpoints are not part of the new architecture (documented in SECURITY.md).
+  updatePublicKey: async (_publicKey: string) => ({ success: true }),
+  getRoomKey: async (_roomId: string) => ({ data: null }),
+  saveRoomKeys: async (_roomId: string, _encryptedKeys: { [userId: string]: string }) => ({ success: true }),
+};
+
+// Calls API (LiveKit signaling)
+export interface BackendCallParticipant {
+  userId: string;
+  username: string;
+  displayName?: string;
+  avatarUrl?: string;
+  state: 'invited' | 'joined' | 'declined' | 'left' | 'missed' | string;
+}
+
+export interface BackendCall {
+  id: string;
+  conversationId: string;
+  conversationName?: string;
+  startedBy: string;
+  startedByName?: string;
+  kind: 'audio' | 'video';
+  status: 'ringing' | 'active' | 'ended' | string;
+  startedAt: string;
+  answeredAt?: string;
+  endedAt?: string;
+  participants: BackendCallParticipant[];
+  livekitUrl?: string;
+}
+
+export interface BackendCallToken {
+  callId: string;
+  token: string;
+  livekitUrl: string;
+  roomName: string;
+  expiresInSeconds: number;
+}
+
+export const callsAPI = {
+  start: (conversationId: string, kind: 'audio' | 'video') =>
+    request(`/conversations/${encodeURIComponent(conversationId)}/calls`, jsonBody({ kind })) as Promise<{ call: BackendCall; token: BackendCallToken }>,
+  incoming: async () => (await request('/calls/incoming')) as { calls: BackendCall[] },
+  accept: (callId: string) =>
+    request(`/calls/${encodeURIComponent(callId)}/accept`, { method: 'POST' }) as Promise<{ call: BackendCall; token: BackendCallToken }>,
+  decline: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/decline`, { method: 'POST' }),
+  end: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/end`, { method: 'POST' }),
+  leave: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/leave`, { method: 'POST' }),
+  token: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/token`, { method: 'POST' }) as Promise<BackendCallToken>,
 };
 
 // Admin APIs
 export const adminAPI = {
-  clearData: () =>
-    fetchAPI('/admin/clear-data', {
-      method: 'POST',
-    }),
+  clearData: () => request('/admin/maintenance/clear-messages', jsonBody({ confirm: true })),
+  listUsers: async () => {
+    const data: any = await request('/admin/users');
+    return { users: (data.users || []).map(legacyUser) };
+  },
 };
 
 // Rooms APIs
 export const roomsAPI = {
-  create: (name: string, type: 'public' | 'private') =>
-    fetchAPI('/rooms', {
-      method: 'POST',
-      body: JSON.stringify({ name, type }),
-    }),
+  create: async (name: string, type: 'public' | 'private') => {
+    const data: any = await request('/conversations', jsonBody({ type: type === 'public' ? 'public' : 'group', name }));
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const room = legacyRoom(data.conversation, me);
+    return { ...room, room, roomId: room.id } as any;
+  },
 
-  getAll: (godMode?: boolean) => fetchAPI(`/rooms${godMode ? '?godMode=true' : ''}`),
+  getAll: async (_godMode?: boolean) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations');
+    return { rooms: (data.conversations || []).map((c: any) => legacyRoom(c, me)) };
+  },
 
-  join: (roomId: string, godMode?: boolean) =>
-    fetchAPI(`/rooms/${roomId}/join${godMode ? '?godMode=true' : ''}`, {
-      method: 'POST',
-    }),
+  join: async (roomId: string, _godMode?: boolean) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/join`, { method: 'POST' });
+    const room = legacyRoom(data.conversation, me);
+    return { ...room, room, success: true } as any;
+  },
 
-  leave: (roomId: string) =>
-    fetchAPI(`/rooms/${roomId}/leave`, {
-      method: 'POST',
-    }),
+  leave: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/leave`, { method: 'POST' }),
 
   invite: (roomId: string, userId: string) =>
-    fetchAPI(`/rooms/${roomId}/invite`, {
-      method: 'POST',
-      body: JSON.stringify({ userId }),
-    }),
+    request(`/conversations/${encodeURIComponent(roomId)}/members`, jsonBody({ userIds: [userId] })),
 
-  pinMessage: (roomId: string, messageId: string) =>
-    fetchAPI(`/rooms/${roomId}/pin`, {
-      method: 'POST',
-      body: JSON.stringify({ messageId }),
-    }),
+  pinMessage: async (roomId: string, messageId: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/pin`, jsonBody({ messageId }));
+    return { room: legacyRoom(data.conversation, me), success: true };
+  },
 
-  unpinMessage: (roomId: string, messageId?: string) =>
-    fetchAPI(`/rooms/${roomId}/pin${messageId ? `/${messageId}` : ''}`, {
-      method: 'DELETE',
-    }),
+  unpinMessage: async (roomId: string, messageId?: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/pin${messageId ? `/${encodeURIComponent(messageId)}` : ''}`, { method: 'DELETE' });
+    return { room: legacyRoom(data.conversation, me), success: true };
+  },
 
-  getOrCreateDM: (userId: string) =>
-    fetchAPI('/rooms/dm', {
-      method: 'POST',
-      body: JSON.stringify({ userId }),
-    }),
+  getOrCreateDM: async (userId: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations', jsonBody({ type: 'direct', memberId: userId }));
+    return { room: legacyRoom(data.conversation, me) };
+  },
 
-  markAsRead: (roomId: string, clearMentions?: boolean, clearReactions?: boolean) =>
-    fetchAPI(`/rooms/${roomId}/mark-read`, {
-      method: 'POST',
-      body: JSON.stringify({ clearMentions, clearReactions }),
-    }),
+  markAsRead: (roomId: string, _clearMentions?: boolean, _clearReactions?: boolean) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/read`, jsonBody({})),
 
-  delete: (roomId: string) =>
-    fetchAPI(`/rooms/${roomId}`, {
-      method: 'DELETE',
-    }),
+  delete: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}`, { method: 'DELETE' }),
 
-  cleanupAzkaban: () =>
-    fetchAPI('/admin/cleanup-azkaban', {
-      method: 'POST',
-    }),
+  cleanupAzkaban: async () => ({ success: true }),
 
-  getOrCreateFavorites: () =>
-    fetchAPI('/rooms/favorites', {
-      method: 'POST',
-    }),
+  getOrCreateFavorites: async () => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations/favorites', { method: 'POST' });
+    const room = legacyRoom(data.conversation, me);
+    return { ...room, room } as any;
+  },
+
+  update: async (roomId: string, updates: { name?: string; description?: string }) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}`, { method: 'PATCH', body: JSON.stringify(updates) });
+    return { room: legacyRoom(data.conversation, me) };
+  },
+
+  removeMember: (roomId: string, userId: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+
+  changeMemberRole: (roomId: string, userId: string, role: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+
+  mute: (roomId: string, muted: boolean) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/mute`, jsonBody({ muted })),
+
+  clearHistory: (roomId: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/messages`, { method: 'DELETE' }),
 };
+
+async function sendNewMessage(roomId: string, content: string, type: Message['type'], replyTo?: string) {
+  if (type === 'poll') {
+    const poll = parseLegacyPollContent(content);
+    if (poll.options.length < 2) throw new Error('Опрос должен содержать минимум два варианта');
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/polls`, jsonBody(poll));
+    return { message: legacyMessage(data, roomId) };
+  }
+  const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages`, jsonBody({
+    clientId: uuid(),
+    content,
+    type,
+    replyToId: replyTo || null,
+  }));
+  return { message: legacyMessage(data, roomId) };
+}
 
 // Messages APIs
 export const messagesAPI = {
   send: (roomId: string, content: string, type: Message['type'] = 'text', replyTo?: string) =>
-    fetchAPI('/messages', {
-      method: 'POST',
-      body: JSON.stringify({ roomId, content, type, replyTo }),
-    }),
+    sendNewMessage(roomId, content, type, replyTo),
 
-  get: (roomId: string, limit: number = 100, godMode: boolean = false) =>
-    fetchAPI(`/messages/${roomId}?limit=${limit}${godMode ? '&godMode=true' : ''}`),
+  get: async (roomId: string, limit: number = 100, _godMode: boolean = false) => {
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages?limit=${Math.min(Math.max(limit, 1), 100)}`);
+    return { messages: (data.messages || []).map((m: any) => legacyMessage(m, roomId)), hasMore: Boolean(data.hasMore), nextBefore: data.nextBefore };
+  },
 
-  edit: (messageId: string, content: string) =>
-    fetchAPI(`/messages/${messageId}`, {
-      method: 'PUT',
-      body: JSON.stringify({ content }),
-    }),
+  edit: async (messageId: string, content: string) => {
+    const data: any = await request(`/messages/${encodeURIComponent(messageId)}`, { method: 'PATCH', body: JSON.stringify({ content }) });
+    return { message: legacyMessage(data) };
+  },
 
-  delete: (messageId: string) =>
-    fetchAPI(`/messages/${messageId}`, {
-      method: 'DELETE',
-    }),
+  delete: (messageId: string) => request(`/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' }),
 
   addReaction: (messageId: string, emoji: string) =>
-    fetchAPI(`/messages/${messageId}/react`, {
-      method: 'POST',
-      body: JSON.stringify({ emoji }),
-    }),
+    request(`/messages/${encodeURIComponent(messageId)}/reactions`, jsonBody({ emoji })),
 
   removeReaction: (messageId: string, emoji: string) =>
-    fetchAPI(`/messages/${messageId}/react?emoji=${encodeURIComponent(emoji)}`, {
-      method: 'DELETE',
-    }),
+    request(`/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(emoji)}`, { method: 'DELETE' }),
 
-  search: (roomId: string, query: string) =>
-    fetchAPI(`/messages/${roomId}/search?q=${encodeURIComponent(query)}`),
+  search: async (roomId: string, query: string) => {
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages/search?q=${encodeURIComponent(query)}`);
+    return { messages: (data.messages || []).map((m: any) => legacyMessage(m, roomId)) };
+  },
+
+  forward: async (messageId: string, conversationIds: string[]) => {
+    const data: any = await request(`/messages/${encodeURIComponent(messageId)}/forward`, jsonBody({ conversationIds }));
+    return { messages: (data.messages || []).map((m: any) => legacyMessage(m)) };
+  },
 };
 
 // Polls APIs
 export const pollsAPI = {
-  create: (roomId: string, question: string, options: string[], anonymous: boolean = false) =>
-    fetchAPI('/polls', {
-      method: 'POST',
-      body: JSON.stringify({ roomId, question, options, anonymous }),
-    }),
+  create: async (roomId: string, question: string, options: string[], anonymous: boolean = false) => {
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/polls`, jsonBody({ question, options, anonymous }));
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    return { message: legacyMessage(data, roomId), poll: data.poll ? mapPoll(data.poll, me) : null };
+  },
 
-  get: (pollId: string) => fetchAPI(`/polls/${pollId}`),
+  get: async (pollId: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    const data: any = await request(`/polls/${encodeURIComponent(pollId)}`);
+    return { poll: mapPoll(data.poll, me) };
+  },
 
-  vote: (pollId: string, optionIndex: number) =>
-    fetchAPI(`/polls/${pollId}/vote`, {
-      method: 'POST',
-      body: JSON.stringify({ optionIndex }),
-    }),
+  vote: async (pollId: string, optionIndex: number) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || null;
+    const data: any = await request(`/polls/${encodeURIComponent(pollId)}/vote`, jsonBody({ optionIndex }));
+    return { poll: mapPoll(data.poll, me) };
+  },
 };
 
-// Notifications APIs
 export interface Notification {
   id: string;
-  userId: string;
-  type: 'friend_request' | 'friend_accepted' | 'mention' | 'reaction' | 'room_invite';
+  userId?: string;
+  type: 'friend_request' | 'friend_accepted' | 'mention' | 'reaction' | 'room_invite' | 'incoming_call' | string;
   fromUserId?: string;
   fromUsername?: string;
   roomId?: string;
@@ -658,60 +775,54 @@ export interface Notification {
 }
 
 export const notificationsAPI = {
-  getAll: () => fetchAPI('/notifications'),
+  getAll: async () => {
+    const data: any = await request('/notifications');
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const notifications: Notification[] = (data.notifications || []).map((n: any) => ({
+      id: n.id,
+      userId: me,
+      type: n.type,
+      fromUserId: n.actorId,
+      fromUsername: n.actorDisplayName || n.actorUsername || 'Пользователь',
+      roomId: n.conversationId,
+      roomName: n.conversationName || 'Чат',
+      messageId: n.messageId,
+      content: n.content,
+      read: Boolean(n.read),
+      createdAt: n.createdAt,
+      actionData: n.actionData,
+    }));
+    return { notifications, unread: data.unread ?? notifications.filter((n) => !n.read).length };
+  },
 
-  markAsRead: (notificationId: string) =>
-    fetchAPI(`/notifications/${notificationId}/read`, {
-      method: 'POST',
-    }),
+  markAsRead: (notificationId: string) => request(`/notifications/${encodeURIComponent(notificationId)}/read`, { method: 'POST' }),
 
-  delete: (notificationId: string) =>
-    fetchAPI(`/notifications/${notificationId}`, {
-      method: 'DELETE',
-    }),
+  markAllAsRead: () => request('/notifications/read-all', { method: 'POST' }),
+
+  delete: (notificationId: string) => request(`/notifications/${encodeURIComponent(notificationId)}`, { method: 'DELETE' }),
 };
 
-// Storage APIs
 export const storageAPI = {
-  uploadFile: async (file: File): Promise<{ url: string; path: string }> => {
-    const token = localStorage.getItem('access_token');
-    
-    if (!token) {
-      throw new Error('Authentication required for file upload');
-    }
-    
+  uploadFile: async (file: File): Promise<{ url: string; path: string; id?: string; attachmentId?: string }> => {
     const formData = new FormData();
     formData.append('file', file);
-
-    const headers: HeadersInit = {
-      'Authorization': `Bearer ${token}`
-    };
-
-    const response = await fetch(`${API_URL}/storage/upload`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    });
-
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ error: 'Upload failed' }));
-      throw new Error(error.error || 'Upload failed');
-    }
-
-    return await response.json();
+    const data: any = await request('/files', { method: 'POST', body: formData });
+    return { url: data.url, path: data.path, id: data.id, attachmentId: data.id };
   },
 };
 
-// Direct Messages APIs
+// Direct Messages APIs (backed by conversations of type "direct")
 export interface DirectMessage {
   id: string;
   participants: [string, string];
   created_at: string;
   last_message?: {
+    id?: string;
     content: string;
     sender_id: string;
     sender_username: string;
     created_at: string;
+    type?: string;
   };
   last_activity?: string;
   unread_count?: Record<string, number>;
@@ -719,36 +830,28 @@ export interface DirectMessage {
 }
 
 export const dmAPI = {
-  // Создать или получить DM с пользователем
-  create: (userId: string) =>
-    fetchAPI('/dm/create', {
-      method: 'POST',
-      body: JSON.stringify({ userId }),
-    }),
+  create: async (userId: string) => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations', jsonBody({ type: 'direct', memberId: userId }));
+    const dm = legacyDM(data.conversation, me);
+    return { ...dm, dm } as any;
+  },
 
-  // Получить список всех DM
-  getAll: () => fetchAPI('/dm/list'),
+  getAll: async () => {
+    const me = JSON.parse(localStorage.getItem('user') || 'null')?.id || '';
+    const data: any = await request('/conversations?type=direct');
+    return { dms: (data.conversations || []).map((c: any) => legacyDM(c, me)) };
+  },
 
-  // Отправить сообщение в DM
   sendMessage: (dmId: string, content: string, type: Message['type'] = 'text', replyTo?: string) =>
-    fetchAPI(`/dm/${dmId}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content, type, replyTo }),
-    }),
+    sendNewMessage(dmId, content, type, replyTo),
 
-  // Получить сообщения из DM
-  getMessages: (dmId: string, limit: number = 100) =>
-    fetchAPI(`/dm/${dmId}/messages?limit=${limit}`),
+  getMessages: async (dmId: string, limit: number = 100) => {
+    const data: any = await request(`/conversations/${encodeURIComponent(dmId)}/messages?limit=${Math.min(Math.max(limit, 1), 100)}`);
+    return { messages: (data.messages || []).map((m: any) => legacyMessage(m, dmId)) };
+  },
 
-  // Отметить DM как прочитанный
-  markAsRead: (dmId: string) =>
-    fetchAPI(`/dm/${dmId}/read`, {
-      method: 'POST',
-    }),
+  markAsRead: (dmId: string) => request(`/conversations/${encodeURIComponent(dmId)}/read`, jsonBody({})),
 
-  // Удалить DM (скрыть для пользователя)
-  delete: (dmId: string) =>
-    fetchAPI(`/dm/${dmId}`, {
-      method: 'DELETE',
-    }),
+  delete: (dmId: string) => request(`/conversations/${encodeURIComponent(dmId)}`, { method: 'DELETE' }),
 };
