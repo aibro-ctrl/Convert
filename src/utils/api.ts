@@ -571,10 +571,36 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
   return request(endpoint, options);
 }
 
+async function solveRegistrationChallenge(challenge: string, difficulty: number): Promise<string> {
+  if (!challenge || difficulty <= 0) return '0';
+  const requiredBytes = Math.floor(difficulty / 2);
+  const halfNibble = difficulty % 2 === 1;
+  const enc = new TextEncoder();
+  const limit = 50_000_000;
+  for (let nonce = 0; nonce < limit; nonce++) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`${challenge}:${nonce}`)));
+    let ok = true;
+    for (let i = 0; i < requiredBytes; i++) {
+      if (digest[i] !== 0) { ok = false; break; }
+    }
+    if (ok && halfNibble && ((digest[requiredBytes] >> 4) & 0x0f) !== 0) ok = false;
+    if (ok) return String(nonce);
+  }
+  throw new Error('Не удалось пройти проверку регистрации. Попробуйте ещё раз.');
+}
+
 // Auth APIs
 export const authAPI = {
   signup: async (email: string, password: string, username: string, displayName?: string) => {
-    const data: any = await request('/auth/register', jsonBody({ email, password, username, displayName: displayName?.trim() || undefined }), false);
+    // Anti-bot proof of work: solve the server-issued single-use challenge before registering.
+    const issued: any = await request('/auth/register/challenge', jsonBody({}), false);
+    const nonce = await solveRegistrationChallenge(issued?.challenge || '', Number(issued?.difficulty || 0));
+    const data: any = await request('/auth/register', jsonBody({
+      email, password, username,
+      displayName: displayName?.trim() || undefined,
+      challenge: issued?.challenge,
+      nonce,
+    }), false);
     rememberHomeServer(data.homeServerId);
     return {
       user: legacyUser(data.user),

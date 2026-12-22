@@ -8,6 +8,7 @@ import chat.convert.backend.api.*
 import chat.convert.backend.auth.AuthException
 import chat.convert.backend.auth.AuthGateway
 import chat.convert.backend.auth.AuthUser
+import chat.convert.backend.auth.RegistrationGuard
 import chat.convert.backend.auth.SupabaseAuthGateway
 import chat.convert.backend.calls.LiveKitTokenService
 import chat.convert.backend.db.Db
@@ -85,6 +86,7 @@ class ConvertApp(
     val signer = MediaUrlSigner.fromConfig(config)
     private val mediaResolver: (String?) -> String? = { signer.resolve(it) }
     val users = UsersRepository(db, mediaResolver, config.superadminUsername)
+    val registrationGuard = RegistrationGuard(config.registerPowDifficulty)
     val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
     val conversations = ConversationsRepository(db, messages, mediaResolver)
     val notifications = NotificationsRepository(db)
@@ -435,6 +437,7 @@ fun Application.module(app: ConvertApp) {
         route("/api/v1") {
             rateLimit(RateLimitName("auth")) {
                 get("/auth/check-username") { call.handleCheckUsername(app) }
+                post("/auth/register/challenge") { call.handleRegisterChallenge(app) }
                 post("/auth/register") { call.handleRegister(app) }
                 post("/auth/login") { call.handleLogin(app) }
                 post("/auth/recover") { call.handleRecover(app) }
@@ -648,6 +651,18 @@ private suspend fun ApplicationCall.handleSync(app: ConvertApp) {
 // Authentication and account routes
 // ---------------------------------------------------------------------------
 
+private suspend fun ApplicationCall.handleRegisterChallenge(app: ConvertApp) {
+    val issued = app.registrationGuard.issue(clientIp())
+    respond(buildJsonObject {
+        put("challenge", issued.challenge)
+        put("difficulty", issued.difficulty)
+        put("expiresIn", issued.expiresInSeconds)
+    })
+}
+
+private fun ApplicationCall.clientIp(): String =
+    request.header("X-Forwarded-For")?.substringBefore(',')?.trim()?.takeIf { it.isNotBlank() } ?: request.local.remoteAddress
+
 private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
     val req = receive<RegisterRequest>()
     val email = req.email.trim().lowercase()
@@ -656,6 +671,7 @@ private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
     if (req.password.length !in 8..128) throw ServiceException(400, "Пароль должен содержать от 8 до 128 символов")
     if (!Regex("^[A-Za-z0-9_.-]{3,32}$").matches(username)) throw ServiceException(400, "Имя пользователя: 3–32 символа, латиница, цифры, _ . -")
     req.displayName?.let { if (it.length > 80) throw ServiceException(400, "Слишком длинное отображаемое имя") }
+    app.registrationGuard.verify(clientIp(), req.challenge, req.nonce)
     val session = try {
         app.auth.signUp(email, req.password, buildJsonObject { put("username", username); put("display_name", req.displayName ?: username) })
     } catch (e: AuthException) {

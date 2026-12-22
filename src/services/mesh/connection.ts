@@ -104,6 +104,7 @@ export class MeshConnectionManager {
   private readonly selectionConfig: MeshSelectionConfig;
   private readonly verifier: ServerIdentityVerifier;
   private readonly selector: ServerSelectionEngine;
+  private readonly degradedFallbackSelector: ServerSelectionEngine;
   private readonly healthTracker: ServerHealthTracker;
   private readonly failureCooldownMs: number;
   private readonly maxRecordAgeMs: number;
@@ -129,6 +130,9 @@ export class MeshConnectionManager {
     this.selectionConfig = options.selectionConfig ?? {};
     this.verifier = new ServerIdentityVerifier(options.pins ?? new InMemoryMeshPinnedServerStore());
     this.selector = new ServerSelectionEngine(this.selectionConfig);
+    // Fallback when no ONLINE node is eligible: a DEGRADED node can still serve messaging
+    // (for example when its optional media/LiveKit service is not configured).
+    this.degradedFallbackSelector = new ServerSelectionEngine({ ...this.selectionConfig, allowDegraded: true });
     this.healthTracker = new ServerHealthTracker(options.failureThreshold ?? 2, options.recoveryThreshold ?? 2);
     this.failureCooldownMs = options.failureCooldownMs ?? 30_000;
     this.maxRecordAgeMs = options.maxRecordAgeMs ?? 24 * 60 * 60 * 1000;
@@ -205,7 +209,8 @@ export class MeshConnectionManager {
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const usable = candidates.filter((c) => !blocked.has(c.record.serverId));
-      const decision = this.selector.select(usable, nowMs, this.currentRecord?.serverId ?? null, this.connectedSinceMs);
+      const decision = this.selector.select(usable, nowMs, this.currentRecord?.serverId ?? null, this.connectedSinceMs)
+        ?? this.degradedFallbackSelector.select(usable, nowMs, this.currentRecord?.serverId ?? null, this.connectedSinceMs);
       this.lastDecision = decision;
       if (!decision) {
         const previous = this.currentRecord;

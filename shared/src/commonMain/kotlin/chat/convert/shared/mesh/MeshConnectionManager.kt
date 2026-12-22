@@ -96,6 +96,9 @@ class MeshConnectionManager(
 
     private val verifier = ServerIdentityVerifier(pins)
     private val selector = ServerSelectionEngine(selectionConfig)
+    // Secondary selector: when no ONLINE node is eligible, a DEGRADED node that still serves
+    // messaging (for example without a configured media/LiveKit service) is used as a fallback.
+    private val degradedFallbackSelector = ServerSelectionEngine(selectionConfig.copy(allowDegraded = true))
     private val healthTracker = ServerHealthTracker(failureThreshold, recoveryThreshold)
 
     var status: MeshConnectionStatus = MeshConnectionStatus.IDLE
@@ -213,6 +216,7 @@ class MeshConnectionManager(
         while (true) {
             val usable = candidates.filter { it.record.serverId !in blocked }
             val decision = selector.select(usable, nowMs, currentRecord?.serverId, connectedSinceMs)
+                ?: degradedFallbackSelector.select(usable, nowMs, currentRecord?.serverId, connectedSinceMs)
             lastDecision = decision
             if (decision == null) {
                 val previous = currentRecord

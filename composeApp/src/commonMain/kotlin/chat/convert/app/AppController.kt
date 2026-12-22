@@ -370,7 +370,25 @@ class AppController(
     }
 
     fun refreshMesh() {
-        scope.launch { runCatching { connectMeshInternal(false) }.onFailure { emitError(friendlyError(it)) } }
+        scope.launch {
+            runCatching { connectMeshInternal(false) }
+                .onSuccess { result ->
+                    if (result.connected) {
+                        emitInfo("Сервер проверен: соединение активно")
+                    } else {
+                        val excluded = meshManager.lastDecision?.excluded?.mapNotNull { it.exclusionReason }?.distinct().orEmpty()
+                        val reason = when {
+                            meshManager.verifiedEntries().isEmpty() -> "серверы не найдены"
+                            result.status == MeshConnectionStatus.SERVER_UNAVAILABLE && excluded.contains("STATUS_DEGRADED") ->
+                                "сервер работает с ограничениями (недоступны звонки/медиа)"
+                            result.status == MeshConnectionStatus.AUTH_REQUIRED -> "не удалось восстановить сессию"
+                            else -> "нет доступных серверов"
+                        }
+                        emitError("Не удалось подключиться: $reason")
+                    }
+                }
+                .onFailure { emitError(friendlyError(it)) }
+        }
     }
 
     fun failoverMesh() {

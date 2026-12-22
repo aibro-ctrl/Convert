@@ -21,6 +21,8 @@ data class AppConfig(
     val corsOrigins: List<String> = listOf("http://localhost:3000", "http://localhost:5173"),
     val maxUploadBytes: Long = 50L * 1024 * 1024,
     val firstUserAdmin: Boolean = true,
+    /** Proof-of-work difficulty (leading zero hex digits) required by /auth/register. 0 disables it in tests. */
+    val registerPowDifficulty: Int = 4,
     val adminEmails: Set<String> = emptySet(),
     val migrateOnStart: Boolean = true,
     // ---- Convert Mesh (Stage 1: node identity, directory, health, routing metadata) ----
@@ -82,6 +84,7 @@ data class AppConfig(
                     .split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 maxUploadBytes = value("MAX_UPLOAD_BYTES", (50L * 1024 * 1024).toString()).toLong(),
                 firstUserAdmin = value("FIRST_USER_ADMIN", "true").toBoolean(),
+                registerPowDifficulty = value("REGISTER_POW_DIFFICULTY", "4").toInt().coerceIn(0, 6),
                 adminEmails = value("ADMIN_EMAILS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
                 migrateOnStart = value("MIGRATE_ON_START", "true").toBoolean(),
                 meshEnabled = value("MESH_ENABLED", "true").toBoolean(),

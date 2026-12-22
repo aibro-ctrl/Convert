@@ -120,6 +120,8 @@ class MeshIntegrationTest {
                     livekitApiSecret = "test-secret-at-least-32-characters-long",
                     corsOrigins = listOf("http://localhost:3000"),
                     migrateOnStart = true,
+
+                    registerPowDifficulty = 0,
                     meshEnabled = true,
                     meshName = "Node $name",
                     meshRegion = "region-$name",

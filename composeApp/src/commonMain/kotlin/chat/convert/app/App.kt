@@ -2487,6 +2487,7 @@ private fun AdminUsersSection(controller: AppController, me: User) {
     var error by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var refreshKey by remember { mutableStateOf(0) }
+    var profileUser by remember { mutableStateOf<User?>(null) }
     LaunchedEffect(refreshKey) {
         loading = true; error = null
         runCatching { controller.api.adminListUsers() }
@@ -2519,6 +2520,7 @@ private fun AdminUsersSection(controller: AppController, me: User) {
                             Text(u.displayNameOrUsername + if (isMe) " · это вы" else "", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                             Text("@${u.username} · ${roleLabel(u.role)}" + if (u.isBanned) " · заблокирован" else if (u.isMuted) " · в муте" else "", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
                         }
+                        TextButton(onClick = { profileUser = u }) { Text("Профиль", color = colors.accent) }
                         Box {
                             TextButton(onClick = { roleMenu = true }) { Text("Роль", color = colors.accent) }
                             DropdownMenu(expanded = roleMenu, onDismissRequest = { roleMenu = false }) {
@@ -2541,6 +2543,59 @@ private fun AdminUsersSection(controller: AppController, me: User) {
                 }
             }
         }
+    }
+    profileUser?.let { target ->
+        AdminUserProfileDialog(target, target.id == me.id, onDismiss = { profileUser = null })
+    }
+}
+
+@Composable
+private fun AdminUserProfileDialog(u: User, isMe: Boolean, onDismiss: () -> Unit) {
+    val colors = convertColors
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Avatar(u.displayNameOrUsername, 52, u.avatarUrl)
+                    Column(Modifier.weight(1f)) {
+                        Text(u.displayNameOrUsername, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text("@${u.username}${if (isMe) " · это вы" else ""}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                HorizontalDivider(color = colors.border)
+                AdminProfileRow("Имя пользователя", u.displayNameOrUsername)
+                AdminProfileRow("Логин", "@${u.username}")
+                AdminProfileRow("Email", u.email?.takeIf { it.isNotBlank() } ?: "не указан")
+                AdminProfileRow("Роль", roleLabel(u.role))
+                AdminProfileRow("ID пользователя", u.id)
+                AdminProfileRow("Статус", when {
+                    u.isBanned -> "Заблокирован до ${formatAdminDate(u.bannedUntil)}"
+                    u.isMuted -> "В муте до ${formatAdminDate(u.mutedUntil)}"
+                    u.isOnline -> "В сети"
+                    else -> "Не в сети"
+                })
+                AdminProfileRow("Последняя активность", formatAdminDate(u.lastSeenAt) ?: "—")
+                AdminProfileRow("Регистрация", formatAdminDate(u.createdAt) ?: "—")
+                AdminProfileRow("Сервер", u.serverName ?: u.homeServerId ?: if (u.remote) "Удалённый узел" else "Текущий сервер")
+                if (!u.statusText.isNullOrBlank()) AdminProfileRow("Статус профиля", u.statusText!!)
+                Spacer(Modifier.height(4.dp))
+                GradientButton("Закрыть", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+private fun formatAdminDate(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    return raw.replace("T", " ").substringBefore('.').take(16).let { if (it.length >= 16) "$it UTC" else it }
+}
+
+@Composable
+private fun AdminProfileRow(label: String, value: String) {
+    val colors = convertColors
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(label, color = colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+        Text(value, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -2607,22 +2662,6 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                                 Text("@${user.username}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Icon(Icons.Default.ChevronRight, null, tint = colors.textTertiary)
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp), color = colors.surface,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth().clickable { openSection("server") },
-                    ) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Public, null, tint = if (mesh.connected) colors.online else colors.textTertiary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Сервер: ${mesh.gatewayName ?: "подключение…"}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(serverUrl, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.Default.ChevronRight, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
                         }
                     }
                     Spacer(Modifier.height(10.dp))

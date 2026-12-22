@@ -1088,6 +1088,7 @@ function AdminUsersSection() {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [profileUser, setProfileUser] = useState<any | null>(null);
 
   const load = async () => {
     setError(null);
@@ -1157,6 +1158,9 @@ function AdminUsersSection() {
                   <div className="cv-row__desc">@{u.username} · {banned ? 'заблокирован' : muted ? 'в муте' : 'активен'}</div>
                 </div>
                 <div className="cv-row__control" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }}>
+                  <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => setProfileUser(u)}>
+                    Профиль
+                  </button>
                   <select
                     className="cv-input"
                     style={{ width: 'auto', fontSize: 12, padding: '6px 8px' }}
@@ -1189,8 +1193,57 @@ function AdminUsersSection() {
           })}
         </div>
       )}
+      {profileUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Профиль ${profileUser.username}`}
+          onClick={(e) => { if (e.target === e.currentTarget) setProfileUser(null); }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+        >
+          <div className="cv-card" style={{ width: 'min(520px, 100%)', maxHeight: '85vh', overflowY: 'auto' }}>
+            <div className="cv-card__header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>Профиль пользователя</span>
+              <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => setProfileUser(null)}>Закрыть</button>
+            </div>
+            <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <CvAvatar name={profileUser.display_name || profileUser.username} src={profileUser.avatar_url || profileUser.avatar} seed={profileUser.id} size="lg" />
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 16 }}>{profileUser.display_name || profileUser.username}</div>
+                  <div style={{ opacity: 0.7, fontSize: 13 }}>@{profileUser.username}</div>
+                </div>
+              </div>
+              {[
+                ['Логин', `@${profileUser.username}`],
+                ['Отображаемое имя', profileUser.display_name || profileUser.username],
+                ['Email', profileUser.email || 'не указан'],
+                ['Роль', roleLabel(profileUser.role)],
+                ['ID пользователя', profileUser.id],
+                ['Статус', profileUser.banned ? `Заблокирован до ${formatAdminDate(profileUser.ban_until)}` : profileUser.muted ? `В муте до ${formatAdminDate(profileUser.mute_until)}` : profileUser.status === 'online' ? 'В сети' : 'Не в сети'],
+                ['Последняя активность', formatAdminDate(profileUser.last_activity) || '—'],
+                ['Регистрация', formatAdminDate(profileUser.created_at) || '—'],
+                ['Друзья', `${(profileUser.friends || []).length}`],
+                ['Заблокированные пользователи', `${(profileUser.blocked_users || []).length}`],
+              ].map(([label, value]) => (
+                <div key={label as string}>
+                  <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 2 }}>{label}</div>
+                  <div style={{ fontSize: 14, wordBreak: 'break-word' }}>{value as string}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
+}
+
+function formatAdminDate(raw?: string | null): string {
+  if (!raw) return '';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString('ru-RU');
 }
 
 function AdminMeshSection() {

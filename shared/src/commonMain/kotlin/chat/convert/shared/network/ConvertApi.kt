@@ -12,13 +12,27 @@ import io.ktor.client.request.forms.formData
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-@Serializable private data class RegisterBody(val email: String, val password: String, val username: String, val displayName: String? = null)
+@Serializable private data class RegisterBody(
+    val email: String,
+    val password: String,
+    val username: String,
+    val displayName: String? = null,
+    val challenge: String? = null,
+    val nonce: String? = null,
+)
+@Serializable private data class RegisterChallengeResponse(
+    val challenge: String = "",
+    val difficulty: Int = 0,
+    val expiresIn: Long = 0,
+)
 @Serializable private data class LoginBody(val email: String = "", val identifier: String? = null, val password: String)
 @Serializable data class UsernameCheck(val available: Boolean = false, val valid: Boolean = false)
 @Serializable private data class RefreshBody(val refreshToken: String? = null, val refresh_token: String? = null)
@@ -201,9 +215,40 @@ class ConvertApi(
 
     // ---- auth ----
     suspend fun register(email: String, password: String, username: String, displayName: String? = null): AuthResponse {
-        val auth: AuthResponse = send(HttpMethod.Post, "/auth/register", RegisterBody(email.trim(), password, username.trim(), displayName?.trim()?.takeIf { it.isNotBlank() }), retryOn401 = false)
+        // Anti-bot proof of work: solve the server-issued single-use challenge before registering.
+        val challenge: RegisterChallengeResponse = post("/auth/register/challenge")
+        val nonce = solveRegistrationChallenge(challenge.challenge, challenge.difficulty)
+        val auth: AuthResponse = send(
+            HttpMethod.Post,
+            "/auth/register",
+            RegisterBody(
+                email.trim(), password, username.trim(),
+                displayName?.trim()?.takeIf { it.isNotBlank() },
+                challenge = challenge.challenge,
+                nonce = nonce,
+            ),
+            retryOn401 = false,
+        )
         if (!auth.emailConfirmationRequired) applyAuth(auth)
         return auth
+    }
+
+    private suspend fun solveRegistrationChallenge(challenge: String, difficulty: Int): String = withContext(Dispatchers.Default) {
+        if (difficulty <= 0 || challenge.isBlank()) return@withContext "0"
+        val requiredBytes = difficulty / 2
+        val halfNibble = difficulty % 2 == 1
+        var nonce = 0L
+        while (nonce < 50_000_000L) {
+            val digest = E2eeCrypto.sha256("$challenge:$nonce".encodeToByteArray())
+            var ok = true
+            for (i in 0 until requiredBytes) {
+                if (digest[i].toInt() != 0) { ok = false; break }
+            }
+            if (ok && halfNibble && ((digest[requiredBytes].toInt() ushr 4) and 0xF) != 0) ok = false
+            if (ok) return@withContext nonce.toString()
+            nonce++
+        }
+        throw IllegalStateException("Не удалось пройти проверку регистрации. Попробуйте ещё раз.")
     }
 
     suspend fun checkUsername(username: String): UsernameCheck = get("/auth/check-username?username=${username.trim().encodeURLParameter()}")
