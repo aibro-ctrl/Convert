@@ -1,0 +1,19 @@
+<service>
+  <id>ConvertMeshNode</id>
+  <name>Convert Mesh Node</name>
+  <description>Convert backend server node (Convert Mesh home/gateway node)</description>
+  <executable>powershell.exe</executable>
+  <arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\ProgramData\ConvertMesh\service\run-node.ps1"</arguments>
+  <workingdirectory>C:\ProgramData\ConvertMesh</workingdirectory>
+  <logpath>C:\ProgramData\ConvertMesh\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+  <onfailure action="restart" delay="5 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>24 hours</resetfailure>
+  <stoptimeout>20 sec</stoptimeout>
+  <env name="CONVERT_MESH_HOME" value="C:\ProgramData\ConvertMesh"/>
+</service>

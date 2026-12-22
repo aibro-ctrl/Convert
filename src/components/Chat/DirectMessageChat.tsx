@@ -124,7 +124,7 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
       }
 
       // Шифруем сообщение перед отправкой в базу
-      encryptedContent = await encryptMessageContent(content, sessionCrypto);
+      encryptedContent = await encryptMessageContent(content, sessionCrypto, dm.id, type);
       console.log('SessionCrypto: Direct message encrypted for database');
       
       // Отправляем ТОЛЬКО зашифрованное сообщение
@@ -342,6 +342,7 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
             replyingTo={replyingTo}
             onCancelReply={() => setReplyingTo(null)}
             disabled={!canSend}
+            roomId={dm.id}
           />
         )}
       </div>

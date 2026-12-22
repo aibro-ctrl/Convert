@@ -1,6 +1,7 @@
 package chat.convert.shared.network
 
 import chat.convert.shared.model.*
+import chat.convert.shared.e2ee.*
 import chat.convert.shared.storage.SessionStore
 import chat.convert.shared.storage.StoredSession
 import io.ktor.client.HttpClient
@@ -322,6 +323,18 @@ class ConvertApi(
         return convertJson.decodeFromJsonElement(Poll.serializer(), obj["poll"]!!)
     }
 
+    // ---- E2EE key directory (public keys only; private keys stay on the device) ----
+    suspend fun registerE2eeDevice(deviceId: Int, body: E2eeRegisterBody): SimpleResponse =
+        send(HttpMethod.Put, "/e2ee/devices/$deviceId", body)
+    suspend fun e2eeDevices(): List<E2eeDeviceDto> = get<E2eeDevicesResponse>("/e2ee/devices").devices
+    suspend fun addE2eePrekeys(deviceId: Int, keys: List<E2eeOneTimePrekey>): SimpleResponse =
+        send(HttpMethod.Post, "/e2ee/devices/$deviceId/prekeys", E2eePrekeysBody(keys))
+    suspend fun revokeE2eeDevice(deviceId: Int): SimpleResponse = delete("/e2ee/devices/$deviceId")
+    suspend fun e2eeBundles(userId: String): E2eeBundlesResponse = get("/e2ee/users/$userId/bundles")
+    suspend fun e2eeCallKey(callId: String): E2eeCallKeyResponse = post("/calls/$callId/e2ee")
+    suspend fun publishE2eeCallKey(callId: String, envelopes: List<E2eeDeviceEnvelope>): JsonObject =
+        send(HttpMethod.Put, "/calls/$callId/e2ee", E2eeCallKeyBody(envelopes))
+
     // ---- files ----
     suspend fun uploadFile(bytes: ByteArray, fileName: String, contentType: String): UploadedFile {
         val text = uploadBytes("/files", bytes, fileName, contentType)
@@ -359,18 +372,32 @@ class ConvertApi(
     suspend fun deleteDevice(id: String): SimpleResponse = delete("/devices/$id")
 
     // ---- calls ----
-    suspend fun startCall(conversationId: String, kind: String): CallStartResponse = send(HttpMethod.Post, "/conversations/$conversationId/calls", StartCallBody(kind))
-    suspend fun incomingCalls(): List<Call> = get<IncomingCallsResponse>("/calls/incoming").calls
-    suspend fun callHistory(conversationId: String): List<Call> = get<IncomingCallsResponse>("/calls/history?conversationId=$conversationId").calls
+    /** In gateway mode LiveKit signaling is relayed through `/api/v1/gateway/{homeId}/livekit` on the selected node. */
+    private fun relayedLivekitUrl(url: String): String {
+        val homeId = gatewayHomeId ?: return url
+        val wsBase = baseUrl.trimEnd('/').replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+        return "$wsBase/api/v1/gateway/$homeId/livekit"
+    }
+    private fun relayCall(call: Call): Call = call.livekitUrl?.let { call.copy(livekitUrl = relayedLivekitUrl(it)) } ?: call
+    private fun relayToken(token: CallToken): CallToken = token.copy(livekitUrl = relayedLivekitUrl(token.livekitUrl))
+    suspend fun startCall(conversationId: String, kind: String): CallStartResponse {
+        val r: CallStartResponse = send(HttpMethod.Post, "/conversations/$conversationId/calls", StartCallBody(kind))
+        return r.copy(call = relayCall(r.call), token = relayToken(r.token))
+    }
+    suspend fun incomingCalls(): List<Call> = get<IncomingCallsResponse>("/calls/incoming").calls.map { relayCall(it) }
+    suspend fun callHistory(conversationId: String): List<Call> = get<IncomingCallsResponse>("/calls/history?conversationId=$conversationId").calls.map { relayCall(it) }
     suspend fun getCall(callId: String): Call {
         val obj: JsonObject = get("/calls/$callId")
-        return convertJson.decodeFromJsonElement(Call.serializer(), obj["call"]!!)
+        return relayCall(convertJson.decodeFromJsonElement(Call.serializer(), obj["call"]!!))
     }
-    suspend fun acceptCall(callId: String): CallAcceptResponse = post("/calls/$callId/accept")
+    suspend fun acceptCall(callId: String): CallAcceptResponse {
+        val r: CallAcceptResponse = post("/calls/$callId/accept")
+        return r.copy(call = relayCall(r.call), token = relayToken(r.token))
+    }
     suspend fun declineCall(callId: String): CallResponse = post("/calls/$callId/decline")
     suspend fun endCall(callId: String): CallResponse = post("/calls/$callId/end")
     suspend fun leaveCall(callId: String): CallResponse = post("/calls/$callId/leave")
-    suspend fun callToken(callId: String): CallToken = post("/calls/$callId/token")
+    suspend fun callToken(callId: String): CallToken = relayToken(post("/calls/$callId/token"))
 
     // ---- achievements ----
     suspend fun achievements(): AchievementsResponse = get("/achievements/me")

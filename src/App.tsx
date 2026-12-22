@@ -10,6 +10,7 @@ import { AuthScreen } from './components/Auth/AuthScreen';
 import { NotificationToast } from './components/Profile/NotificationToast';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
 import { Room, DirectMessage, roomsAPI } from './utils/api';
+import { ensureE2eeRegistered } from './utils/e2ee';
 import { validateAndCleanToken } from './utils/tokenUtils';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
 import { ContactsPanel } from './components/Shell/ContactsPanel';
@@ -78,6 +79,11 @@ function MainApp() {
   prefsRef.current = prefs;
 
   useToastListener();
+
+  // Publish this browser device's public E2EE keys as soon as the user is signed in.
+  useEffect(() => {
+    if (user) void ensureE2eeRegistered().catch(() => {});
+  }, [user?.id]);
 
   const notifyIncoming = useCallback((rooms: Room[]) => {
     if (!user) return;

@@ -1,6 +1,8 @@
 package chat.convert.backend
 
 import chat.convert.backend.api.AdminMeshResponse
+import chat.convert.backend.api.CallE2eeBody
+import chat.convert.backend.api.CallE2eeResponse
 import chat.convert.backend.api.AdminMeshServer
 import chat.convert.backend.api.*
 import chat.convert.backend.auth.AuthException
@@ -26,6 +28,7 @@ import chat.convert.backend.mesh.MeshGatewayProxy
 import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
 import chat.convert.backend.realtime.RealtimeHub
+import chat.convert.backend.repo.CallE2eeRepository
 import chat.convert.backend.repo.*
 import chat.convert.backend.storage.FileStorage
 import chat.convert.backend.storage.LocalFileStorage
@@ -55,6 +58,7 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -78,8 +82,10 @@ class ConvertApp(
     val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
     val conversations = ConversationsRepository(db, messages, mediaResolver)
     val notifications = NotificationsRepository(db)
+    val push = PushService(config).also { service -> service.targetsProvider = { userId -> notifications.pushTargets(userId) } }
     val achievements = AchievementsRepository(db)
     val calls = CallsRepository(db, messages, conversations)
+    val callE2ee = CallE2eeRepository(db)
     val sync = SyncRepository(db)
     val e2ee = E2eeRepository(db)
     val hub = RealtimeHub()
@@ -254,6 +260,14 @@ fun Application.module(app: ConvertApp) {
             call.response.header("Cache-Control", "public, max-age=86400")
             call.respondText(js, ContentType.parse("text/javascript"))
         }
+        for (script in listOf("livekit-e2ee-worker.js", "livekit-fm-worker.js")) {
+            get("/call/$script") {
+                val js = javaClass.classLoader.getResourceAsStream("static/$script")?.bufferedReader()?.use { it.readText() }
+                    ?: throw ServiceException(404, "Скрипт не найден")
+                call.response.header("Cache-Control", "public, max-age=86400")
+                call.respondText(js, ContentType.parse("text/javascript"))
+            }
+        }
 
         // Signed media proxy: no user JWT is needed because the URL itself is short-lived and HMAC-signed.
         get("/api/v1/media/{bucket}/{path...}") {
@@ -303,6 +317,9 @@ fun Application.module(app: ConvertApp) {
             if (proxy != null) {
                 // Regional gateway: forwards the request to the verified home server's own API.
                 // Authentication and data stay on the home server; the gateway only relays bytes.
+                route("/api/v1/gateway/{homeServerId}/livekit/{path...}") {
+                    handle { proxy.forwardLiveKitHttp(call) }
+                }
                 route("/api/v1/gateway/{homeServerId}/{path...}") {
                     handle { proxy.forward(call) }
                 }
@@ -312,6 +329,21 @@ fun Application.module(app: ConvertApp) {
                 // Public federation endpoint: authentication is the envelope's Ed25519 signature + pinned source.
                 post("/api/v1/federation/v1/envelope") {
                     call.respond(federation.receive(call.receive<FederationEnvelope>()))
+                }
+                // Signed service discovery for gateway media relay: returns this node's LiveKit endpoint.
+                get("/api/v1/federation/v1/services/media") {
+                    val headers = call.request.headers
+                    val ok = federation.verifyNodeRequest(
+                        method = "GET",
+                        pathAndQuery = call.request.uri,
+                        nodeId = headers["X-Convert-Node"],
+                        timestamp = headers["X-Convert-Timestamp"],
+                        nonce = headers["X-Convert-Nonce"],
+                        signature = headers["X-Convert-Signature"],
+                        body = ByteArray(0),
+                    )
+                    if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
+                    call.respond(buildJsonObject { put("livekitUrl", app.config.livekitUrl) })
                 }
                 // Server-to-server user resolution: only trusted nodes with a fresh Ed25519-signed request.
                 get("/api/v1/federation/v1/users/{username}") {
@@ -446,6 +478,8 @@ fun Application.module(app: ConvertApp) {
                 post("/calls/{id}/end") { call.handleEndCall(app) }
                 post("/calls/{id}/leave") { call.handleLeaveCall(app) }
                 post("/calls/{id}/token") { call.handleCallToken(app) }
+                put("/calls/{id}/e2ee") { call.handlePutCallE2ee(app) }
+                post("/calls/{id}/e2ee") { call.handleGetCallE2ee(app) }
 
                 // ---- Federation v1 outbox/inbox administration ----
                 route("/federation/v1") {
@@ -485,6 +519,15 @@ fun Application.module(app: ConvertApp) {
         webSocket("/api/v1/ws") { handleWebSocket(app) }
         val gatewayProxy = app.gatewayProxy
         if (gatewayProxy != null) {
+            webSocket("/api/v1/gateway/{homeServerId}/livekit/{path...}") {
+                val homeId = call.parameters["homeServerId"]?.trim().orEmpty()
+                val segments = call.parameters.getAll("path")?.filter { it.isNotEmpty() } ?: emptyList()
+                if (homeId.isEmpty() || segments.any { it == "." || it == ".." }) {
+                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "invalid livekit gateway path"))
+                } else {
+                    gatewayProxy.forwardLiveKitWebSocket(this, homeId, segments, call.request.queryParameters.entries().associate { it.key to it.value.firstOrNull().orEmpty() })
+                }
+            }
             // Regional gateway realtime relay: frames (including the auth frame) go to the home server.
             webSocket("/api/v1/gateway/{homeServerId}/ws") {
                 val homeId = call.parameters["homeServerId"]?.trim().orEmpty()
@@ -1056,6 +1099,32 @@ private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
     )
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.emitToUsers(memberIds, "message.created", jsonPayload(message), id.toString())
+    // Native push for offline devices; message content is never included when the message is encrypted
+    // (client envelope JSON) - only a generic preview is sent.
+    if (app.push.fcmEnabled || app.push.apnsEnabled) {
+        val preview = if (message.content.startsWith("{") && message.content.contains("convert.e2ee.")) {
+            "Новое зашифрованное сообщение"
+        } else when (message.type) {
+            "image" -> "Изображение"
+            "video" -> "Видео"
+            "voice", "audio" -> "Голосовое сообщение"
+            "video_note" -> "Видеосообщение"
+            "file" -> "Файл"
+            "poll" -> "Опрос"
+            else -> message.content.take(120)
+        }
+        val senderName = p.user.displayName ?: p.user.username
+        for (recipient in memberIds.filter { it != p.id }) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    app.push.send(
+                        recipient, senderName, preview,
+                        mapOf("conversationId" to id.toString(), "messageId" to message.id, "type" to "message"),
+                    )
+                }
+            }
+        }
+    }
     respond(HttpStatusCode.Created, message)
 }
 
@@ -1259,6 +1328,23 @@ private suspend fun ApplicationCall.handleLeaveCall(app: ConvertApp) {
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
     app.emitToUsers(recipients, if (call.status == "ended") "call.ended" else "call.participant_left", jsonPayload(call), call.conversationId)
     respond(buildJsonObject { put("call", appJson.encodeToJsonElement(call)) })
+}
+
+private suspend fun ApplicationCall.handlePutCallE2ee(app: ConvertApp) {
+    val p = auth(app)
+    val callId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок"))
+    val call = app.calls.get(callId, p.id)
+    if (call.startedBy != p.id.toString()) throw ServiceException(403, "Публиковать ключи звонка может только инициатор", "CALL_KEY_PUBLISH_FORBIDDEN")
+    val participantIds = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }.toSet()
+    app.callE2ee.publish(callId, participantIds, receive<CallE2eeBody>())
+    respond(OkResponse())
+}
+
+private suspend fun ApplicationCall.handleGetCallE2ee(app: ConvertApp) {
+    val p = auth(app)
+    val callId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан звонок"))
+    app.calls.get(callId, p.id)
+    respond(CallE2eeResponse(callId.toString(), app.callE2ee.forUser(callId, p.id)))
 }
 
 private suspend fun ApplicationCall.handleCallToken(app: ConvertApp) {

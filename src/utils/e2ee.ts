@@ -1,0 +1,403 @@
+/**
+ * Client-side envelope encryption (unaudited baseline, not Signal/MLS).
+ *
+ * Wire format is shared with Kotlin `E2eeClient`:
+ *  - identity key: ECDSA P-256 (SPKI/PKCS8 base64url, DER signatures)
+ *  - signed prekey + one-time prekeys: ECDH P-256
+ *  - per-device envelope: ECDH(ephemeral, signedPrekey [+ oneTimePrekey]) -> HKDF-SHA256 -> AES-256-GCM
+ *  - attachments: random AES-256-GCM key per file; key/iv travel inside the encrypted message payload
+ *  - calls: random room key wrapped per participant device; server only relays opaque envelopes
+ *
+ * The UI must not describe this as audited E2EE. Private device keys are stored in localStorage
+ * for this baseline and should move to a hardware/non-exportable key store in a later iteration.
+ */
+import { authStorage, request } from './api';
+
+export const E2EE_VERSION = 'convert.e2ee.v1';
+const INFO = 'convert-e2ee-v1';
+const STORAGE_KEY = 'convert_e2ee_device_v1';
+const PREKEY_COUNT = 20;
+
+export interface SignedPrekey { keyId: number; publicKey: string; signature: string }
+export interface OneTimePrekey { keyId: number; publicKey: string }
+export interface PrekeyBundle {
+  userId: string; deviceId: number; registrationId: number; identityKey: string;
+  signedPrekey: SignedPrekey; oneTimePrekey?: OneTimePrekey | null;
+}
+export interface DeviceEnvelope {
+  userId: string; deviceId: number; epk: string; spkId: number; opkId?: number | null; iv: string; ct: string;
+}
+export interface E2eeEnvelope {
+  c: string; senderUserId: string; senderDeviceId: number; envelopes: DeviceEnvelope[];
+}
+export interface E2eeAttachmentRef { id: string; key: string; iv: string; fileName?: string; contentType?: string }
+export interface E2eePayload {
+  kind?: string; text?: string; type?: string; attachments?: E2eeAttachmentRef[]; callKey?: string;
+}
+interface StoredDevice {
+  deviceId: number; registrationId: number;
+  identityPublic: string; identityPrivate: string;
+  signedPrekeyId: number; signedPrekeyPublic: string; signedPrekeyPrivate: string;
+  oneTimePrekeys: Array<{ keyId: number; publicKey: string; privateKey: string }>;
+}
+
+export function b64urlEncode(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function b64urlDecode(value: string): Uint8Array {
+  const clean = value.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function buf(bytes: Uint8Array): ArrayBuffer { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer; }
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0); out.set(b, a.length);
+  return out;
+}
+function u32(n: number): Uint8Array { return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]); }
+
+async function sha256(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', buf(data)));
+}
+
+async function hkdf(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', buf(ikm), 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: buf(salt), info: buf(info) }, key, length * 8);
+  return new Uint8Array(bits);
+}
+
+// WebCrypto ECDSA signatures are raw r||s; JVM uses DER. Normalize to DER on the wire.
+function rawToDer(raw: Uint8Array): Uint8Array {
+  const trim = (part: Uint8Array) => { let i = 0; while (i < part.length - 1 && part[i] === 0) i++; return part.slice(i); };
+  const r = trim(raw.slice(0, 32));
+  const s = trim(raw.slice(32, 64));
+  const encInt = (v: Uint8Array) => {
+    const needsZero = (v[0] & 0x80) !== 0;
+    return concat(new Uint8Array([0x02, v.length + (needsZero ? 1 : 0), ...(needsZero ? [0] : []), ...v]), new Uint8Array());
+  };
+  const body = concat(encInt(r), encInt(s));
+  return concat(new Uint8Array([0x30, body.length]), body);
+}
+
+function derToRaw(der: Uint8Array): Uint8Array {
+  let offset = 2;
+  if (der[1] & 0x80) offset = 2 + (der[1] & 0x7f);
+  const readInt = (): Uint8Array => {
+    const len = der[offset + 1]; offset += 2;
+    let value = der.slice(offset, offset + len); offset += len;
+    while (value.length > 32 && value[0] === 0) value = value.slice(1);
+    const out = new Uint8Array(32);
+    out.set(value, 32 - value.length);
+    return out;
+  };
+  return concat(readInt(), readInt());
+}
+
+async function generateSigningKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+  const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
+}
+
+async function generateAgreementKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
+  const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+  const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
+}
+
+async function importSigningPrivate(b64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('pkcs8', buf(b64urlDecode(b64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+}
+async function importSigningPublic(b64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('spki', buf(b64urlDecode(b64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+}
+async function importAgreementPrivate(b64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('pkcs8', buf(b64urlDecode(b64)), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+}
+async function importAgreementPublic(b64: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('spki', buf(b64urlDecode(b64)), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+}
+
+async function signDer(privateKeyB64: string, message: Uint8Array): Promise<string> {
+  const key = await importSigningPrivate(privateKeyB64);
+  const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(message)));
+  return b64urlEncode(rawToDer(raw));
+}
+
+async function verifyDer(publicKeyB64: string, message: Uint8Array, signatureB64: string): Promise<boolean> {
+  try {
+    const key = await importSigningPublic(publicKeyB64);
+    const raw = derToRaw(b64urlDecode(signatureB64));
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(raw), buf(message));
+  } catch { return false; }
+}
+
+async function agree(privateKeyB64: string, publicKeyB64: string): Promise<Uint8Array> {
+  const priv = await importAgreementPrivate(privateKeyB64);
+  const pub = await importAgreementPublic(publicKeyB64);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256));
+}
+
+async function aesGcmEncrypt(keyBytes: Uint8Array, iv: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['encrypt']);
+  return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(plaintext)));
+}
+async function aesGcmDecrypt(keyBytes: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['decrypt']);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(ciphertext)));
+}
+
+function loadDevice(): StoredDevice | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) as StoredDevice : null;
+  } catch { return null; }
+}
+function saveDevice(device: StoredDevice): void {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(device)); } catch { /* storage unavailable */ }
+}
+
+let registering: Promise<StoredDevice> | null = null;
+
+export async function ensureE2eeRegistered(): Promise<StoredDevice> {
+  if (registering) return registering;
+  registering = (async () => {
+    let device = loadDevice();
+    if (!device) {
+      const identity = await generateSigningKeyPair();
+      const spk = await generateAgreementKeyPair();
+      const bytes = crypto.getRandomValues(new Uint8Array(4));
+      const spkId = 1 + (((bytes[0] << 16) | (bytes[1] << 8) | bytes[2]) % 1_000_000);
+      const prekeys: StoredDevice['oneTimePrekeys'] = [];
+      for (let i = 1; i <= PREKEY_COUNT; i++) {
+        const pair = await generateAgreementKeyPair();
+        prekeys.push({ keyId: i, publicKey: pair.publicKey, privateKey: pair.privateKey });
+      }
+      const deviceId = 1 + (((bytes[2] << 16) | (bytes[3] << 8) | bytes[0]) % 900_000);
+      const registrationId = ((bytes[1] << 8) | bytes[2]) % 16_000;
+      device = {
+        deviceId, registrationId,
+        identityPublic: identity.publicKey, identityPrivate: identity.privateKey,
+        signedPrekeyId: spkId, signedPrekeyPublic: spk.publicKey, signedPrekeyPrivate: spk.privateKey,
+        oneTimePrekeys: prekeys,
+      };
+      saveDevice(device);
+    }
+    const signature = await signDer(device.identityPrivate, enc.encode(device.signedPrekeyPublic));
+    await request(`/e2ee/devices/${device.deviceId}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        registrationId: device.registrationId,
+        identityKey: device.identityPublic,
+        signedPrekey: { keyId: device.signedPrekeyId, publicKey: device.signedPrekeyPublic, signature },
+        oneTimePrekeys: device.oneTimePrekeys.map((p) => ({ keyId: p.keyId, publicKey: p.publicKey })),
+      }),
+    });
+    return device;
+  })();
+  try { return await registering; } finally { registering = null; }
+}
+
+function currentUserId(): string | null {
+  try { return JSON.parse(authStorage.get('user') || 'null')?.id || null; } catch { return null; }
+}
+
+function deriveSalt(userId: string, deviceId: number, spkId: number, opkId?: number | null): Promise<Uint8Array> {
+  return sha256(enc.encode(`${userId}:${deviceId}:${spkId}:${opkId ?? 0}`));
+}
+
+async function wrapForBundle(plaintext: Uint8Array, bundle: PrekeyBundle): Promise<DeviceEnvelope> {
+  const ok = await verifyDer(bundle.identityKey, enc.encode(bundle.signedPrekey.publicKey), bundle.signedPrekey.signature);
+  if (!ok) throw new Error(`Invalid signed prekey signature for device ${bundle.deviceId}`);
+  const eph = await generateAgreementKeyPair();
+  let ikm = await agree(eph.privateKey, bundle.signedPrekey.publicKey);
+  if (bundle.oneTimePrekey) ikm = concat(ikm, await agree(eph.privateKey, bundle.oneTimePrekey.publicKey));
+  const salt = await deriveSalt(bundle.userId, bundle.deviceId, bundle.signedPrekey.keyId, bundle.oneTimePrekey?.keyId ?? 0);
+  const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await aesGcmEncrypt(key, iv, plaintext);
+  return {
+    userId: bundle.userId, deviceId: bundle.deviceId, epk: eph.publicKey,
+    spkId: bundle.signedPrekey.keyId, opkId: bundle.oneTimePrekey?.keyId ?? null,
+    iv: b64urlEncode(iv), ct: b64urlEncode(ct),
+  };
+}
+
+export async function fetchBundles(userId: string): Promise<PrekeyBundle[]> {
+  const data: any = await request(`/e2ee/users/${encodeURIComponent(userId)}/bundles`);
+  return data.bundles || [];
+}
+
+export async function encryptForMembers(memberIds: string[], payload: E2eePayload): Promise<string | null> {
+  const device = await ensureE2eeRegistered();
+  const senderUserId = currentUserId();
+  if (!senderUserId) return null;
+  const members = Array.from(new Set([...memberIds, senderUserId]));
+  const plaintext = enc.encode(JSON.stringify(payload));
+  const bundles: PrekeyBundle[] = [];
+  for (const memberId of members) {
+    const list = await fetchBundles(memberId);
+    if (memberId !== senderUserId && list.length === 0) return null;
+    bundles.push(...list);
+  }
+  if (bundles.length === 0) return null;
+  const envelopes: DeviceEnvelope[] = [];
+  for (const bundle of bundles) envelopes.push(await wrapForBundle(plaintext, bundle));
+  const outer: E2eeEnvelope = { c: E2EE_VERSION, senderUserId, senderDeviceId: device.deviceId, envelopes };
+  return JSON.stringify(outer);
+}
+
+export async function decryptEnvelope(content: string): Promise<E2eePayload | null> {
+  if (!content.startsWith('{') || !content.includes(E2EE_VERSION)) return null;
+  const device = loadDevice();
+  const userId = currentUserId();
+  if (!device || !userId) return null;
+  let outer: E2eeEnvelope;
+  try { outer = JSON.parse(content) as E2eeEnvelope; } catch { return null; }
+  if (outer.c !== E2EE_VERSION || !Array.isArray(outer.envelopes)) return null;
+  for (const env of outer.envelopes) {
+    if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
+    try {
+      let ikm = await agree(device.signedPrekeyPrivate, env.epk);
+      if (env.opkId != null) {
+        const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
+        if (!opk) continue;
+        ikm = concat(ikm, await agree(opk.privateKey, env.epk));
+      }
+      const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
+      const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
+      const plain = await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct));
+      return JSON.parse(dec.decode(plain)) as E2eePayload;
+    } catch { /* try next envelope */ }
+  }
+  return null;
+}
+
+export async function encryptAttachmentBytes(bytes: Uint8Array): Promise<{ key: string; iv: string; ciphertext: Uint8Array }> {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await aesGcmEncrypt(key, iv, bytes);
+  return { key: b64urlEncode(key), iv: b64urlEncode(iv), ciphertext };
+}
+
+export async function decryptAttachmentBytes(keyB64: string, ivB64: string, ciphertext: Uint8Array): Promise<Uint8Array> {
+  return aesGcmDecrypt(b64urlDecode(keyB64), b64urlDecode(ivB64), ciphertext);
+}
+
+export async function encryptCallKey(participantIds: string[], callKeyB64: string): Promise<DeviceEnvelope[]> {
+  await ensureE2eeRegistered();
+  const bundles: PrekeyBundle[] = [];
+  for (const id of Array.from(new Set(participantIds))) bundles.push(...await fetchBundles(id));
+  const plaintext = enc.encode(JSON.stringify({ kind: 'callKey', callKey: callKeyB64 }));
+  const envelopes: DeviceEnvelope[] = [];
+  for (const bundle of bundles) envelopes.push(await wrapForBundle(plaintext, bundle));
+  return envelopes;
+}
+
+export async function decryptCallKey(envelopes: DeviceEnvelope[]): Promise<string | null> {
+  const device = loadDevice();
+  const userId = currentUserId();
+  if (!device || !userId) return null;
+  for (const env of envelopes) {
+    if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
+    try {
+      let ikm = await agree(device.signedPrekeyPrivate, env.epk);
+      if (env.opkId != null) {
+        const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
+        if (!opk) continue;
+        ikm = concat(ikm, await agree(opk.privateKey, env.epk));
+      }
+      const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
+      const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
+      const plain = JSON.parse(dec.decode(await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct))));
+      if (plain?.callKey) return String(plain.callKey);
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+/** True when every conversation member (except the sender) has at least one registered E2EE device. */
+export async function canEncryptConversation(memberIds: string[]): Promise<boolean> {
+  const me = currentUserId();
+  if (!me) return false;
+  await ensureE2eeRegistered();
+  for (const id of Array.from(new Set(memberIds)).filter((id) => id !== me)) {
+    const bundles = await fetchBundles(id).catch(() => []);
+    if (bundles.length === 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Uploads a file encrypted with a random AES-GCM key when conversation E2EE is possible.
+ * Key and IV are placed after `#` in the returned URL; the URL itself is encrypted inside the
+ * message envelope, so the server never sees the key. Falls back to a plain upload when any
+ * participant lacks E2EE keys.
+ */
+export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null): Promise<{ url: string; encrypted: boolean }> {
+  const { storageAPI } = await import('./api');
+  if (memberIds && memberIds.length > 0 && await canEncryptConversation(memberIds)) {
+    const plain = new Uint8Array(await file.arrayBuffer());
+    const encResult = await encryptAttachmentBytes(plain);
+    const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
+    const uploaded = await storageAPI.uploadFile(encryptedFile);
+    const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
+    return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
+  }
+  const uploaded = await storageAPI.uploadFile(file);
+  return { url: uploaded.url, encrypted: false };
+}
+
+/** Replaces `#e2ee=key:iv:name:type` URLs inside decrypted content with local decrypted blob URLs. */
+export async function resolveEncryptedMediaUrls(content: string): Promise<string> {
+  if (!content.includes('#e2ee=')) return content;
+  const pattern = /(https?:\/\/[^\s)]+)#e2ee=([A-Za-z0-9_-]+):([A-Za-z0-9_-]+):([^:\s)]*):([^\s)]*)/g;
+  const matches = Array.from(content.matchAll(pattern));
+  let result = content;
+  for (const match of matches) {
+    const [full, url, key, iv, encName, encType] = match;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) continue;
+      const cipher = new Uint8Array(await response.arrayBuffer());
+      const plain = await decryptAttachmentBytes(key, iv, cipher);
+      const type = decodeURIComponent(encType) || 'application/octet-stream';
+      const name = decodeURIComponent(encName) || 'file';
+      const blobUrl = URL.createObjectURL(new Blob([buf(plain)], { type }));
+      // File cards need a human-friendly name suffix; media elements only need a usable blob URL.
+      result = result.split(full).join(`${blobUrl}#name=${encodeURIComponent(name)}`);
+    } catch { /* keep the original URL if decryption fails */ }
+  }
+  return result;
+}
+
+export async function getConversationMemberIds(roomId: string): Promise<string[]> {
+  try {
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}`);
+    return data?.conversation?.memberIds || data?.conversation?.members?.map((m: any) => m.userId || m.id) || [];
+  } catch { return []; }
+}
+
+export async function encryptForConversation(roomId: string, payload: E2eePayload): Promise<string | null> {
+  const members = await getConversationMemberIds(roomId);
+  if (members.length === 0) return null;
+  return encryptForMembers(members, payload);
+}
+
+export async function uploadForConversation(file: File, roomId?: string | null): Promise<{ url: string; encrypted: boolean }> {
+  const members = roomId ? await getConversationMemberIds(roomId) : null;
+  return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null);
+}

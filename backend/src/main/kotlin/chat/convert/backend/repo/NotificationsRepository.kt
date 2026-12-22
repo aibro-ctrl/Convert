@@ -81,6 +81,13 @@ class NotificationsRepository(private val db: Db) {
         }
     }
 
+    /** Push tokens for a user (platform + token). Empty when no device registered a token. */
+    fun pushTargets(userId: UUID): List<Pair<String, String>> = db.readOnly { c ->
+        c.query("select platform, push_token from user_devices where user_id = ? and push_token is not null and push_token <> '' order by last_seen_at desc limit 20", userId) {
+            it.getString("platform") to it.getString("push_token")
+        }
+    }
+
     fun listDevices(userId: UUID): List<chat.convert.backend.api.DeviceDto> = db.readOnly { c ->
         c.query(
             "select id, platform, device_name, push_token is not null as has_push, last_seen_at, created_at from user_devices where user_id = ? order by last_seen_at desc limit 50",

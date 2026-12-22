@@ -1,6 +1,6 @@
 # ConvertServerInstaller.exe — Windows VPS Installer
 
-> **Статус: проектирование; `ConvertServerInstaller.exe` не реализован.** Развёртывание VPS выполняется на самом сервере через `deployment/install.sh` (или `installer/linux/install.sh`). Графическая Windows-оболочка с SSH-развёртыванием, resume-журналом и проверкой host key не создана.
+> **Статус: исходник и сборка `ConvertServerInstaller.exe` реализованы; требуется проверка на Windows.** Проект: `installer/windows/ConvertServerInstaller` (.NET 8 WinForms). Умеет: ввод хоста/порта/пользователя/SSH private key/домена/email/IP/пароля администратора, показ host key через `ssh-keyscan`, копирование `deployment/` и `installer/` по `scp`, формирование `deployment/.env` во временном файле, запуск `deployment/install.sh --non-interactive` по SSH с потоковым логом. Пароль администратора передаётся через `.env` на сервере; SSH-аутентификация по ключу (пароль SSH не поддерживается). Сборка: workflow `Windows server installer` или вручную `dotnet publish installer/windows/ConvertServerInstaller -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true`. Resume-журнал и Windows Server-ветка без Docker не реализованы.
 
 ## Назначение
 

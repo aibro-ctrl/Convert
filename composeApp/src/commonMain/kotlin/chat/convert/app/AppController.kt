@@ -1,5 +1,10 @@
 package chat.convert.app
 
+import chat.convert.shared.e2ee.E2eeB64
+import chat.convert.shared.e2ee.E2eeClient
+import chat.convert.shared.e2ee.E2eeCrypto
+import chat.convert.shared.e2ee.E2eePayload
+import chat.convert.shared.e2ee.E2eeStorage
 import chat.convert.shared.mesh.HttpMeshTransport
 import chat.convert.shared.mesh.JsonOutgoingQueueStore
 import chat.convert.shared.mesh.MeshConnectResult
@@ -61,6 +66,8 @@ data class ActiveCallState(
     val token: CallToken,
     val isCaller: Boolean,
     val conversationTitle: String,
+    /** Unwrapped per-call media key; only shared inside E2EE call-key envelopes. */
+    val e2eeKey: String? = null,
 )
 
 @Serializable
@@ -173,6 +180,11 @@ class AppController(
     private val _mesh = MutableStateFlow(MeshUiState())
     val mesh: StateFlow<MeshUiState> = _mesh.asStateFlow()
     private var meshPrefs: MeshClientPrefs = loadMeshPrefs()
+    private val e2eeStorage = object : E2eeStorage {
+        override fun get(key: String): String? = meshStorage.get("secure:$key")
+        override fun put(key: String, value: String) { meshStorage.put("secure:$key", value) }
+    }
+    private val e2ee = E2eeClient(api, e2eeStorage)
     private val meshQueue = OfflineMessageQueue(JsonOutgoingQueueStore(meshStorage.get("queue")) { meshStorage.put("queue", it) })
     private val meshPins = StoragePinnedServerStore(meshStorage)
     private var meshManager: MeshConnectionManager = buildMeshManager()
@@ -430,6 +442,7 @@ class AppController(
         scope.launch { runCatching { connectMeshInternal(false) } }
         scope.launch {
             runCatching { api.registerDevice(PlatformInfo.platform, PlatformInfo.deviceName, PlatformBridge.pushToken()) }
+            runCatching { e2ee.ensureRegistered() }
             refreshAll()
         }
     }
@@ -553,7 +566,7 @@ class AppController(
     suspend fun refreshConversations(silent: Boolean = false) {
         if (!silent) { _syncing.value = true; _conversationsLoading.value = true }
         try {
-            val list = api.conversations()
+            val list = api.conversations().map { decryptConversationPreview(it) }
             _conversations.value = list
             cache.cacheConversations(list)
             _activeConversation.value?.let { active ->
@@ -591,14 +604,33 @@ class AppController(
         _typing.value = emptyMap()
     }
 
+    private suspend fun decryptMessageLocal(message: Message): Message {
+        val payload = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull() ?: return message
+        return message.copy(
+            content = payload.text,
+            attachments = if (payload.attachments.isEmpty()) message.attachments else message.attachments.map { att ->
+                val ref = payload.attachments.firstOrNull { it.id == att.id }
+                if (ref != null) att.copy(fileName = ref.fileName ?: att.fileName, contentType = ref.contentType ?: att.contentType) else att
+            },
+        )
+    }
+
+    private suspend fun encryptForConversation(conversation: Conversation, content: String, type: String): String {
+        if (conversation.type == "public") return content
+        val members = conversation.memberIds.ifEmpty { conversation.members.map { it.userId } }
+        if (members.isEmpty()) return content
+        return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull() ?: content
+    }
+
     suspend fun refreshMessages(conversationId: String, silent: Boolean = false) {
         if (!silent) _messagesLoading.value = true
         try {
             val page = api.messages(conversationId, limit = 60)
+            val decrypted = page.messages.map { decryptMessageLocal(it) }
             if (_activeConversation.value?.id == conversationId) {
-                _messages.value = page.messages
+                _messages.value = decrypted
                 _hasMore.value = page.hasMore
-                cache.cacheMessages(page.messages)
+                cache.cacheMessages(decrypted)
                 val last = page.messages.lastOrNull()
                 val conv = _activeConversation.value
                 if (last != null && conv != null && (conv.unreadCount > 0 || (last.senderId != currentUserId() && conv.lastReadMessageId != last.id))) {
@@ -623,7 +655,8 @@ class AppController(
             _loadingOlder.value = true
             try {
                 val page = api.messages(conv.id, limit = 60, before = oldest.id)
-                _messages.value = (page.messages + _messages.value).distinctBy { it.id }.sortedBy { it.createdAt }
+                val older = page.messages.map { decryptMessageLocal(it) }
+                _messages.value = (older + _messages.value).distinctBy { it.id }.sortedBy { it.createdAt }
                 _hasMore.value = page.hasMore
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -640,13 +673,15 @@ class AppController(
         Validation.message(trimmed, attachmentIds.isNotEmpty())?.let { emitError(it); return }
         scope.launch {
             try {
+                val wireContent = if (attachmentIds.isEmpty() || trimmed.isNotEmpty()) encryptForConversation(conv, trimmed, type) else trimmed
                 val result = if (editingId != null) {
-                    api.editMessage(editingId, trimmed)
+                    api.editMessage(editingId, wireContent)
                 } else {
-                    api.sendMessage(conv.id, randomUuid(), trimmed, type, replyToId, attachmentIds)
+                    api.sendMessage(conv.id, randomUuid(), wireContent, type, replyToId, attachmentIds)
                 }
-                if (editingId == null) upsertMessage(result) else replaceMessage(result)
-                upsertConversation(conv.copy(lastMessage = result, lastMessageAt = result.createdAt))
+                val local = decryptMessageLocal(result)
+                if (editingId == null) upsertMessage(local) else replaceMessage(local)
+                upsertConversation(conv.copy(lastMessage = local, lastMessageAt = local.createdAt))
                 onDone()
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -979,7 +1014,17 @@ class AppController(
             try {
                 val response = api.startCall(conversation.id, kind)
                 activeCallId = response.call.id
-                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conversation.title)
+                var callKey: String? = null
+                runCatching {
+                    val key = E2eeB64.encode(E2eeCrypto.randomBytes(32))
+                    val participantIds = response.call.participants.map { it.userId }
+                    val envelopes = e2ee.encryptCallKey(participantIds, key)
+                    if (envelopes.isNotEmpty()) {
+                        api.publishE2eeCallKey(response.call.id, envelopes)
+                        callKey = key
+                    }
+                }
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conversation.title, e2eeKey = callKey)
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -992,8 +1037,17 @@ class AppController(
             try {
                 val response = api.acceptCall(call.id)
                 activeCallId = call.id
+                var callKey: String? = null
+                runCatching {
+                    repeat(12) {
+                        if (callKey != null) return@repeat
+                        val wrapped = runCatching { api.e2eeCallKey(call.id) }.getOrNull()
+                        if (wrapped != null && wrapped.envelopes.isNotEmpty()) callKey = e2ee.decryptCallKey(wrapped.envelopes)
+                        if (callKey == null) delay(400)
+                    }
+                }
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
-                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = false, conversationTitle = call.conversationName ?: "Звонок")
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = false, conversationTitle = call.conversationName ?: "Звонок", e2eeKey = callKey)
             } catch (e: Exception) {
                 emitError(friendlyError(e))
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
@@ -1029,11 +1083,12 @@ class AppController(
         try {
             when (event.type) {
                 "message.created" -> {
-                    val message = convertJson.decodeFromJsonElement(Message.serializer(), payload)
-                    onIncomingMessage(message)
+                    val rawMessage = convertJson.decodeFromJsonElement(Message.serializer(), payload)
+                    onIncomingMessage(decryptMessageLocal(rawMessage))
                 }
                 "message.updated" -> {
-                    val message = convertJson.decodeFromJsonElement(Message.serializer(), payload)
+                    val rawMessage = convertJson.decodeFromJsonElement(Message.serializer(), payload)
+                    val message = decryptMessageLocal(rawMessage)
                     if (_activeConversation.value?.id == message.conversationId) replaceMessage(message)
                     refreshConversationSilently(message.conversationId)
                 }
@@ -1144,6 +1199,12 @@ class AppController(
 
     private fun replaceMessage(message: Message) = upsertMessage(message)
 
+    private suspend fun decryptConversationPreview(conversation: Conversation): Conversation {
+        val last = conversation.lastMessage ?: return conversation
+        val payload = runCatching { e2ee.decryptEnvelope(last.content) }.getOrNull() ?: return conversation
+        return conversation.copy(lastMessage = last.copy(content = payload.text))
+    }
+
     private fun upsertConversation(conversation: Conversation) {
         val current = _conversations.value
         val exists = current.any { it.id == conversation.id }
@@ -1161,7 +1222,8 @@ class AppController(
         val base = api.baseUrl.trimEnd('/')
         val url = state.token.livekitUrl
         val title = state.conversationTitle
-        return "$base/call#url=${encodeParam(url)}&token=${encodeParam(state.token.token)}&kind=${state.call.kind}&title=${encodeParam(title)}"
+        val e2eeSuffix = state.e2eeKey?.let { "&e2eeKey=${encodeParam(it)}" } ?: ""
+        return "$base/call#url=${encodeParam(url)}&token=${encodeParam(state.token.token)}&kind=${state.call.kind}&title=${encodeParam(title)}$e2eeSuffix"
     }
 
     private fun encodeParam(value: String): String = buildString {

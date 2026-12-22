@@ -79,6 +79,18 @@ object FederationProtocol {
     const val NODE_REQUEST_DOMAIN = "convert-mesh-node-request-v1"
     val kindPattern = Regex("^[a-z][a-z0-9_.-]{0,63}$")
     const val MAX_PAYLOAD_BYTES = 256 * 1024
+
+    fun nodeRequestSigningPayload(method: String, pathAndQuery: String, timestamp: String, nonce: String, body: ByteArray): ByteArray {
+        val bodyHash = MeshProtocol.hex(MeshCrypto.sha256(body))
+        return listOf(
+            NODE_REQUEST_DOMAIN,
+            "method=" + MeshProtocol.b64(method.uppercase()),
+            "path=" + MeshProtocol.b64(pathAndQuery),
+            "timestamp=" + MeshProtocol.b64(timestamp),
+            "nonce=" + MeshProtocol.b64(nonce),
+            "body_sha256=" + bodyHash,
+        ).joinToString("\n").toByteArray(Charsets.UTF_8)
+    }
 }
 
 @Serializable
@@ -303,17 +315,8 @@ class FederationService(
     // -----------------------------------------------------------------------
 
     /** Canonical request bytes signed by the calling node for server-to-server federation requests. */
-    fun nodeRequestSigningPayload(method: String, pathAndQuery: String, timestamp: String, nonce: String, body: ByteArray): ByteArray {
-        val bodyHash = MeshProtocol.hex(MeshCrypto.sha256(body))
-        return listOf(
-            FederationProtocol.NODE_REQUEST_DOMAIN,
-            "method=" + MeshProtocol.b64(method.uppercase()),
-            "path=" + MeshProtocol.b64(pathAndQuery),
-            "timestamp=" + MeshProtocol.b64(timestamp),
-            "nonce=" + MeshProtocol.b64(nonce),
-            "body_sha256=" + bodyHash,
-        ).joinToString("\n").toByteArray(Charsets.UTF_8)
-    }
+    fun nodeRequestSigningPayload(method: String, pathAndQuery: String, timestamp: String, nonce: String, body: ByteArray): ByteArray =
+        FederationProtocol.nodeRequestSigningPayload(method, pathAndQuery, timestamp, nonce, body)
 
     /** Verifies a node-signed incoming HTTP request (trusted pinned node, Ed25519 signature, freshness, nonce). */
     fun verifyNodeRequest(method: String, pathAndQuery: String, nodeId: String?, timestamp: String?, nonce: String?, signature: String?, body: ByteArray): Boolean {

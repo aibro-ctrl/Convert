@@ -614,6 +614,25 @@ class MeshIntegrationTest {
     }
 
     @Test
+    fun `gateway relays LiveKit HTTP signaling to the home media server using signed service discovery`() = runBlocking {
+        converge()
+        val home = nodes[0]
+        val gateway = nodes[1]
+        val homeId = home.app.mesh!!.identity.serverId
+        // The simulated media HttpServer accepts any path with 200; the relay must resolve the home's
+        // LiveKit URL through the signed /federation/v1/services/media endpoint and forward the path.
+        val relayed = get("${gateway.baseUrl}/api/v1/gateway/$homeId/livekit/rtc")
+        assertEquals(200, relayed.statusCode(), relayed.body())
+        assertEquals(homeId, relayed.headers().firstValue("X-Convert-Home-Server").orElse(""))
+        assertEquals(gateway.app.mesh!!.identity.serverId, relayed.headers().firstValue("X-Convert-Gateway").orElse(""))
+        // The service-discovery endpoint itself rejects unsigned callers.
+        val unsigned = get("${home.baseUrl}/api/v1/federation/v1/services/media")
+        assertEquals(403, unsigned.statusCode())
+        // Unknown home id is rejected before any network call.
+        assertEquals(404, get("${gateway.baseUrl}/api/v1/gateway/no-such-home/livekit/rtc").statusCode())
+    }
+
+    @Test
     fun `identity persists across restarts and never exposes the private key in public endpoints`() {
         val node = nodes[2]
         val file = node.identityFile

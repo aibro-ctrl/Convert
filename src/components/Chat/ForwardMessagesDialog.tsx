@@ -57,7 +57,7 @@ export function ForwardMessagesDialog({
             let isEncrypted = false;
             try {
               const parsed = JSON.parse(originalContent);
-              isEncrypted = parsed && parsed.version && parsed.ciphertext;
+              isEncrypted = parsed && ((parsed.version && parsed.ciphertext) || parsed.c === 'convert.e2ee.v1');
             } catch {
               // Не JSON, значит незашифрованное сообщение
               isEncrypted = false;
@@ -145,7 +145,7 @@ export function ForwardMessagesDialog({
               try {
                 content = await decryptMessageContent(message.content, sessionCrypto, message);
                 // Шифруем заново для нового чата
-                content = await encryptMessageContent(content, sessionCrypto);
+                content = await encryptMessageContent(content, sessionCrypto, roomId, message.type);
               } catch (error) {
                 console.error('Ошибка расшифровки/шифрования при пересылке:', error);
                 // Если не удалось расшифровать, отправляем как есть (может быть незашифрованное)

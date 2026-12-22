@@ -16,6 +16,7 @@
 import { SessionCryptoContextType } from '../contexts/SessionCryptoContext';
 import { Message } from './api';
 import * as sessionCrypto from './sessionCrypto';
+import { decryptEnvelope, encryptForConversation, resolveEncryptedMediaUrls } from './e2ee';
 
 /**
  * Проверяет, является ли контент URL медиа-файла
@@ -50,12 +51,19 @@ function isMediaUrl(content: string): boolean {
  */
 export async function encryptMessageContent(
   content: string,
-  _sessionCryptoContext: SessionCryptoContextType | null
+  _sessionCryptoContext: SessionCryptoContextType | null,
+  roomId?: string | null,
+  type: string = 'text'
 ): Promise<string> {
-  // Convert 1.x used a hard-coded global AES key. That was obfuscation, not E2EE, so Convert 2.0
-  // no longer applies it to new messages. Transport is protected by TLS, storage by RLS and private
-  // buckets. Legacy v1 ciphertext remains readable via decryptMessageContent below.
-  return content;
+  // Polls are parsed by the server, and media URLs already contain encrypted attachment bytes.
+  if (!roomId || type === 'poll') return content;
+  try {
+    const envelope = await encryptForConversation(roomId, { kind: 'message', text: content, type });
+    return envelope || content;
+  } catch (error) {
+    console.warn('E2EE: unable to encrypt message for all members, sending without client envelope', error);
+    return content;
+  }
 }
 
 /**
@@ -70,6 +78,15 @@ export async function decryptMessageContent(
   sessionCryptoContext: SessionCryptoContextType | null,
   message?: Message
 ): Promise<string> {
+  // New client-side envelope encryption (per-device ECDH/HKDF/AES-GCM envelopes).
+  try {
+    const payload = await decryptEnvelope(encryptedContent);
+    if (payload) {
+      const text = payload.text || '';
+      return await resolveEncryptedMediaUrls(text);
+    }
+  } catch { /* fall through to legacy handling */ }
+
   // Если это URL медиа-файла, возвращаем как есть (не расшифровываем)
   if (isMediaUrl(encryptedContent)) {
     return encryptedContent;

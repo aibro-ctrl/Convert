@@ -25,6 +25,11 @@ import io.ktor.websocket.send
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.time.Duration
@@ -54,6 +59,125 @@ class MeshGatewayProxy(
         install(WebSockets) {
             pingIntervalMillis = 20_000
             maxFrameSize = 512L * 1024
+        }
+    }
+
+    private data class CachedMedia(val url: String, val atMillis: Long)
+    private val mediaCacheMap = java.util.concurrent.ConcurrentHashMap<String, CachedMedia>()
+
+    private suspend fun livekitBase(home: ServerRecord): String {
+        val cached = mediaCacheMap[home.serverId]
+        if (cached != null && System.currentTimeMillis() - cached.atMillis < 60_000) return cached.url
+        val path = "/api/v1/federation/v1/services/media"
+        val timestamp = Instant.now().toString()
+        val nonce = java.util.UUID.randomUUID().toString()
+        val signature = MeshProtocol.b64(mesh.identity.sign(FederationProtocol.nodeRequestSigningPayload("GET", path, timestamp, nonce, ByteArray(0))))
+        val response = client.request("${home.baseUrl.trimEnd('/')}$path") {
+            method = HttpMethod.Get
+            header("X-Convert-Node", mesh.identity.serverId)
+            header("X-Convert-Timestamp", timestamp)
+            header("X-Convert-Nonce", nonce)
+            header("X-Convert-Signature", signature)
+        }
+        if (!response.status.value.let { it in 200..299 }) throw ServiceException(502, "Медиасервис домашнего сервера недоступен", "MEDIA_SERVER_UNAVAILABLE")
+        val text = response.readBytes().decodeToString()
+        val url = runCatching { meshJson.parseToJsonElement(text).jsonObject["livekitUrl"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+            ?: throw ServiceException(502, "Домашний сервер не сообщил адрес медиасервиса", "MEDIA_SERVER_UNAVAILABLE")
+        // Normalize to ws(s) base; proxy connects with the same scheme (Ktor CIO websockets support ws/wss).
+        val normalized = url.trimEnd('/').replaceFirst("http://", "ws://").replaceFirst("https://", "wss://")
+        mediaCacheMap[home.serverId] = CachedMedia(normalized, System.currentTimeMillis())
+        return normalized
+    }
+
+    private suspend fun livekitTarget(homeId: String, segments: List<String>, query: String): Pair<ServerRecord, String> {
+        if (homeId.isEmpty() || segments.isEmpty() || segments.any { it == "." || it == ".." || it.length > 512 }) {
+            throw ServiceException(400, "Некорректный путь медиарелея", "INVALID_GATEWAY_PATH")
+        }
+        val record = resolveHome(homeId)
+        val base = livekitBase(record) // ws:// or wss://
+        val httpBase = base.replaceFirst("ws://", "http://").replaceFirst("wss://", "https://")
+        val target = buildString {
+            append(httpBase).append('/')
+            append(segments.joinToString("/") { it.encodeURLParameter() })
+            if (query.isNotEmpty()) append('?').append(query)
+        }
+        return record to target
+    }
+
+    private fun queryString(call: ApplicationCall): String =
+        call.request.queryParameters.entries().joinToString("&") { (key, values) ->
+            values.joinToString("&") { value -> "${key.encodeURLParameter()}=${value.encodeURLParameter()}" }
+        }
+
+    /** Relays LiveKit HTTP signaling endpoints through a regional gateway. */
+    suspend fun forwardLiveKitHttp(call: ApplicationCall) = withContext(Dispatchers.IO) {
+        val homeId = call.parameters["homeServerId"]?.trim().orEmpty()
+        val segments = call.parameters.getAll("path")?.filter { it.isNotEmpty() } ?: emptyList()
+        val (home, target) = livekitTarget(homeId, segments, queryString(call))
+        val method = call.request.httpMethod
+        val body: ByteArray? = if (method == HttpMethod.Get || method == HttpMethod.Head) null else call.receive<ByteArray>()
+        if (body != null && body.size > maxBodyBytes) throw ServiceException(413, "Слишком большой запрос", "PAYLOAD_TOO_LARGE")
+        val upstream = try {
+            client.request(target) {
+                this.method = method
+                for (name in listOf(HttpHeaders.Authorization, HttpHeaders.Accept, HttpHeaders.ContentType, HttpHeaders.Range)) {
+                    call.request.headers[name]?.let { header(name, it) }
+                }
+                if (body != null) setBody(body)
+            }
+        } catch (e: Exception) {
+            throw ServiceException(502, "Медиасервис домашнего сервера недоступен", "MEDIA_SERVER_UNAVAILABLE")
+        }
+        val bytes = try { upstream.readBytes() } catch (e: Exception) {
+            throw ServiceException(502, "Медиасервис прервал ответ", "MEDIA_SERVER_UNAVAILABLE")
+        }
+        for (name in listOf(HttpHeaders.ContentType, HttpHeaders.CacheControl, HttpHeaders.ETag)) {
+            upstream.headers[name]?.let { call.response.header(name, it) }
+        }
+        call.response.header("X-Convert-Gateway", mesh.identity.serverId)
+        call.response.header("X-Convert-Home-Server", home.serverId)
+        call.respondBytes(bytes, status = upstream.status)
+    }
+
+    /** Relays the LiveKit signaling WebSocket through a regional gateway. */
+    suspend fun forwardLiveKitWebSocket(session: DefaultWebSocketServerSession, homeId: String, segments: List<String>, query: Map<String, String>) {
+        val record: ServerRecord
+        val wsTarget: String
+        try {
+            val qs = query.entries.joinToString("&") { (k, v) -> "${k.encodeURLParameter()}=${v.encodeURLParameter()}" }
+            val (home, _) = livekitTarget(homeId, segments, qs)
+            record = home
+            val base = livekitBase(home)
+            wsTarget = buildString {
+                append(base).append('/')
+                append(segments.joinToString("/") { it.encodeURLParameter() })
+                if (qs.isNotEmpty()) append('?').append(qs)
+            }
+        } catch (e: Exception) {
+            runCatching { session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "media server unavailable")) }
+            return
+        }
+        val upstream = try {
+            client.webSocketSession(wsTarget)
+        } catch (e: Exception) {
+            runCatching { session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "media server unavailable")) }
+            return
+        }
+        try {
+            coroutineScope {
+                val toHome = launch {
+                    try { for (frame in session.incoming) upstream.send(frame) } catch (_: Exception) {} finally { runCatching { upstream.close() } }
+                }
+                val toClient = launch {
+                    try { for (frame in upstream.incoming) session.send(frame) } catch (_: Exception) {} finally { runCatching { session.close() } }
+                }
+                toHome.invokeOnCompletion { if (!toClient.isCompleted) toClient.cancel() }
+                toClient.invokeOnCompletion { if (!toHome.isCompleted) toHome.cancel() }
+                toHome.join(); toClient.join()
+            }
+        } finally {
+            runCatching { upstream.close() }
+            runCatching { session.close() }
         }
     }
 

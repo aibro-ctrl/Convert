@@ -4,9 +4,14 @@ Convert — мессенджер с личными и групповыми ча�
 
 ## Шифрование
 
-Полное сквозное шифрование переписок не реализовано и не заявлено. Трафик защищён TLS, доступ к данным ограничен проверками backend, RLS и приватным Storage. Старое шифрование 1.x с общим ключом отключено для новых сообщений; старые сообщения расшифровываются только для чтения. Подробности: [SECURITY.md](SECURITY.md).
+Полное сквозное шифрование с независимым аудитом не заявлено. Трафик защищён TLS, доступ к данным ограничен проверками backend, RLS и приватным Storage. Подробности: [SECURITY.md](SECURITY.md).
 
-Реализован серверный каталог ключей E2EE (`/api/v1/e2ee/*`): публичные ключи устройств, signed/one-time prekeys, история смены identity key, отзыв устройств и непрозрачный зашифрованный бэкап. Приватные ключи пользователей на сервер не попадают. Шифрование сообщений, вложений и медиа на клиентах не завершено.
+Реализован клиентский слой шифрования (неаудированная база, не Signal/MLS):
+- каталог публичных ключей устройств `/api/v1/e2ee/*`: ECDSA P-256 identity key, signed prekey, one-time prekeys, история смены ключа, отзыв устройств, зашифрованный бэкап;
+- сообщения: per-device конверты ECDH P-256 + HKDF-SHA256 + AES-256-GCM (Web, Compose; формат `convert.e2ee.v1`);
+- вложения: случайный AES-256-GCM ключ на файл, шифротекст загружается в Storage, ключ передаётся внутри зашифрованного сообщения (Web);
+- звонки: случайный ключ комнаты оборачивается под устройства участников и передаётся через `/api/v1/calls/{id}/e2ee`; LiveKit E2EE Worker подключается через `ExternalE2EEKeyProvider` (Web и страница `/call` для Compose);
+- если у участника чата нет зарегистрированного E2EE-устройства, сообщение отправляется без клиентского конверта (совместимый режим); это ограничение отображается в документации.
 
 ## Convert Mesh
 
@@ -18,12 +23,13 @@ Convert — мессенджер с личными и групповыми ча�
 - журнал событий и `GET /api/v1/sync?cursor=...` для восстановления пропущенных событий;
 - gateway-прокси `/api/v1/gateway/{homeServerId}/...` (HTTP и WebSocket): аккаунт принадлежит домашнему серверу, региональный узел пересылает запросы к нему и не хранит сессию;
 - федеративные конверты `/api/v1/federation/v1/*`: Ed25519-подписи, канонический JSON, идемпотентный inbox, durable outbox с повторными попытками;
+- медиа-релей LiveKit через gateway: `/api/v1/gateway/{homeServerId}/livekit/{path...}` (HTTP и WebSocket signaling) с подписанным определением адреса медиасервера;
 - разрешение адресов `username@serverId` через подписанные межузловые запросы (`/api/v1/users/resolve`);
 - trust anchors (`MESH_TRUST_ANCHORS`) и allow-list (`MESH_ALLOWLIST`) для закрытых федераций;
 - выбор сервера по задержке, здоровью и нагрузке, гистерезис, failover, очередь исходящих сообщений;
 - Web-runtime, Compose-runtime (Android/Desktop), экран «Настройки → Сервер и сеть».
 
-Контракт: [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md). Маршрутизация сообщений между пользователями разных узлов, медиа-релей через gateway и E2EE переписок не завершены.
+Контракт: [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md). Доставка сообщений в обычные чаты между пользователями разных узлов не реализована: конверты и разрешение `user@server` готовы, но общие чаты между независимыми узлами требуют отдельной модели федеративных участников.
 
 ## Компоненты
 
@@ -106,6 +112,21 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 - **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация, защищённый суперадминистратор из окружения, панель «Узел и федерация» (директория, доверие, очередь федерации, синхронизация).
 - **Convert Mesh:** discovery, health, выбор сервера, failover, `/sync`, gateway-прокси (HTTP/WebSocket), федеративные конверты, разрешение `user@server`, trust anchors/allow-list, настройки «Сервер и сеть» в Web и Compose.
 
+## Push-уведомления
+
+FCM HTTP v1 и APNs HTTP/2 включаются переменными окружения; без ключей владельца приложение собирается и работает, push просто отключён.
+
+- FCM: `FCM_SERVICE_ACCOUNT_JSON` (или `FCM_SERVICE_ACCOUNT_FILE`) и `FCM_PROJECT_ID`.
+- APNs: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY` (или `APNS_PRIVATE_KEY_FILE`), `APNS_BUNDLE_ID`, `APNS_USE_SANDBOX=true|false`.
+- Android-клиент получает FCM-токен (без `google-services.json` токена нет) и регистрирует его через `POST /api/v1/devices`; APNs-токены определяются по формату.
+
+## Установка серверного узла
+
+- Linux/VPS: `deployment/install.sh` или `installer/linux/install.sh`.
+- Windows: служба `ConvertMeshNode` через WinSW — `installer/windows/install-node-service.ps1`, `update-node-service.ps1`, `uninstall-node-service.ps1` (нужны JDK 21, WinSW и подготовленный `backend/installDist`).
+- Удалённый VPS из Windows: `ConvertServerInstaller.exe` (исходник `installer/windows/ConvertServerInstaller`, сборка в workflow `Windows server installer` или вручную в `Windows pre-release`).
+- macOS: `installer/macos/install.sh` создаёт Linux-ВМ через Lima (Docker внутри ВМ) и копирует туда репозиторий.
+
 ## Windows-сборка
 
 Установщик MSI/EXE собирается в GitHub Actions на `windows-latest`. В упакованный runtime входят все модули JDK; приложение запускается как GUI-процесс без консольного окна. Ошибки запуска записываются в `%USERPROFILE%\.convert\startup-error.log`. Портативная сборка: задача `:composeApp:createDistributable`, архив `Convert-2.0.0-windows-portable.zip`. Рабочий процесс `Windows pre-release` запускается вручную (`workflow_dispatch`).
@@ -126,4 +147,4 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 
 Проверено локально: тесты backend (API, RLS, звонки, `/sync`, mesh на трёх узлах, gateway-прокси HTTP/WebSocket, федеративные конверты и разрешение `user@server`, allow-list/trust anchors, каталог ключей E2EE), тесты общей Kotlin-логики (conformance, выбор сервера, failover, очередь, HTTP-транспорт), тесты Web (адаптер API, mesh, runtime), `tsc`, production-сборка Web, сборка Android APK, запуск Android на эмуляторе, desktop-сборка в упакованном runtime. Windows-установщики собираются в GitHub Actions.
 
-Не реализовано: шифрование сообщений, вложений и звонков E2EE; доставка сообщений в чаты между пользователями разных узлов и медиа-релей через gateway; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщик узла для macOS; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).
+Не реализовано: независимый аудит E2EE и замена учебной схемы на Signal/MLS; доставка сообщений в обычные чаты между пользователями разных узлов; шифрование вложений в Compose; горизонтальное масштабирование realtime-хаба; подпись Windows-установщиков сертификатом; реальная проверка Windows-службы и Lima-установщика macOS на целевых ОС. Полный список: [PROGRESS.md](PROGRESS.md).

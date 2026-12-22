@@ -41,6 +41,14 @@ function rememberHomeServer(homeServerId: unknown): void {
   if (typeof homeServerId === 'string' && homeServerId.trim()) authStorage.set('home_server_id', homeServerId.trim());
 }
 
+/** Rewrites the home server's LiveKit URL to the regional gateway media relay path. */
+export function resolveLivekitUrl(url: string): string {
+  if (!url || !runtimeGatewayHomeId) return url;
+  const wsOrigin = runtimeApiOrigin.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:').replace(/\/+$/, '');
+  if (!wsOrigin) return url;
+  return `${wsOrigin}/api/v1/gateway/${encodeURIComponent(runtimeGatewayHomeId)}/livekit`;
+}
+
 function apiBase(): string {
   const gateway = runtimeGatewayHomeId ? `/gateway/${encodeURIComponent(runtimeGatewayHomeId)}` : '';
   return `${runtimeApiOrigin}/api/v1${gateway}`;
@@ -482,7 +490,7 @@ function networkError(error: unknown): Error {
   return new Error(`Сервер недоступен. Проверьте подключение к интернету и адрес API (${getApiOrigin() || 'same-origin'}). ${message}`);
 }
 
-async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {
+export async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {
   const token = authStorage.get('access_token');
   const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const headers: Record<string, string> = {
@@ -767,16 +775,33 @@ export interface BackendCallToken {
   expiresInSeconds: number;
 }
 
+function rewriteCallToken(token: BackendCallToken): BackendCallToken {
+  return { ...token, livekitUrl: resolveLivekitUrl(token.livekitUrl) };
+}
+function rewriteCall(call: BackendCall): BackendCall {
+  return call.livekitUrl ? { ...call, livekitUrl: resolveLivekitUrl(call.livekitUrl) } : call;
+}
+function rewriteCallStart(result: { call: BackendCall; token: BackendCallToken }) {
+  return { call: rewriteCall(result.call), token: rewriteCallToken(result.token) };
+}
+
 export const callsAPI = {
-  start: (conversationId: string, kind: 'audio' | 'video') =>
-    request(`/conversations/${encodeURIComponent(conversationId)}/calls`, jsonBody({ kind })) as Promise<{ call: BackendCall; token: BackendCallToken }>,
-  incoming: async () => (await request('/calls/incoming')) as { calls: BackendCall[] },
-  accept: (callId: string) =>
-    request(`/calls/${encodeURIComponent(callId)}/accept`, { method: 'POST' }) as Promise<{ call: BackendCall; token: BackendCallToken }>,
+  start: async (conversationId: string, kind: 'audio' | 'video') =>
+    rewriteCallStart(await request(`/conversations/${encodeURIComponent(conversationId)}/calls`, jsonBody({ kind }))),
+  incoming: async () => {
+    const data = (await request('/calls/incoming')) as { calls: BackendCall[] };
+    return { calls: (data.calls || []).map(rewriteCall) };
+  },
+  accept: async (callId: string) =>
+    rewriteCallStart(await request(`/calls/${encodeURIComponent(callId)}/accept`, { method: 'POST' })),
   decline: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/decline`, { method: 'POST' }),
   end: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/end`, { method: 'POST' }),
   leave: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/leave`, { method: 'POST' }),
-  token: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/token`, { method: 'POST' }) as Promise<BackendCallToken>,
+  token: async (callId: string) => rewriteCallToken(await request(`/calls/${encodeURIComponent(callId)}/token`, { method: 'POST' })),
+  putE2ee: (callId: string, envelopes: any[]) =>
+    request(`/calls/${encodeURIComponent(callId)}/e2ee`, { method: 'PUT', body: JSON.stringify({ envelopes }) }),
+  getE2ee: (callId: string) =>
+    request(`/calls/${encodeURIComponent(callId)}/e2ee`, { method: 'POST' }) as Promise<{ callId: string; envelopes: any[] }>,
 };
 
 // Admin APIs

@@ -159,7 +159,7 @@ export function MessageBubble({
 
     try {
       // Шифруем отредактированное сообщение перед отправкой в базу
-      const encryptedEditedContent = await encryptMessageContent(editedContent, sessionCrypto);
+      const encryptedEditedContent = await encryptMessageContent(editedContent, sessionCrypto, message.room_id, message.type);
       
       await messagesAPI.edit(message.id, encryptedEditedContent);
       setIsEditing(false);
@@ -194,7 +194,7 @@ export function MessageBubble({
         favoritesContent = message.content;
       } else {
         // Шифруем текстовый контент перед отправкой в базу
-        favoritesContent = await encryptMessageContent(decryptedContent, sessionCrypto);
+        favoritesContent = await encryptMessageContent(decryptedContent, sessionCrypto, null, message.type);
       }
       
       // Отправляем сообщение в избранное
@@ -228,7 +228,7 @@ export function MessageBubble({
       setEditedContent(fixedContent);
       
       // Шифруем исправленное сообщение перед отправкой в базу
-      const encryptedFixedContent = await encryptMessageContent(fixedContent, sessionCrypto);
+      const encryptedFixedContent = await encryptMessageContent(fixedContent, sessionCrypto, message.room_id, message.type);
       
       // Отправляем исправленное сообщение
       await messagesAPI.edit(message.id, encryptedFixedContent);

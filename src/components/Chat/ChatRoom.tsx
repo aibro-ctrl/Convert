@@ -244,7 +244,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       // Если редактируем сообщение
       if (editingMessageId) {
         // Шифруем отредактированное сообщение
-        const encryptedContent = await encryptMessageContent(content, sessionCrypto);
+        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
         await messagesAPI.edit(editingMessageId, encryptedContent);
         setEditingMessage(null);
         // Обновляем сообщения после редактирования
@@ -260,7 +260,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         encryptedContent = content;
       } else {
         // Шифруем сообщение перед отправкой в базу
-        encryptedContent = await encryptMessageContent(content, sessionCrypto);
+        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
         console.log('SessionCrypto: Message encrypted for database');
       }
       
@@ -1001,6 +1001,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             replyingTo={replyingTo}
             onCancelReply={() => setReplyingTo(null)}
             disabled={!canSend}
+            roomId={room.id}
             editingMessage={editingMessage}
             onCancelEdit={() => setEditingMessage(null)}
           />

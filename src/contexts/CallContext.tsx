@@ -1,14 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Room, RoomEvent, Track, VideoPresets } from '../vendor/livekit-client.mjs';
+import { Room, RoomEvent, Track, VideoPresets, ExternalE2EEKeyProvider, isE2EESupported } from '../vendor/livekit-client.mjs';
 import { callsAPI, BackendCall, BackendCallToken, getApiOrigin } from '../utils/api';
 import { useAuth } from './AuthContext';
 import { toast } from '../components/ui/sonner';
+import { b64urlEncode, decryptCallKey, encryptCallKey } from '../utils/e2ee';
 
 interface ActiveCall {
   call: BackendCall;
   token: BackendCallToken;
   isCaller: boolean;
   title: string;
+  /** Shared media key wrapped per participant device by the caller (null when E2EE is unavailable). */
+  e2eeKey?: string | null;
 }
 
 interface CallContextValue {
@@ -73,7 +76,19 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const result = await callsAPI.start(conversationId, kind);
-      setActive({ call: result.call, token: result.token, isCaller: true, title });
+      let e2eeKey: string | null = null;
+      try {
+        const key = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+        const participantIds = result.call.participants.map((p) => p.userId);
+        const envelopes = await encryptCallKey(participantIds, key);
+        if (envelopes.length > 0) {
+          await callsAPI.putE2ee(result.call.id, envelopes);
+          e2eeKey = key;
+        }
+      } catch (e) {
+        console.warn('Call E2EE: unable to publish wrapped call key', e);
+      }
+      setActive({ call: result.call, token: result.token, isCaller: true, title, e2eeKey });
     } catch (error: any) {
       toast.error(error?.message || 'Не удалось начать звонок');
     }
@@ -82,8 +97,18 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const acceptCall = useCallback(async (call: BackendCall) => {
     try {
       const result = await callsAPI.accept(call.id);
+      let e2eeKey: string | null = null;
+      try {
+        for (let attempt = 0; attempt < 12 && !e2eeKey; attempt++) {
+          const wrapped = await callsAPI.getE2ee(call.id).catch(() => ({ envelopes: [] }));
+          if (wrapped.envelopes?.length) e2eeKey = await decryptCallKey(wrapped.envelopes);
+          if (!e2eeKey) await new Promise((resolve) => setTimeout(resolve, 400));
+        }
+      } catch (e) {
+        console.warn('Call E2EE: unable to obtain wrapped call key', e);
+      }
       setIncoming((prev) => prev.filter((c) => c.id !== call.id));
-      setActive({ call: result.call, token: result.token, isCaller: false, title: call.conversationName || 'Звонок' });
+      setActive({ call: result.call, token: result.token, isCaller: false, title: call.conversationName || 'Звонок', e2eeKey });
     } catch (error: any) {
       toast.error(error?.message || 'Не удалось принять звонок');
       setIncoming((prev) => prev.filter((c) => c.id !== call.id));
@@ -227,117 +252,116 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
 
   useEffect(() => {
     let disposed = false;
+    let room: Room | null = null;
+    let worker: Worker | null = null;
     endedRef.current = false;
-    // 720p capture with simulcast layers: full-screen tiles get the sharp layer, weak networks drop to 360p.
-    const room = new Room({
-      adaptiveStream: true,
-      dynacast: true,
-      videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
-      publishDefaults: {
-        simulcast: true,
-        videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
-        videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
-      },
-    });
-    roomRef.current = room;
-    const bump = () => {
-      if (!disposed) forceRender();
-    };
-    const finish = () => {
-      if (endedRef.current || disposed) return;
-      endedRef.current = true;
-      onEndedRef.current();
-    };
 
-    const refreshDevices = async () => {
-      try {
-        const cams = await Room.getLocalDevices('videoinput');
-        const mics = await Room.getLocalDevices('audioinput');
-        const outs = await Room.getLocalDevices('audiooutput').catch(() => [] as MediaDeviceInfo[]);
-        if (disposed) return;
-        setCameras(cams);
-        setMicrophones(mics);
-        setSpeakers(outs);
-      } catch {
-        // device enumeration can fail without permissions; controls remain usable
-      }
-    };
-
-    room
-      .on(RoomEvent.Connected, async () => {
-        if (disposed) return;
-        setStatus('Подключено');
-        bump();
+    const buildRoom = async () => {
+      let e2ee: any = undefined;
+      if (active.e2eeKey && isE2EESupported()) {
         try {
-          await room.localParticipant.setMicrophoneEnabled(true);
-          setMicOn(true);
-        } catch (e: any) {
-          setMicOn(false);
-          setError('Нет доступа к микрофону. Разрешите использование микрофона в настройках браузера.');
+          const keyProvider = new ExternalE2EEKeyProvider();
+          await keyProvider.setKey(active.e2eeKey);
+          worker = new Worker('/livekit-e2ee-worker.js');
+          e2ee = { keyProvider, worker };
+        } catch (e) {
+          console.warn('Call E2EE: worker initialization failed, continuing without media encryption', e);
+          e2ee = undefined;
         }
-        if (isVideo) {
-          try {
-            await room.localParticipant.setCameraEnabled(true);
-            setCamOn(true);
-            // Some embedded Chromium builds create a live camera track but never deliver frames.
-            // Detect that and offer to continue the same call in a regular browser window.
-            window.setTimeout(() => {
-              if (disposed) return;
-              const preview = document.querySelector('.cv-call__tile.is-mirror video') as HTMLVideoElement | null;
-              if (preview && preview.videoWidth === 0) setCameraNoFrames(true);
-            }, 4500);
-          } catch (e: any) {
-            setCamOn(false);
-            setError('Нет доступа к камере. Разрешите использование камеры в настройках браузера.');
-          }
-        }
-        await refreshDevices();
-        bump();
-      })
-      .on(RoomEvent.Reconnecting, () => setStatus('Переподключение…'))
-      .on(RoomEvent.Reconnected, () => setStatus('Подключено'))
-      .on(RoomEvent.Disconnected, () => {
-        setStatus('Звонок завершён');
-        // When the call is handed off to a regular browser tab, this local room is closed on purpose:
-        // keep the backend call alive for the new tab instead of ending it for everyone.
-        if (handedOffRef.current) return;
-        finish();
-      })
-      .on(RoomEvent.ParticipantConnected, bump)
-      .on(RoomEvent.ParticipantDisconnected, bump)
-      .on(RoomEvent.TrackSubscribed, bump)
-      .on(RoomEvent.TrackUnsubscribed, bump)
-      .on(RoomEvent.LocalTrackPublished, bump)
-      .on(RoomEvent.LocalTrackUnpublished, bump)
-      .on(RoomEvent.ActiveSpeakersChanged, bump)
-      .on(RoomEvent.MediaDevicesChanged, () => {
-        refreshDevices();
-        bump();
+      }
+      if (disposed) return;
+      // 720p capture with simulcast layers: full-screen tiles get the sharp layer, weak networks drop to 360p.
+      const r = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
+        publishDefaults: {
+          simulcast: true,
+          videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
+          videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
+        },
+        ...(e2ee ? { e2ee } : {}),
       });
-
-    (async () => {
+      room = r;
+      roomRef.current = r;
+      const bump = () => { if (!disposed) forceRender(); };
+      const finish = () => {
+        if (endedRef.current || disposed) return;
+        endedRef.current = true;
+        onEndedRef.current();
+      };
+      const refreshDevices = async () => {
+        try {
+          const cams = await Room.getLocalDevices('videoinput');
+          const mics = await Room.getLocalDevices('audioinput');
+          const outs = await Room.getLocalDevices('audiooutput').catch(() => [] as MediaDeviceInfo[]);
+          if (disposed) return;
+          setCameras(cams); setMicrophones(mics); setSpeakers(outs);
+        } catch { /* device enumeration can fail without permissions */ }
+      };
+      r
+        .on(RoomEvent.Connected, async () => {
+          if (disposed) return;
+          setStatus('Подключено');
+          bump();
+          try {
+            await r.localParticipant.setMicrophoneEnabled(true);
+            setMicOn(true);
+          } catch (e: any) {
+            setMicOn(false);
+            setError('Нет доступа к микрофону. Разрешите использование микрофона в настройках браузера.');
+          }
+          if (isVideo) {
+            try {
+              await r.localParticipant.setCameraEnabled(true);
+              setCamOn(true);
+              window.setTimeout(() => {
+                if (disposed) return;
+                const preview = document.querySelector('.cv-call__tile.is-mirror video') as HTMLVideoElement | null;
+                if (preview && preview.videoWidth === 0) setCameraNoFrames(true);
+              }, 4500);
+            } catch (e: any) {
+              setCamOn(false);
+              setError('Нет доступа к камере. Разрешите использование камеры в настройках браузера.');
+            }
+          }
+          await refreshDevices();
+          bump();
+        })
+        .on(RoomEvent.Reconnecting, () => setStatus('Переподключение…'))
+        .on(RoomEvent.Reconnected, () => setStatus('Подключено'))
+        .on(RoomEvent.Disconnected, () => {
+          setStatus('Звонок завершён');
+          if (handedOffRef.current) return;
+          finish();
+        })
+        .on(RoomEvent.ParticipantConnected, bump)
+        .on(RoomEvent.ParticipantDisconnected, bump)
+        .on(RoomEvent.TrackSubscribed, bump)
+        .on(RoomEvent.TrackUnsubscribed, bump)
+        .on(RoomEvent.LocalTrackPublished, bump)
+        .on(RoomEvent.LocalTrackUnpublished, bump)
+        .on(RoomEvent.ActiveSpeakersChanged, bump)
+        .on(RoomEvent.MediaDevicesChanged, () => { refreshDevices(); bump(); });
       try {
-        await room.connect(active.token.livekitUrl, active.token.token);
+        await r.connect(active.token.livekitUrl, active.token.token);
       } catch (e: any) {
         if (!disposed) {
           setError(`Не удалось подключиться к звонку: ${e?.message || 'неизвестная ошибка'}`);
           setStatus('Ошибка подключения');
         }
       }
-    })();
+    };
+    void buildRoom();
 
     return () => {
       disposed = true;
-      room.removeAllListeners();
-      try {
-        room.disconnect();
-      } catch {
-        // ignore
-      }
+      try { room?.removeAllListeners(); room?.disconnect(); } catch { /* ignore */ }
+      try { worker?.terminate(); } catch { /* ignore */ }
       roomRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active.call.id, active.token.token]);
+  }, [active.call.id, active.token.token, active.e2eeKey]);
 
   const toggleMic = async () => {
     const room = roomRef.current;
@@ -418,7 +442,7 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
     });
   }
 
-  const callPageUrl = `${getApiOrigin()}/call#url=${encodeURIComponent(active.token.livekitUrl)}&token=${encodeURIComponent(active.token.token)}&kind=${encodeURIComponent(active.call.kind)}&title=${encodeURIComponent(active.title)}`;
+  const callPageUrl = `${getApiOrigin()}/call#url=${encodeURIComponent(active.token.livekitUrl)}&token=${encodeURIComponent(active.token.token)}&kind=${encodeURIComponent(active.call.kind)}&title=${encodeURIComponent(active.title)}${active.e2eeKey ? `&e2eeKey=${encodeURIComponent(active.e2eeKey)}` : ''}`;
   const openInRegularBrowser = () => {
     handedOffRef.current = true;
     try { void navigator.clipboard?.writeText(callPageUrl).catch(() => {}); } catch { /* clipboard may be unavailable */ }

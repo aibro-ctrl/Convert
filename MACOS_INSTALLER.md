@@ -1,6 +1,6 @@
 # macOS Installer — установка узла Convert Mesh
 
-> **Статус: не реализовано как отдельный установщик.** Backend Convert требует Supabase Auth/Storage и PostgreSQL; нативное развёртывание на macOS без Docker не поддерживается. Для локального узла на Mac используйте Linux-установщик (`deployment/install.sh`) в виртуальной машине Linux (Docker Desktop/UTM) либо удалённый VPS. Приватный ключ узла Ed25519 хранится только внутри узла (`MESH_IDENTITY_FILE`, том `convert_mesh_data`). Код launchd-установщика не создан.
+> **Статус: установщик через Lima реализован; требуется проверка на macOS.** `installer/macos/install.sh` проверяет macOS, устанавливает/запускает Lima VM `convert-node` (шаблон Docker, 4 CPU/6 GiB/30 GiB), копирует репозиторий в ВМ и печатает команду запуска `deployment/install.sh` (или запускает её с флагом `--run`). Нативное развёртывание без Linux-ВМ и launchd-юниты не реализованы; приватный ключ узла Ed25519 хранится внутри ВМ (`MESH_IDENTITY_FILE`, том `convert_mesh_data`).
 
 ## Особенности платформы
 

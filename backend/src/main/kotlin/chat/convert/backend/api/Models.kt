@@ -332,3 +332,15 @@ data class AdminMeshResponse(
     val outboxFailed: Int,
     val inboxCount: Int,
 )
+
+@Serializable data class CallE2eeEnvelopeDto(
+    val userId: String,
+    val deviceId: Int,
+    val epk: String,
+    val spkId: Int,
+    val opkId: Int? = null,
+    val iv: String,
+    val ct: String,
+)
+@Serializable data class CallE2eeBody(val envelopes: List<CallE2eeEnvelopeDto> = emptyList())
+@Serializable data class CallE2eeResponse(val callId: String, val envelopes: List<CallE2eeEnvelopeDto> = emptyList())

@@ -1,6 +1,6 @@
 # Windows Node — установка и служба Convert Mesh
 
-> **Статус: проектирование; автоматизированный установщик серверной службы не реализован.** Клиент Convert для Windows собирается (MSI/EXE/portable ZIP) и устанавливается как GUI-приложение. Серверный узел Convert Mesh можно развернуть на Linux VPS через `deployment/install.sh` или в Linux-ВМ/WSL2 с Docker; встроенная служба `ConvertMeshNode` для Windows и `ConvertServerInstaller.exe` не созданы.
+> **Статус: служба Windows-узла реализована скриптами WinSW; требуется проверка на реальной Windows.** Файлы: `installer/windows/service/{ConvertMeshNode.xml,run-node.ps1}`, `installer/windows/{install-node-service.ps1,update-node-service.ps1,uninstall-node-service.ps1}`. Требования: JDK 21, WinSW v3, backend-дистрибутив (`gradlew :backend:installDist`), внешние PostgreSQL/Supabase/LiveKit (задаются в `C:\ProgramData\ConvertMesh\node.env`). Служба запускается автоматически, recovery 5/30/60 с, сброс счётчика через 24 ч; идентичность Ed25519 хранится в `data\node-identity.json` с ACL только SYSTEM/Administrators. GUI-интеграция «мессенджер + серверный узел» в один установщик не реализована.
 
 ## Режимы установщика ConvertSetup.exe
 

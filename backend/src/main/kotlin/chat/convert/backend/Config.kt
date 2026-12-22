@@ -51,6 +51,14 @@ data class AppConfig(
      * and protected from demotion, bans, mutes and deletion.
      */
     val superadminUsername: String? = null,
+    // ---- Optional native push providers (empty = disabled, app still builds and works without owner keys) ----
+    val fcmServiceAccountJson: String = "",
+    val fcmProjectId: String = "",
+    val apnsKeyId: String = "",
+    val apnsTeamId: String = "",
+    val apnsPrivateKey: String = "",
+    val apnsBundleId: String = "",
+    val apnsUseSandbox: Boolean = true,
 ) {
     companion object {
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
@@ -96,6 +104,23 @@ data class AppConfig(
                 meshAllowlist = value("MESH_ALLOWLIST").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
                 meshTrustAnchors = value("MESH_TRUST_ANCHORS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
                 superadminUsername = value("SUPERADMIN_USERNAME").trim().lowercase().takeIf { it.isNotBlank() },
+                fcmServiceAccountJson = run {
+                    val raw = value("FCM_SERVICE_ACCOUNT_JSON")
+                    if (raw.isNotBlank()) raw else value("FCM_SERVICE_ACCOUNT_FILE").takeIf { it.isNotBlank() }?.let { path ->
+                        runCatching { java.nio.file.Files.readString(java.nio.file.Paths.get(path)) }.getOrDefault("")
+                    }.orEmpty()
+                },
+                fcmProjectId = value("FCM_PROJECT_ID"),
+                apnsKeyId = value("APNS_KEY_ID"),
+                apnsTeamId = value("APNS_TEAM_ID"),
+                apnsPrivateKey = run {
+                    val raw = value("APNS_PRIVATE_KEY").replace("\\n", "\n")
+                    if (raw.isNotBlank()) raw else value("APNS_PRIVATE_KEY_FILE").takeIf { it.isNotBlank() }?.let { path ->
+                        runCatching { java.nio.file.Files.readString(java.nio.file.Paths.get(path)) }.getOrDefault("")
+                    }.orEmpty()
+                },
+                apnsBundleId = value("APNS_BUNDLE_ID"),
+                apnsUseSandbox = value("APNS_USE_SANDBOX", "true").toBoolean(),
             )
         }
     }

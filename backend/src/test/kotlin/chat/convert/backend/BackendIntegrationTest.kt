@@ -198,6 +198,7 @@ class BackendIntegrationTest {
         assertEquals(HttpStatusCode.OK, callPage.status)
         assertTrue(callPage.bodyAsText().contains("livekit-client.esm.mjs"))
         assertEquals(HttpStatusCode.OK, client.get("/call/livekit-client.esm.mjs").status)
+        assertEquals(HttpStatusCode.OK, client.get("/call/livekit-e2ee-worker.js").status)
 
         val suffix = UUID.randomUUID().toString().take(8)
         val admin = client.register(client, "admin-$suffix@example.com", "admin_$suffix")
@@ -457,6 +458,65 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    fun `call e2ee key envelopes are relayed only to their recipient devices`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val alice = client.register(client, "callk-alice-$suffix@example.com", "callk_alice_$suffix")
+        val bob = client.register(client, "callk-bob-$suffix@example.com", "callk_bob_$suffix")
+        val outsider = client.register(client, "callk-eve-$suffix@example.com", "callk_eve_$suffix")
+        val convResp = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"direct","memberId":"${bob.user.id}"}""")
+        }
+        assertEquals(HttpStatusCode.Created, convResp.status, convResp.bodyAsText())
+        val convId = convResp.decode<JsonObject>()["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val started = client.post("/api/v1/conversations/$convId/calls") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"kind":"audio"}""")
+        }.decode<CallStartResponse>()
+        val accepted = client.post("/api/v1/calls/${started.call.id}/accept") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }
+        assertEquals(HttpStatusCode.OK, accepted.status, accepted.bodyAsText())
+
+        fun envelope(userId: String, deviceId: Int) =
+            """{"userId":"$userId","deviceId":$deviceId,"epk":"ZXBrZXBocmVrZXBocmVrZXBocmVr","spkId":1,"opkId":2,"iv":"aW52aXZhdml2","ct":"Y2lwaGVydGV4dGNpcGhlcnRleHQ="}"""
+        val publish = client.put("/api/v1/calls/${started.call.id}/e2ee") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"envelopes":[${envelope(alice.user.id, 1)},${envelope(bob.user.id, 1)},${envelope(bob.user.id, 2)}]}""")
+        }
+        assertEquals(HttpStatusCode.OK, publish.status, publish.bodyAsText())
+        // Only the starter may publish.
+        val bobPublish = client.put("/api/v1/calls/${started.call.id}/e2ee") {
+            header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"envelopes":[${envelope(bob.user.id, 1)}]}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, bobPublish.status)
+        // Each participant reads only envelopes addressed to own user id; ciphertext is opaque.
+        val bobKeys = client.post("/api/v1/calls/${started.call.id}/e2ee") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.bodyAsText()
+        assertTrue(bobKeys.contains(bob.user.id))
+        assertFalse(bobKeys.contains(alice.user.id))
+        assertTrue(bobKeys.contains("\"deviceId\":2"))
+        val aliceKeys = client.post("/api/v1/calls/${started.call.id}/e2ee") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.bodyAsText()
+        assertTrue(aliceKeys.contains(alice.user.id))
+        assertFalse(aliceKeys.contains(bob.user.id))
+        assertEquals(HttpStatusCode.Forbidden, client.post("/api/v1/calls/${started.call.id}/e2ee") { header(HttpHeaders.Authorization, "Bearer ${outsider.accessToken}") }.status)
+        val badRecipient = client.put("/api/v1/calls/${started.call.id}/e2ee") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"envelopes":[${envelope(outsider.user.id, 1)}]}""")
+        }
+        assertEquals(HttpStatusCode.Forbidden, badRecipient.status)
+        db.tx { c -> c.exec("delete from auth.users where id::text in (?, ?, ?)", alice.user.id, bob.user.id, outsider.user.id) }
     }
 
     @Test

@@ -87,13 +87,14 @@
   window.addEventListener('scroll', () => { if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0); }, { passive: true });
 </script>
 <script type="module">
-import { Room, RoomEvent, Track, VideoPresets } from '/call/livekit-client.esm.mjs';
+import { Room, RoomEvent, Track, VideoPresets, ExternalE2EEKeyProvider, isE2EESupported } from '/call/livekit-client.esm.mjs';
 
 const params = new URLSearchParams(location.hash.slice(1));
 const url = params.get('url') || '';
 const token = params.get('token') || '';
 const kind = params.get('kind') || 'audio';
 const title = params.get('title') || 'Звонок Convert';
+const e2eeKey = params.get('e2eeKey') || '';
 const isVideo = kind === 'video';
 
 const $ = (id) => document.getElementById(id);
@@ -244,6 +245,16 @@ async function connect() {
   if (!url || !token) { showError('Не переданы параметры подключения к звонку.'); return; }
   // 360p keeps Android WebView camera capture reliable (720p made some devices open an auxiliary camera and fail).
   // 720p capture + simulcast: the main tile subscribes to the sharp layer, slow networks fall back to 360p.
+  let e2ee;
+  if (e2eeKey && isE2EESupported()) {
+    try {
+      const keyProvider = new ExternalE2EEKeyProvider();
+      await keyProvider.setKey(e2eeKey);
+      e2ee = { keyProvider, worker: new Worker('/call/livekit-e2ee-worker.js') };
+    } catch (e) {
+      console.warn('Call E2EE unavailable', e);
+    }
+  }
   room = new Room({
     adaptiveStream: true,
     dynacast: true,
@@ -253,6 +264,7 @@ async function connect() {
       videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
       videoEncoding: { maxBitrate: 1_800_000, maxFramerate: 30 },
     },
+    ...(e2ee ? { e2ee } : {}),
   });
   room.on(RoomEvent.Connected, () => {
     setStatus('Подключено', true);

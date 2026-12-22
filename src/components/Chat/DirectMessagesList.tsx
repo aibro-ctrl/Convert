@@ -432,7 +432,7 @@ export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
                             }
                             
                             // Если контент все еще выглядит как зашифрованный JSON, пытаемся расшифровать на лету
-                            if (content && content.trim().startsWith('{') && content.includes('"version"') && content.includes('"ciphertext"')) {
+                            if (content && content.trim().startsWith('{') && ((content.includes('"version"') && content.includes('"ciphertext"')) || content.includes('convert.e2ee.v1'))) {
                               // Это зашифрованное сообщение, но расшифровка еще не произошла
                               // Показываем оригинал (лучше чем заглушка) - расшифровка произойдет при следующем обновлении
                               content = dm.last_message.content;

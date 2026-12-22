@@ -29,6 +29,12 @@ jobs:
         env:
           CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'http://localhost:8080' }}
         run: .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe :composeApp:createDistributable --console=plain
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build ConvertServerInstaller.exe
+        shell: pwsh
+        run: dotnet publish installer/windows/ConvertServerInstaller -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist-server-installer
       - name: Collect installers and checksums
         shell: pwsh
         run: |
@@ -37,6 +43,7 @@ jobs:
           $files = Get-ChildItem -Path composeApp\build\compose\binaries -Recurse -Include *.msi,*.exe
           if (-not $files) { throw 'No Windows installers were produced' }
           foreach ($file in $files) { Copy-Item $file.FullName -Destination dist-windows -Force }
+          if (Test-Path 'dist-server-installer\ConvertServerInstaller.exe') { Copy-Item 'dist-server-installer\ConvertServerInstaller.exe' -Destination dist-windows -Force }
           $portable = 'composeApp\build\compose\binaries\main\app\Convert'
           if (Test-Path $portable) {
             Compress-Archive -Path $portable -DestinationPath 'dist-windows\Convert-2.0.0-windows-portable.zip' -Force
@@ -64,7 +71,7 @@ jobs:
           body: |
             Автоматическая сборка Windows-установщиков из коммита `${{ github.sha }}`.
 
-            В релизе: MSI и EXE установщики Convert для Windows, портативная сборка `Convert-2.0.0-windows-portable.zip` и файл `SHA256SUMS.txt`.
+            В релизе: MSI и EXE установщики Convert для Windows, портативная сборка `Convert-2.0.0-windows-portable.zip`, `ConvertServerInstaller.exe` (SSH-развёртывание узла на VPS) и файл `SHA256SUMS.txt`.
             Установщик не подписан сертификатом — Windows SmartScreen может показать предупреждение.
 
             Исправлена ошибка Java при запуске: в упакованный runtime теперь входят все модули JDK
@@ -72,9 +79,7 @@ jobs:
             Приложение запускается как GUI-процесс без консольного окна. Если EXE-установщик
             запускает приложение после установки, используйте MSI или портативный ZIP.
 
-            Это установщик приложения Convert Desktop. Расширенный установщик
-            «мессенджер + серверный узел Convert Mesh» и ConvertServerInstaller.exe будут
-            добавлены отдельными сборками после их реализации.
+            Отдельная служба Windows-узла устанавливается скриптами `installer/windows/install-node-service.ps1` (WinSW + JDK 21).
           files: dist-windows/*
       - name: Remove old Windows pre-releases
         shell: pwsh

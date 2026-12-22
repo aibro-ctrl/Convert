@@ -17,6 +17,7 @@ import { decryptMessageContent } from '../../utils/messageEncryption';
 import { usersAPI, User } from '../../utils/api';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { fixMediaUrl } from '../../utils/urlFix';
+import { uploadForConversation } from '../../utils/e2ee';
 import { previewOf } from '../../utils/messagePreview';
 
 interface MessageInputProps {
@@ -26,9 +27,10 @@ interface MessageInputProps {
   disabled?: boolean;
   editingMessage?: Message | null;
   onCancelEdit?: () => void;
+  roomId?: string | null;
 }
 
-export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit }: MessageInputProps) {
+export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit, roomId }: MessageInputProps) {
   const { prefs: uiPrefs } = useUiPreferences();
   const [content, setContent] = useState('');
   const sessionCrypto = useSessionCrypto();
@@ -376,7 +378,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
 
           // Загружаем в Supabase Storage
           setUploadProgress({ show: true, message: 'Загрузка изображения...' });
-          const { url } = await storageAPI.uploadFile(compressedFile);
+          const { url } = await uploadForConversation(compressedFile, roomId);
 
           // Отправляем изображение
           onSend(`![image](${url})`, 'text', replyingTo?.id);
@@ -466,7 +468,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           
           // Загружаем в Supabase Storage
           setUploadProgress({ show: true, message: 'Загрузка голосового сообщения...' });
-          const { url } = await storageAPI.uploadFile(audioFile);
+          const { url } = await uploadForConversation(audioFile, roomId);
           
           // Отправляем голосовое сообщение
           onSend(url, 'voice', replyingTo?.id);
@@ -656,7 +658,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           
           // Загружаем в Supabase Storage
           setUploadProgress({ show: true, message: 'Загрузка видео...' });
-          const { url } = await storageAPI.uploadFile(videoFile);
+          const { url } = await uploadForConversation(videoFile, roomId);
           
           // Отправляем видеосообщение-кружок
           onSend(url, 'video_note', replyingTo?.id);
@@ -966,7 +968,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           const compressedFile = await compressImage(photoFile);
           
           setUploadProgress({ show: true, message: 'Загрузка фото...' });
-          const { url } = await storageAPI.uploadFile(compressedFile);
+          const { url } = await uploadForConversation(compressedFile, roomId);
           
           onSend(`![image](${url})`, 'text', replyingTo?.id);
           setUploadProgress({ show: false, message: '' });
@@ -1032,7 +1034,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
 
       // Загружаем файл в Supabase Storage
       setUploadProgress({ show: true, message: 'Загрузка файла...' });
-      const { url } = await storageAPI.uploadFile(processedFile);
+      const { url } = await uploadForConversation(processedFile, roomId);
 
       // Определяем тип сообщения и отправляем
       let messageType: Message['type'] = 'text';
