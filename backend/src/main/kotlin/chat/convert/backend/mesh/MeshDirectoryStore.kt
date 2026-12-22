@@ -52,10 +52,11 @@ class PgMeshDirectoryStore(private val db: Db) : MeshDirectoryStore {
         } else {
             c.exec(
                 """update mesh_servers set record_json = ?::jsonb, health_json = coalesce(?::jsonb, health_json),
-                       source = ?, updated_at = now(), last_seen_at = coalesce(?::timestamptz, last_seen_at), last_error = ?
+                       source = ?, updated_at = now(), last_seen_at = coalesce(?::timestamptz, last_seen_at),
+                       observed_status = ?, observed_at = ?::timestamptz, latency_ms = coalesce(?, latency_ms), last_error = ?
                    where server_id = ?""",
                 meshJson.encodeToString(record), entry.health?.let { meshJson.encodeToString(it) },
-                entry.source, entry.lastSeenAt, entry.lastError, record.serverId,
+                entry.source, entry.lastSeenAt, entry.observedStatus, entry.observedAt, entry.latencyMs, entry.lastError, record.serverId,
             )
             MeshUpsertResult.UPDATED
         }

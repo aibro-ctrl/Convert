@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import chat.convert.shared.model.*
 import chat.convert.shared.network.ConvertApi
+import chat.convert.shared.network.TotpSetupResponse
 import chat.convert.shared.network.RealtimeClient
 import chat.convert.shared.network.createPlatformHttpClient
 import chat.convert.shared.validation.Validation
@@ -135,7 +136,7 @@ private fun AppContent(controller: AppController) {
     }
 }
 
-private enum class AuthMode { Login, Register, Recover }
+private enum class AuthMode { Login, Register, Recover, Reset }
 
 private fun passwordScore(value: String): Pair<Int, String> {
     var score = 0
@@ -270,6 +271,12 @@ private fun AuthScreen(controller: AppController) {
     var localError by remember { mutableStateOf<String?>(null) }
     var sentEmail by remember { mutableStateOf<String?>(null) }
     var recoverSent by remember { mutableStateOf(false) }
+    var totpCode by remember { mutableStateOf("") }
+    var qrMode by remember { mutableStateOf(false) }
+    var resetToken by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var newPasswordConfirm by remember { mutableStateOf("") }
+    var resetDone by remember { mutableStateOf(false) }
     var usernameState by remember { mutableStateOf("idle") }
     var showServer by remember { mutableStateOf(false) }
     var showServerAdvanced by remember { mutableStateOf(false) }
@@ -279,6 +286,8 @@ private fun AuthScreen(controller: AppController) {
     var directoryInput by remember { mutableStateOf(mesh.customDirectoryUrl.orEmpty()) }
     LaunchedEffect(mesh.customDirectoryUrl) { directoryInput = mesh.customDirectoryUrl.orEmpty() }
     val error by controller.authError.collectAsState()
+    val totpRequired by controller.totpRequired.collectAsState()
+    val qrLoginState by controller.qrLogin.collectAsState()
     val colors = convertColors
     val usernameRegex = remember { Regex("^[A-Za-z0-9_.-]{3,32}$") }
     val emailValid = remember(email) { Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim()) }
@@ -307,6 +316,14 @@ private fun AuthScreen(controller: AppController) {
         localError = null
         controller.clearAuthError()
         recoverSent = false
+        resetDone = false
+        if (mode != AuthMode.Login) {
+            qrMode = false
+            controller.cancelQrLogin()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { controller.cancelQrLogin() }
     }
 
     Box(Modifier.fillMaxSize().background(colors.canvas)) {
@@ -371,7 +388,7 @@ private fun AuthScreen(controller: AppController) {
                             }, modifier = Modifier.fillMaxWidth())
                         }
                     } else {
-                        if (mode != AuthMode.Recover) {
+                        if (mode != AuthMode.Recover && mode != AuthMode.Reset) {
                             AuthTabs(mode) { selected ->
                                 mode = selected
                                 localError = null
@@ -382,28 +399,65 @@ private fun AuthScreen(controller: AppController) {
 
                         when (mode) {
                             AuthMode.Login -> {
-                                Text("Добро пожаловать!", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                                Text("Войдите в свой аккаунт, чтобы продолжить", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                                AuthField(identifier, { identifier = it; localError = null }, "Email или имя пользователя", leadingIcon = { Icon(Icons.Default.Email, null, tint = colors.textTertiary) }, keyboardType = KeyboardType.Email, enabled = !loading)
-                                AuthField(password, { password = it; localError = null }, "Пароль", isPassword = true, enabled = !loading)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = { email = if (identifier.contains('@')) identifier.trim() else ""; mode = AuthMode.Recover }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                        Text("Забыли пароль?", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                if (qrMode) {
+                                    Text("Вход по QR-коду", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                    Text("Откройте Convert на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    val qr = qrLoginState.start
+                                    val qrBitmap = remember(qr?.qrPngBase64) {
+                                        qr?.qrPngBase64?.takeIf { it.isNotBlank() }?.let { runCatching { decodeImageBitmap(chat.convert.shared.e2ee.E2eeB64.decode(it)) }.getOrNull() }
                                     }
-                                }
-                                GradientButton(
-                                    text = "Войти",
-                                    onClick = {
-                                        if (identifier.isBlank() || password.isBlank()) localError = "Введите email или имя пользователя и пароль"
-                                        else { localError = null; controller.login(identifier.trim(), password) }
-                                    },
-                                    enabled = !loading, loading = loading, modifier = Modifier.fillMaxWidth(),
-                                    icon = { Icon(Icons.Default.ArrowForward, null, tint = colors.onAccent, modifier = Modifier.size(18.dp)) },
-                                )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Нет аккаунта?", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                                    TextButton(onClick = { mode = AuthMode.Register; password = ""; confirm = ""; touched = false; localError = null }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                        Text("Зарегистрируйтесь", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(colors.surfaceAlt), contentAlignment = Alignment.Center) {
+                                        when {
+                                            qrLoginState.approved -> Text("Вход подтверждён…", color = colors.success, fontWeight = FontWeight.SemiBold)
+                                            qrBitmap != null -> Image(bitmap = qrBitmap, contentDescription = "QR-код для входа", modifier = Modifier.fillMaxSize().padding(10.dp))
+                                            qrLoginState.error != null -> Text(qrLoginState.error!!, color = colors.danger, modifier = Modifier.padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                            else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                CircularProgressIndicator(Modifier.size(28.dp), color = colors.accent)
+                                                Text("Получаем QR-код…", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                    if (qr != null && !qrLoginState.approved) {
+                                        Text("Ждём подтверждения на телефоне… Код действует ${qr.expiresIn.coerceAtLeast(1)} сек.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { controller.startQrLogin() }, enabled = !qrLoginState.loading, modifier = Modifier.weight(1f)) { Text("Обновить QR") }
+                                        TextButton(onClick = { qrMode = false; controller.cancelQrLogin() }, modifier = Modifier.weight(1f)) { Text("Войти паролем") }
+                                    }
+                                } else {
+                                    Text("Добро пожаловать!", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                    Text("Войдите в свой аккаунт, чтобы продолжить", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                    AuthField(identifier, { identifier = it; localError = null }, "Email или имя пользователя", leadingIcon = { Icon(Icons.Default.Email, null, tint = colors.textTertiary) }, keyboardType = KeyboardType.Email, enabled = !loading)
+                                    AuthField(password, { password = it; localError = null }, "Пароль", isPassword = true, enabled = !loading)
+                                    if (totpRequired) {
+                                        AuthField(totpCode, { totpCode = it.filter { ch -> ch.isDigit() }.take(6); localError = null }, "Код из приложения-аутентификатора", leadingIcon = { Icon(Icons.Default.Lock, null, tint = colors.textTertiary) }, keyboardType = KeyboardType.Number, enabled = !loading)
+                                        Text("Введите 6-значный код из Google Authenticator или другого TOTP-приложения.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = { email = if (identifier.contains('@')) identifier.trim() else ""; mode = AuthMode.Recover }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                            Text("Забыли пароль?", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        }
+                                    }
+                                    GradientButton(
+                                        text = "Войти",
+                                        onClick = {
+                                            if (identifier.isBlank() || password.isBlank()) localError = "Введите email или имя пользователя и пароль"
+                                            else if (totpRequired && totpCode.length != 6) localError = "Введите 6-значный код подтверждения"
+                                            else { localError = null; controller.login(identifier.trim(), password, if (totpRequired) totpCode else null) }
+                                        },
+                                        enabled = !loading, loading = loading, modifier = Modifier.fillMaxWidth(),
+                                        icon = { Icon(Icons.Default.ArrowForward, null, tint = colors.onAccent, modifier = Modifier.size(18.dp)) },
+                                    )
+                                    OutlinedButton(
+                                        onClick = { qrMode = true; totpCode = ""; localError = null; controller.startQrLogin() },
+                                        enabled = !loading,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Icon(Icons.Default.QrCode2, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Войти по QR-коду") }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Нет аккаунта?", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                        TextButton(onClick = { mode = AuthMode.Register; password = ""; confirm = ""; touched = false; localError = null }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                            Text("Зарегистрируйтесь", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        }
                                     }
                                 }
                             }
@@ -485,7 +539,8 @@ private fun AuthScreen(controller: AppController) {
                                         Spacer(Modifier.height(8.dp))
                                         Text("Если аккаунт с адресом ${email.trim()} существует, мы отправили на него ссылку для сброса пароля.", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                         Spacer(Modifier.height(16.dp))
-                                        GradientButton("Вернуться ко входу", onClick = { mode = AuthMode.Login; recoverSent = false }, modifier = Modifier.fillMaxWidth())
+                                        GradientButton("Ввести код из письма", onClick = { resetToken = ""; newPassword = ""; newPasswordConfirm = ""; resetDone = false; mode = AuthMode.Reset }, modifier = Modifier.fillMaxWidth())
+                                        TextButton(onClick = { mode = AuthMode.Login; recoverSent = false }) { Text("Вернуться ко входу", color = colors.textSecondary) }
                                     }
                                 } else {
                                     TextButton(onClick = { mode = AuthMode.Login }, contentPadding = PaddingValues(horizontal = 0.dp)) {
@@ -500,6 +555,45 @@ private fun AuthScreen(controller: AppController) {
                                         if (!emailValid) localError = "Введите корректный email"
                                         else { localError = null; controller.recover(email.trim()) { recoverSent = true } }
                                     }, enabled = !loading && email.isNotBlank(), loading = loading, modifier = Modifier.fillMaxWidth())
+                                    TextButton(onClick = { resetToken = ""; newPassword = ""; newPasswordConfirm = ""; resetDone = false; mode = AuthMode.Reset }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                        Text("Уже есть код или ссылка для сброса", color = colors.accent, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+
+                            AuthMode.Reset -> {
+                                if (resetDone) {
+                                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Box(Modifier.size(76.dp).clip(RoundedCornerShape(26.dp)).background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))), contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Default.CheckCircle, null, tint = colors.onAccent, modifier = Modifier.size(34.dp))
+                                        }
+                                        Spacer(Modifier.height(16.dp))
+                                        Text("Пароль изменён", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("Теперь войдите с новым паролем.", style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                        Spacer(Modifier.height(16.dp))
+                                        GradientButton("Ко входу", onClick = { mode = AuthMode.Login; password = ""; totpCode = "" }, modifier = Modifier.fillMaxWidth())
+                                    }
+                                } else {
+                                    TextButton(onClick = { mode = AuthMode.Login }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Назад ко входу", color = colors.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text("Новый пароль", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, modifier = Modifier.fillMaxWidth())
+                                    Text("Вставьте код из письма или ссылки восстановления и придумайте новый пароль.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                    AuthField(resetToken, { resetToken = it.trim(); localError = null }, "Код восстановления", leadingIcon = { Icon(Icons.Default.Key, null, tint = colors.textTertiary) }, enabled = !loading)
+                                    AuthField(newPassword, { newPassword = it; localError = null }, "Новый пароль (минимум 8 символов)", isPassword = true, enabled = !loading, error = if (newPassword.isNotEmpty() && newPassword.length < 8) "Пароль должен быть не короче 8 символов" else null)
+                                    AuthField(newPasswordConfirm, { newPasswordConfirm = it; localError = null }, "Повторите новый пароль", isPassword = true, enabled = !loading, error = if (newPasswordConfirm.isNotEmpty() && newPasswordConfirm != newPassword) "Пароли не совпадают" else null)
+                                    GradientButton("Сохранить новый пароль", onClick = {
+                                        localError = when {
+                                            resetToken.isBlank() -> "Вставьте код восстановления"
+                                            newPassword.length < 8 -> "Пароль должен быть не короче 8 символов"
+                                            newPassword != newPasswordConfirm -> "Пароли не совпадают"
+                                            else -> null
+                                        }
+                                        if (localError == null) controller.resetPassword(resetToken, newPassword) { resetDone = true }
+                                    }, enabled = !loading && resetToken.isNotBlank() && newPassword.length >= 8 && newPasswordConfirm.isNotEmpty(), loading = loading, modifier = Modifier.fillMaxWidth())
                                 }
                             }
                         }
@@ -2229,6 +2323,17 @@ private fun ProfilePane(controller: AppController, user: User) {
     var statusText by remember(user.id) { mutableStateOf(user.statusText ?: "") }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
+    var newPasswordConfirm by remember { mutableStateOf("") }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    var totpEnabled by remember { mutableStateOf<Boolean?>(null) }
+    var totpSetup by remember { mutableStateOf<TotpSetupResponse?>(null) }
+    var totpCode by remember { mutableStateOf("") }
+    var totpBusy by remember { mutableStateOf(false) }
+    var totpMessage by remember { mutableStateOf<String?>(null) }
+    var totpError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(user.id) {
+        controller.totpStatus { enabled, err -> if (err == null) totpEnabled = enabled else totpError = err }
+    }
     val pickAvatar = rememberFilePicker { file -> if (file != null) controller.uploadAvatar(file) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Профиль", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -2259,9 +2364,90 @@ private fun ProfilePane(controller: AppController, user: User) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Безопасность", fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(currentPassword, { currentPassword = it }, label = { Text("Текущий пароль") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(newPassword, { newPassword = it }, label = { Text("Новый пароль (минимум 8 символов)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { controller.changePassword(currentPassword, newPassword); currentPassword = ""; newPassword = "" }, enabled = currentPassword.isNotBlank() && newPassword.length >= 8) { Text("Изменить пароль") }
+                Text("Смена пароля", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+                AuthField(currentPassword, { currentPassword = it; passwordError = null }, "Текущий пароль", isPassword = true)
+                AuthField(newPassword, { newPassword = it; passwordError = null }, "Новый пароль (минимум 8 символов)", isPassword = true, error = if (newPassword.isNotEmpty() && newPassword.length < 8) "Пароль должен быть не короче 8 символов" else null)
+                AuthField(newPasswordConfirm, { newPasswordConfirm = it; passwordError = null }, "Повторите новый пароль", isPassword = true, error = if (newPasswordConfirm.isNotEmpty() && newPasswordConfirm != newPassword) "Пароли не совпадают" else null)
+                if (passwordError != null) Text(passwordError!!, color = convertColors.danger, style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        passwordError = when {
+                            currentPassword.isBlank() -> "Введите текущий пароль"
+                            newPassword.length < 8 -> "Пароль должен быть не короче 8 символов"
+                            newPassword != newPasswordConfirm -> "Пароли не совпадают"
+                            else -> null
+                        }
+                        if (passwordError == null) {
+                            controller.changePassword(currentPassword, newPassword)
+                            currentPassword = ""; newPassword = ""; newPasswordConfirm = ""
+                        }
+                    },
+                    enabled = currentPassword.isNotBlank() && newPassword.length >= 8 && newPassword == newPasswordConfirm,
+                ) { Text("Изменить пароль") }
+
+                HorizontalDivider(color = convertColors.border)
+                Text("Двухфакторная аутентификация", fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+                Text("Google Authenticator, Aegis или другое TOTP-приложение. При входе потребуется 6-значный код.", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                totpError?.let { Text(it, color = convertColors.danger, style = MaterialTheme.typography.bodySmall) }
+                totpMessage?.let { Text(it, color = convertColors.success, style = MaterialTheme.typography.bodySmall) }
+                when {
+                    totpEnabled == true -> {
+                        Text("2FA включена", color = convertColors.success, fontWeight = FontWeight.SemiBold)
+                        AuthField(totpCode, { totpCode = it.filter { ch -> ch.isDigit() }.take(6); totpError = null; totpMessage = null }, "Код из приложения для отключения", keyboardType = KeyboardType.Number)
+                        OutlinedButton(
+                            onClick = {
+                                if (totpCode.length != 6) { totpError = "Введите 6-значный код"; return@OutlinedButton }
+                                totpBusy = true
+                                controller.totpDisable(totpCode) { ok, err ->
+                                    totpBusy = false
+                                    if (ok) { totpEnabled = false; totpSetup = null; totpCode = ""; totpMessage = "2FA отключена"; totpError = null }
+                                    else totpError = err ?: "Не удалось отключить 2FA"
+                                }
+                            },
+                            enabled = !totpBusy && totpCode.length == 6,
+                        ) { Text("Отключить 2FA", color = convertColors.danger) }
+                    }
+                    totpSetup == null -> {
+                        Button(
+                            onClick = {
+                                totpBusy = true; totpError = null; totpMessage = null
+                                controller.totpSetup { setup, err ->
+                                    totpBusy = false
+                                    if (setup != null) totpSetup = setup else totpError = err ?: "Не удалось начать настройку"
+                                }
+                            },
+                            enabled = !totpBusy && totpEnabled == false,
+                        ) { Text(if (totpBusy) "Подготовка…" else "Подключить 2FA") }
+                    }
+                    else -> {
+                        val setup = totpSetup!!
+                        val qrBitmap = remember(setup.qrPngBase64) {
+                            runCatching { decodeImageBitmap(chat.convert.shared.e2ee.E2eeB64.decode(setup.qrPngBase64)) }.getOrNull()
+                        }
+                        if (qrBitmap != null) {
+                            Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(16.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+                                Image(bitmap = qrBitmap, contentDescription = "QR-код для Google Authenticator", modifier = Modifier.fillMaxSize().padding(8.dp))
+                            }
+                        }
+                        Text("Секретный ключ (если не удаётся отсканировать): ${setup.secret}", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        AuthField(totpCode, { totpCode = it.filter { ch -> ch.isDigit() }.take(6); totpError = null }, "6-значный код из приложения", keyboardType = KeyboardType.Number)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (totpCode.length != 6) { totpError = "Введите 6-значный код"; return@Button }
+                                    totpBusy = true
+                                    controller.totpConfirm(totpCode) { ok, err ->
+                                        totpBusy = false
+                                        if (ok) { totpEnabled = true; totpSetup = null; totpCode = ""; totpMessage = "2FA включена"; totpError = null }
+                                        else totpError = err ?: "Неверный код"
+                                    }
+                                },
+                                enabled = !totpBusy && totpCode.length == 6,
+                            ) { Text("Подтвердить и включить") }
+                            TextButton(onClick = { totpSetup = null; totpCode = ""; totpError = null }) { Text("Отмена") }
+                        }
+                    }
+                }
             }
         }
         OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(6.dp)); Text("Выйти из аккаунта") }
@@ -2454,16 +2640,25 @@ private val meshExclusionLabels = mapOf(
 
 private val meshRegionLabels = mapOf(
     "europe" to "Европа",
+    "russia" to "Россия",
+    "moscow" to "Россия, Москва",
+    "spb" to "Россия, Санкт-Петербург",
+    "netherlands" to "Нидерланды",
+    "amsterdam" to "Нидерланды, Амстердам",
     "north-america" to "Северная Америка",
     "south-america" to "Южная Америка",
     "asia-pacific" to "АТР",
     "middle-east" to "Ближний Восток",
     "africa" to "Африка",
-    "default" to "По умолчанию",
+    "default" to "Регион не указан",
     "local" to "Локальная сеть",
 )
 
-private fun meshRegionLabel(region: String?): String = "Россия"
+private fun meshRegionLabel(region: String?): String {
+    val raw = region?.trim().orEmpty()
+    if (raw.isEmpty()) return "Регион не указан"
+    return meshRegionLabels[raw.lowercase()] ?: raw
+}
 
 @Composable
 private fun MeshInfoRow(label: String, value: String, hint: String? = null) {
@@ -2622,6 +2817,21 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
     var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
     var devicesLoading by remember { mutableStateOf(false) }
     var devicesError by remember { mutableStateOf<String?>(null) }
+    var qrApproveInput by remember { mutableStateOf("") }
+    var qrApproveMessage by remember { mutableStateOf<String?>(null) }
+    var qrApproveOk by remember { mutableStateOf(false) }
+    fun approveQr(raw: String) {
+        val value = raw.trim()
+        if (value.isBlank()) { qrApproveMessage = "Отсканируйте QR-код или вставьте ссылку"; qrApproveOk = false; return }
+        qrApproveMessage = "Подтверждаем вход…"
+        controller.approveQrLogin(value) { ok, err ->
+            qrApproveOk = ok
+            qrApproveMessage = if (ok) "Вход на другом устройстве подтверждён" else (err ?: "Не удалось подтвердить вход")
+        }
+    }
+    val scanQr = rememberQrScanner { raw ->
+        if (raw != null) approveQr(raw) else if (qrApproveMessage == null) { qrApproveMessage = "QR-код не распознан. Попробуйте ещё раз или вставьте ссылку"; qrApproveOk = false }
+    }
     LaunchedEffect(section) {
         if (section == "devices") {
             devicesLoading = true
@@ -2775,6 +2985,21 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                                     }
                                 }
                             }
+                            HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                            Text("Подтвердить вход по QR", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Отсканируйте QR-код со страницы входа на веб-сайте или в приложении для ПК — это разрешит вход на этом аккаунте.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GradientButton("Сканировать QR", onClick = { scanQr() }, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(
+                                qrApproveInput,
+                                { qrApproveInput = it; qrApproveMessage = null },
+                                label = { Text("Или вставьте ссылку/код из QR") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedButton(onClick = { approveQr(qrApproveInput) }, enabled = qrApproveInput.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Подтвердить вход") }
+                            qrApproveMessage?.let { Text(it, color = if (qrApproveOk) colors.success else if (it.startsWith("Подтверждаем")) colors.textSecondary else colors.danger, style = MaterialTheme.typography.bodySmall) }
                         }
                         TextButton(onClick = { controller.logout() }) { Text("Выйти на всех устройствах", color = colors.danger) }
                     }
@@ -2783,7 +3008,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                             MeshInfoRow("Статус", if (mesh.connected) "Подключено" else (meshStatusLabels[mesh.status] ?: mesh.status), if (mesh.ready) null else "Идёт поиск сервера")
                             MeshInfoRow("Название сервера", mesh.gatewayName ?: "Основной сервер")
                             MeshInfoRow("Адрес сервера", serverUrl, "Все запросы приложения идут на этот адрес")
-                            MeshInfoRow("Регион", "Россия")
+                            MeshInfoRow("Регион сервера", meshRegionLabel(mesh.gatewayRegion ?: mesh.servers.firstOrNull { it.baseUrl == serverUrl }?.region))
                             MeshInfoRow("Задержка", mesh.latencyMs?.let { "$it мс" } ?: "—", "Измеряется клиентом до выбранного сервера")
                             MeshInfoRow("Последняя синхронизация", mesh.lastSyncAtMs?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString().substringAfter('T').take(8) + " UTC" } ?: "—", "Пропущенные события восстанавливаются по курсору")
                             MeshInfoRow("Очередь сообщений", mesh.pendingMessages.toString(), "Исходящие, ожидающие подтверждения сервера")
@@ -2798,7 +3023,23 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                                 Text("Выбранный вручную сервер недоступен или не прошёл проверку. Выберите другой сервер или включите автоматический выбор.", color = colors.danger, style = MaterialTheme.typography.bodySmall)
                             }
                             Spacer(Modifier.height(4.dp))
-                            GradientButton("Проверить сейчас", onClick = { controller.refreshMesh() }, modifier = Modifier.fillMaxWidth())
+                            GradientButton(
+                                text = if (mesh.checking) "Проверяю…" else "Проверить сейчас",
+                                onClick = { controller.refreshMesh() },
+                                enabled = !mesh.checking,
+                                loading = mesh.checking,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (mesh.checking || mesh.checkMessage != null) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (mesh.checking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                                    Text(
+                                        mesh.checkMessage ?: "Проверяем серверы…",
+                                        color = when (mesh.checkOk) { true -> colors.success; false -> colors.danger; null -> colors.textSecondary },
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { controller.failoverMesh() }, enabled = mesh.connected, modifier = Modifier.weight(1f)) { Text("На резервный", fontSize = 13.sp) }
                                 TextButton(onClick = { controller.resetMeshPreferences() }, modifier = Modifier.weight(1f)) { Text("Сбросить настройки", fontSize = 13.sp) }

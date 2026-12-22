@@ -155,7 +155,7 @@ function ServerOnboarding() {
 }
 
 export function AuthScreen() {
-  const { signin, signup } = useAuth();
+  const { signin, signup, completeQrLogin } = useAuth();
   const { resolvedTheme, toggleTheme } = useTheme();
 
   const [mode, setMode] = useState<Mode>('login');
@@ -168,6 +168,12 @@ export function AuthScreen() {
   const [identifier, setIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [remember, setRemember] = useState(() => authStorage.isRemembered());
+  const [totpCode, setTotpCode] = useState('');
+  const [totpRequired, setTotpRequired] = useState(false);
+  const [qrMode, setQrMode] = useState(false);
+  const [qrInfo, setQrInfo] = useState<{ qrPngBase64: string; expiresIn: number } | null>(null);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrNonce, setQrNonce] = useState(0);
 
   // register
   const [displayName, setDisplayName] = useState('');
@@ -190,24 +196,66 @@ export function AuthScreen() {
   const [pendingEmail, setPendingEmail] = useState('');
   const usernameSeq = useRef(0);
 
-  // Recovery links from Supabase Auth: /reset-password or #access_token=...&type=recovery
+  // Recovery links: Supabase hash (#access_token=...&type=recovery) or Convert link (/reset-password?token=...).
   useEffect(() => {
     const hash = window.location.hash || '';
-    const params = new URLSearchParams(hash.replace(/^#/, ''));
-    const token = params.get('access_token');
+    const hashParams = new URLSearchParams(hash.replace(/^#/, ''));
+    const queryParams = new URLSearchParams(window.location.search || '');
+    const queryToken = queryParams.get('token');
+    const hashToken = hashParams.get('access_token');
     const isRecovery = hash.includes('type=recovery') || window.location.pathname === '/reset-password';
-    if (isRecovery && token) {
-      setResetToken(token);
+    if (isRecovery && (hashToken || queryToken)) {
+      setResetToken(hashToken || queryToken);
       setMode('reset');
       window.history.replaceState(null, '', window.location.pathname);
-    } else if (isRecovery && params.get('error_description')) {
+    } else if (isRecovery && (hashParams.get('error_description') || queryParams.get('error'))) {
       setFormError('Ссылка для восстановления недействительна или истекла. Запросите новую.');
       setMode('recover');
       window.history.replaceState(null, '', window.location.pathname);
     } else if (isRecovery) {
       setMode('recover');
+      window.history.replaceState(null, '', window.location.pathname);
     }
   }, []);
+
+  useEffect(() => {
+    if (!qrMode || mode !== 'login') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    setQrInfo(null);
+    setQrError(null);
+    (async () => {
+      try {
+        const start = await authAPI.qrStart();
+        if (cancelled) return;
+        setQrInfo({ qrPngBase64: start.qrPngBase64, expiresIn: start.expiresIn });
+        const deadline = Date.now() + (start.expiresIn + 3) * 1000;
+        const poll = async () => {
+          if (cancelled) return;
+          if (Date.now() > deadline) { setQrError('QR-код истёк. Обновите код.'); return; }
+          try {
+            const result = await authAPI.qrPoll(start.id, start.secret);
+            if (cancelled) return;
+            if (result.approved) {
+              completeQrLogin({ user: result.user, access_token: result.access_token, refresh_token: result.refresh_token }, remember);
+              return;
+            }
+          } catch (error: any) {
+            if (cancelled) return;
+            if (error?.code === 'QR_EXPIRED' || error?.code === 'QR_INVALID' || error?.status === 410) {
+              setQrError('QR-код истёк. Обновите код.');
+              return;
+            }
+          }
+          timer = setTimeout(poll, 2000);
+        };
+        timer = setTimeout(poll, 1500);
+      } catch (error) {
+        if (!cancelled) setQrError(userMessage(error));
+      }
+    })();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [qrMode, mode, qrNonce, completeQrLogin, remember]);
 
   // Clean form errors when switching forms.
   useEffect(() => {
@@ -259,8 +307,9 @@ export function AuthScreen() {
     setBusy(true);
     setFormError(null);
     try {
-      await signin(identifier, loginPassword, remember);
-    } catch (error) {
+      await signin(identifier, loginPassword, remember, totpRequired ? totpCode : undefined);
+    } catch (error: any) {
+      if (error?.code === 'TOTP_REQUIRED' || error?.code === 'TOTP_INVALID') setTotpRequired(true);
       setFormError(userMessage(error));
     } finally {
       setBusy(false);
@@ -390,7 +439,25 @@ export function AuthScreen() {
               <div className="cv-auth-alert" role="alert"><IconAlert /><span>{formError}</span></div>
             )}
 
-            {mode === 'login' && (
+            {mode === 'login' && (qrMode ? (
+              <div>
+                <h1 className="cv-auth-title">Вход по QR-коду</h1>
+                <p className="cv-auth-subtitle">Откройте Convert на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.</p>
+                {qrError && <div className="cv-auth-alert" role="alert"><IconAlert /><span>{qrError}</span></div>}
+                <div style={{ display: 'flex', justifyContent: 'center', margin: '14px 0' }}>
+                  {qrInfo?.qrPngBase64 ? (
+                    <img src={`data:image/png;base64,${qrInfo.qrPngBase64}`} alt="QR-код для входа" width={280} height={280} style={{ borderRadius: 18, background: '#fff', padding: 8 }} />
+                  ) : (
+                    <div style={{ width: 280, height: 280, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 18, border: '1px solid var(--cv-border)' }}><IconSpinner /></div>
+                  )}
+                </div>
+                {qrInfo && <p className="cv-auth-subtitle" style={{ textAlign: 'center' }}>Ждём подтверждения на телефоне… Код действует {qrInfo.expiresIn} сек.</p>}
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="cv-auth-submit" style={{ flex: 1 }} onClick={() => setQrNonce((n) => n + 1)}>Обновить QR</button>
+                  <button type="button" className="cv-auth-link" style={{ flex: 1 }} onClick={() => { setQrMode(false); setQrError(null); }}>Войти паролем</button>
+                </div>
+              </div>
+            ) : (
               <form onSubmit={submitLogin} noValidate>
                 <h1 className="cv-auth-title">Добро пожаловать!</h1>
                 <p className="cv-auth-subtitle">Войдите в свой аккаунт, чтобы продолжить</p>
@@ -406,6 +473,15 @@ export function AuthScreen() {
                   right={eyeButton(showPassword, () => setShowPassword((v) => !v), 'пароль')} disabled={busy}
                   onKeyDown={(e) => { if (e.key === 'Enter') submitLogin(); }}
                 />
+                {totpRequired && (
+                  <>
+                    <TextField
+                      id="login-totp" label="Код из приложения-аутентификатора" value={totpCode} onChange={(v) => setTotpCode(v.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="6 цифр" icon={<IconLock />} autoComplete="one-time-code" inputMode="numeric" disabled={busy}
+                    />
+                    <p className="cv-auth-subtitle">Введите 6-значный код из Google Authenticator или другого TOTP-приложения.</p>
+                  </>
+                )}
 
                 <div className="cv-auth-row">
                   <label className="cv-auth-check">
@@ -421,10 +497,13 @@ export function AuthScreen() {
                 <button type="submit" className="cv-auth-submit" disabled={busy} aria-busy={busy}>
                   {busy ? <><IconSpinner /> Входим…</> : <>Войти <IconArrowRight /></>}
                 </button>
+                <button type="button" className="cv-auth-submit" style={{ marginTop: 8, background: 'transparent', border: '1px solid var(--cv-border)', color: 'var(--cv-text)' }} onClick={() => { setTotpRequired(false); setTotpCode(''); setQrMode(true); }} disabled={busy}>
+                  Войти по QR-коду
+                </button>
 
                 <p className="cv-auth-foot">Нет аккаунта? <button type="button" className="cv-auth-link" onClick={() => setMode('register')}>Зарегистрируйтесь</button></p>
               </form>
-            )}
+            ))}
 
             {mode === 'register' && (
               <form onSubmit={submitRegister} noValidate>

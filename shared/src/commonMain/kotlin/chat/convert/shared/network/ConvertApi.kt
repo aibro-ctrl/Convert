@@ -33,10 +33,23 @@ import kotlinx.serialization.json.put
     val difficulty: Int = 0,
     val expiresIn: Long = 0,
 )
-@Serializable private data class LoginBody(val email: String = "", val identifier: String? = null, val password: String)
+@Serializable private data class LoginBody(val email: String = "", val identifier: String? = null, val password: String, val totpCode: String? = null)
 @Serializable data class UsernameCheck(val available: Boolean = false, val valid: Boolean = false)
 @Serializable private data class RefreshBody(val refreshToken: String? = null, val refresh_token: String? = null)
 @Serializable private data class RecoverBody(val email: String)
+@Serializable data class TotpSetupResponse(val secret: String = "", val otpauthUri: String = "", val qrPngBase64: String = "")
+@Serializable private data class TotpStatusResponse(val enabled: Boolean = false)
+@Serializable private data class TotpCodeBody(val code: String)
+@Serializable data class QrStartResponse(val id: String = "", val secret: String = "", val payload: String = "", val expiresIn: Long = 0, val qrPngBase64: String = "")
+@Serializable data class QrPollResponse(
+    val status: String? = null,
+    val user: User? = null,
+    val accessToken: String? = null,
+    val refreshToken: String? = null,
+    val expiresIn: Long? = null,
+    val homeServerId: String? = null,
+)
+@Serializable private data class QrApproveBody(val id: String, val secret: String)
 @Serializable private data class ResetBody(val accessToken: String, val newPassword: String)
 @Serializable private data class ChangePasswordBody(val currentPassword: String, val newPassword: String)
 @Serializable private data class ChangeEmailBody(val newEmail: String, val password: String)
@@ -166,13 +179,25 @@ class ConvertApi(
         return ApiException(response.status.value, parsed?.error ?: "Ошибка сервера (${response.status.value})", parsed?.code)
     }
 
+    /** Drops a stale home-server id left from a previous server identity so calls stop hitting a missing gateway. */
+    private fun clearStaleGateway() {
+        gatewayHomeId = null
+        homeServerId = null
+        sessionStore.load()?.let { stored -> sessionStore.save(stored.copy(homeServerId = null)) }
+    }
+
     suspend fun refreshAccessToken(): Boolean {
         refreshMutex.lock()
         try {
             val token = refreshToken ?: return false
-            val response = http.post(apiUrl("/auth/refresh")) {
+            suspend fun attempt(): HttpResponse = http.post(apiUrl("/auth/refresh")) {
                 contentType(ContentType.Application.Json)
                 setBody(RefreshBody(refreshToken = token))
+            }
+            var response = attempt()
+            if (response.status == HttpStatusCode.NotFound && gatewayHomeId != null) {
+                clearStaleGateway()
+                response = attempt()
             }
             if (!response.status.isSuccess()) return false
             val auth = response.body<AuthResponse>()
@@ -188,7 +213,9 @@ class ConvertApi(
 
     private suspend inline fun <reified B, reified T> send(method: HttpMethod, path: String, body: B?, retryOn401: Boolean = true): T {
         var attempt = 0
+        var gatewayFallbackTried = false
         while (true) {
+            val viaGateway = gatewayHomeId != null
             val response = http.request(apiUrl(path)) {
                 this.method = method
                 accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
@@ -196,6 +223,13 @@ class ConvertApi(
                     contentType(ContentType.Application.Json)
                     setBody(body)
                 }
+            }
+            // A gateway 404 means the stored home-server id no longer exists on the selected node.
+            // Fall back to a direct request instead of logging the user out; /auth/me refreshes the id.
+            if (response.status == HttpStatusCode.NotFound && viaGateway && !gatewayFallbackTried) {
+                gatewayFallbackTried = true
+                clearStaleGateway()
+                continue
             }
             if (response.status == HttpStatusCode.Unauthorized && retryOn401 && attempt == 0 && refreshToken != null) {
                 attempt++
@@ -253,15 +287,40 @@ class ConvertApi(
 
     suspend fun checkUsername(username: String): UsernameCheck = get("/auth/check-username?username=${username.trim().encodeURLParameter()}")
 
-    suspend fun login(email: String, password: String): AuthResponse {
-        val auth: AuthResponse = send(HttpMethod.Post, "/auth/login", LoginBody(identifier = email.trim(), password = password), retryOn401 = false)
+    suspend fun login(email: String, password: String, totpCode: String? = null): AuthResponse {
+        val auth: AuthResponse = send(
+            HttpMethod.Post,
+            "/auth/login",
+            LoginBody(identifier = email.trim(), password = password, totpCode = totpCode?.trim()?.takeIf { it.isNotEmpty() }),
+            retryOn401 = false,
+        )
         applyAuth(auth)
         return auth
     }
 
+    suspend fun totpStatus(): Boolean = get<TotpStatusResponse>("/auth/totp/status").enabled
+    suspend fun totpSetup(): TotpSetupResponse = post("/auth/totp/setup")
+    suspend fun totpConfirm(code: String): Boolean = send<TotpCodeBody, TotpStatusResponse>(HttpMethod.Post, "/auth/totp/confirm", TotpCodeBody(code.trim())).enabled
+    suspend fun totpDisable(code: String): Boolean = send<TotpCodeBody, TotpStatusResponse>(HttpMethod.Post, "/auth/totp/disable", TotpCodeBody(code.trim())).enabled
+    suspend fun qrStart(): QrStartResponse = send(HttpMethod.Post, "/auth/qr/start", emptyMap<String, String>(), retryOn401 = false)
+    suspend fun qrPoll(id: String, secret: String): QrPollResponse {
+        val response: QrPollResponse = get("/auth/qr/${id.encodeURLParameter()}?secret=${secret.encodeURLParameter()}")
+        if (!response.accessToken.isNullOrBlank() && response.user != null) {
+            applyAuth(AuthResponse(
+                user = response.user,
+                accessToken = response.accessToken,
+                refreshToken = response.refreshToken,
+                expiresIn = response.expiresIn,
+                homeServerId = response.homeServerId,
+            ))
+        }
+        return response
+    }
+    suspend fun qrApprove(id: String, secret: String): SimpleResponse = send(HttpMethod.Post, "/auth/qr/approve", QrApproveBody(id, secret))
+
     suspend fun me(): User {
         val response: UserResponse = get("/auth/me")
-        if (!response.homeServerId.isNullOrBlank() && response.homeServerId != homeServerId) {
+        if (response.homeServerId != homeServerId) {
             homeServerId = response.homeServerId
             sessionStore.load()?.let { sessionStore.save(it.copy(homeServerId = response.homeServerId)) }
         }

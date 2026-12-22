@@ -319,6 +319,9 @@ actual object PlatformBridge {
     private const val CHANNEL_ID = "convert_messages"
 }
 
+actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
+    runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
         val connection = java.net.URL(url).openConnection()
@@ -532,6 +535,47 @@ actual fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
         }.onFailure {
             pendingUri = null
             onPicked(null)
+        }
+    }
+}
+
+@Composable
+actual fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingUri by remember { mutableStateOf<Uri?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingUri
+        pendingUri = null
+        if (!ok || uri == null) { onResult(null); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bmp = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    if (bmp == null) return@runCatching null
+                    val pixels = IntArray(bmp.width * bmp.height)
+                    bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                    val source = com.google.zxing.RGBLuminanceSource(bmp.width, bmp.height, pixels)
+                    val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+                    runCatching { com.google.zxing.qrcode.QRCodeReader().decode(bitmap).text }.getOrNull()
+                }.getOrNull()
+            }
+            onResult(text)
+        }
+    }
+    return {
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "qr-${System.currentTimeMillis()}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore unavailable")
+            pendingUri = uri
+            launcher.launch(uri)
+        }.onFailure {
+            pendingUri = null
+            onResult(null)
         }
     }
 }

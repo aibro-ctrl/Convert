@@ -52,6 +52,9 @@ interface AuthGateway {
     suspend fun adminUpdateUser(userId: UUID, email: String? = null, password: String? = null, metadata: JsonObject? = null)
     suspend fun adminDeleteUser(userId: UUID)
     suspend fun adminGetUser(userId: UUID): AuthUser?
+    /** Issues a fresh session for an already authenticated user (used by approved QR login). */
+    suspend fun createSessionForUser(userId: UUID): AuthSession =
+        throw AuthException(501, "QR-вход не поддерживается текущим провайдером аутентификации")
 
     /** Real availability probe used by mesh health checks; gateways must override with a live check. */
     suspend fun healthCheck(): Boolean = true

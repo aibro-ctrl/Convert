@@ -280,6 +280,9 @@ actual object PlatformBridge {
     }.getOrNull()
 }
 
+actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
+    runCatching { org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
         val connection = java.net.URL(url).openConnection()
@@ -358,4 +361,10 @@ actual fun PlatformVideoNote(url: String, modifier: Modifier) {
     ) {
         Text("▶", color = Color.White)
     }
+}
+
+
+@Composable
+actual fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit {
+    return { onResult(null) }
 }

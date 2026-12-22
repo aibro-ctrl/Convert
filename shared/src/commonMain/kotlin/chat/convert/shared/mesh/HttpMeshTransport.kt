@@ -85,13 +85,19 @@ class HttpMeshTransport(
 
     private suspend fun refresh(record: MeshServerRecord): String? {
         val refreshToken = getRefreshToken()?.takeIf { it.isNotBlank() } ?: return null
-        val response = runCatching {
-            http.post("${meshApiRoot(record.baseUrl)}${pathFor(record, "/auth/refresh")}") {
+        suspend fun postRefresh(path: String) = runCatching {
+            http.post("${meshApiRoot(record.baseUrl)}$path") {
                 contentType(ContentType.Application.Json)
                 setBody(convertJson.encodeToString(RefreshRequest.serializer(), RefreshRequest(refreshToken, refreshToken)))
             }
-        }.getOrNull() ?: return null
-        if (!response.status.isSuccess()) return null
+        }.getOrNull()
+        val routed = pathFor(record, "/auth/refresh")
+        var response = postRefresh(routed)
+        if (response?.status == HttpStatusCode.NotFound && routed != "/auth/refresh") {
+            // Stale home-server id in the stored session: fall back to the selected node directly.
+            response = postRefresh("/auth/refresh")
+        }
+        if (response == null || !response.status.isSuccess()) return null
         val parsed = runCatching { convertJson.decodeFromString(RefreshResponse.serializer(), response.bodyAsText()) }.getOrNull() ?: return null
         if (parsed.accessToken.isBlank()) return null
         onTokensRefreshed(parsed.accessToken, parsed.refreshToken)
@@ -108,9 +114,14 @@ class HttpMeshTransport(
         val routed = pathFor(record, path)
         var active = token
         var response = call("${meshApiRoot(record.baseUrl)}$routed", active)
+        // A 404 through /gateway/{home} means the stored home-server id is stale on this node.
+        // Retry directly so a server re-identity never leaves the client stuck as "unavailable".
+        if (response.status == HttpStatusCode.NotFound && routed != path) {
+            response = call("${meshApiRoot(record.baseUrl)}$path", active)
+        }
         if (response.status == HttpStatusCode.Unauthorized) {
             active = refresh(record)
-            if (active != null) response = call("${meshApiRoot(record.baseUrl)}$routed", active)
+            if (active != null) response = call("${meshApiRoot(record.baseUrl)}$path", active)
         }
         return response
     }

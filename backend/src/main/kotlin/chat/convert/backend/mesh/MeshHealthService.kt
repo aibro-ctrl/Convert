@@ -135,7 +135,10 @@ class MeshHealthService(
         val (cpu, memory, disk) = resources()
         val active = hub.activeConnectionCount()
         val overloaded = cpu >= 900 || memory >= 920 || active >= config.meshMaxConnections.coerceAtLeast(1)
-        val allChecksOk = checks.values.all { it }
+        // Media (LiveKit) is an optional service: a node that does not advertise the "media"
+        // capability is still fully ONLINE for messaging even when no LiveKit is configured.
+        val mediaAdvertised = "media" in config.meshCapabilities
+        val allChecksOk = checks.all { (name, ok) -> ok || (name == "media" && !mediaAdvertised) }
         val rawStatus = when {
             config.meshMaintenance -> "MAINTENANCE"
             !allChecksOk -> "DEGRADED"

@@ -11,8 +11,9 @@ interface AuthContextType {
   user: User | null;
   loading: boolean;
   /** `identifier` may be an email or a username. `remember` controls localStorage vs sessionStorage. */
-  signin: (identifier: string, password: string, remember?: boolean) => Promise<void>;
+  signin: (identifier: string, password: string, remember?: boolean, totpCode?: string) => Promise<void>;
   signup: (email: string, password: string, username: string, displayName?: string, remember?: boolean) => Promise<SignUpResult>;
+  completeQrLogin: (session: { user: User; access_token: string; refresh_token?: string | null }, remember?: boolean) => void;
   signout: () => void;
   refreshUser: () => Promise<void>;
   updateLastActivity: () => void;
@@ -89,12 +90,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [checkAuth]);
 
-  const signin = useCallback(async (identifier: string, password: string, remember = true) => {
-    const data = await authAPI.signin(identifier.trim(), password);
+  const signin = useCallback(async (identifier: string, password: string, remember = true, totpCode?: string) => {
+    const data = await authAPI.signin(identifier.trim(), password, totpCode);
     if (!data.access_token) throw new Error('Не удалось войти. Попробуйте ещё раз.');
     authStorage.setRemembered(remember);
     persistSession(data.access_token, data.refresh_token, data.user);
     setUser(data.user);
+    void reconnectMesh();
+  }, [reconnectMesh]);
+
+  const completeQrLogin = useCallback((session: { user: User; access_token: string; refresh_token?: string | null }, remember = true) => {
+    authStorage.setRemembered(remember);
+    persistSession(session.access_token, session.refresh_token, session.user);
+    setUser(session.user);
     void reconnectMesh();
   }, [reconnectMesh]);
 
@@ -139,10 +147,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     loading,
     signin,
     signup,
+    completeQrLogin,
     signout,
     refreshUser,
     updateLastActivity,
-  }), [user, loading, signin, signup, signout, refreshUser, updateLastActivity]);
+  }), [user, loading, signin, signup, completeQrLogin, signout, refreshUser, updateLastActivity]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

@@ -59,6 +59,9 @@ expect fun PlatformCallScreen(url: String, onEnded: () -> Unit)
 /** Loads a remote image (avatars) into a Compose bitmap; returns null when unavailable. */
 expect suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap?
 
+/** Decodes PNG/JPEG bytes (for example a TOTP or QR-login code) into a Compose bitmap. */
+expect fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap?
+
 /** Platform audio recorder used for voice messages. Returns false from [start] when recording is unavailable. */
 expect class VoiceRecorder() {
     val isRecording: Boolean
@@ -83,6 +86,10 @@ expect fun rememberVideoNotePicker(onPicked: (PickedFile?) -> Unit): () -> Unit
 
 @Composable
 expect fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit
+
+/** Captures a photo with the system camera and decodes a QR code from it; returns null on cancel/error. */
+@Composable
+expect fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit
 
 /** Renders a round video message. Android plays it inline with VideoView; desktop shows a compact placeholder. */
 @Composable

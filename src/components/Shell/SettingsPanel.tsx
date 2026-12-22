@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
-import { adminAPI, getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
+import { adminAPI, authAPI, getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
 import { useConnection } from '../../contexts/ConnectionContext';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
@@ -405,7 +405,51 @@ function SecuritySection() {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [showCurrent, setShowCurrent] = useState(false);
+  const [showNext, setShowNext] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
+  const [totpSetup, setTotpSetup] = useState<{ secret: string; otpauthUri: string; qrPngBase64: string } | null>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpError, setTotpError] = useState<string | null>(null);
+  const [totpMessage, setTotpMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    authAPI.totpStatus().then(setTotpEnabled).catch(() => setTotpEnabled(false));
+  }, []);
+
+  const beginTotp = async () => {
+    setTotpBusy(true); setTotpError(null); setTotpMessage(null);
+    try { setTotpSetup(await authAPI.totpSetup()); }
+    catch (err: any) { setTotpError(err?.message || 'Не удалось начать настройку 2FA'); }
+    finally { setTotpBusy(false); }
+  };
+
+  const confirmTotp = async () => {
+    if (totpCode.trim().length !== 6) { setTotpError('Введите 6-значный код'); return; }
+    setTotpBusy(true); setTotpError(null); setTotpMessage(null);
+    try {
+      await authAPI.totpConfirm(totpCode.trim());
+      setTotpEnabled(true); setTotpSetup(null); setTotpCode('');
+      setTotpMessage('Двухфакторная аутентификация включена');
+      toast.success('2FA включена');
+    } catch (err: any) { setTotpError(err?.message || 'Неверный код'); }
+    finally { setTotpBusy(false); }
+  };
+
+  const disableTotp = async () => {
+    if (totpCode.trim().length !== 6) { setTotpError('Введите 6-значный код'); return; }
+    setTotpBusy(true); setTotpError(null); setTotpMessage(null);
+    try {
+      await authAPI.totpDisable(totpCode.trim());
+      setTotpEnabled(false); setTotpCode('');
+      setTotpMessage('Двухфакторная аутентификация отключена');
+      toast.success('2FA отключена');
+    } catch (err: any) { setTotpError(err?.message || 'Неверный код'); }
+    finally { setTotpBusy(false); }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -432,22 +476,70 @@ function SecuritySection() {
         <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="sec-cur">Текущий пароль</label>
-            <input id="sec-cur" type="password" className="cv-input" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" required />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input id="sec-cur" type={showCurrent ? 'text' : 'password'} className="cv-input" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" required style={{ flex: 1 }} />
+              <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => setShowCurrent((v) => !v)}>{showCurrent ? 'Скрыть' : 'Показать'}</button>
+            </div>
           </div>
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="sec-new">Новый пароль</label>
-            <input id="sec-new" type="password" className="cv-input" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} required />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input id="sec-new" type={showNext ? 'text' : 'password'} className="cv-input" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" minLength={8} required style={{ flex: 1 }} />
+              <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => setShowNext((v) => !v)}>{showNext ? 'Скрыть' : 'Показать'}</button>
+            </div>
             <span className="cv-field__hint">От 8 до 128 символов. Используйте менеджер паролей.</span>
           </div>
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="sec-confirm">Повторите новый пароль</label>
-            <input id="sec-confirm" type="password" className="cv-input" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input id="sec-confirm" type={showConfirm ? 'text' : 'password'} className="cv-input" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" required style={{ flex: 1 }} />
+              <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => setShowConfirm((v) => !v)}>{showConfirm ? 'Скрыть' : 'Показать'}</button>
+            </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button type="submit" className="cv-btn cv-btn--primary" disabled={saving || !current || !next || !confirm}>{saving ? 'Сохраняем…' : 'Изменить пароль'}</button>
           </div>
         </div>
       </form>
+      <div className="cv-card">
+        <div className="cv-card__header">Двухфакторная аутентификация</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-field__hint">Google Authenticator, Aegis или другое TOTP-приложение. Если 2FA включена, при входе потребуется 6-значный код.</div>
+          {totpError && <div className="cv-auth-alert" role="alert"><IconAlert /><span>{totpError}</span></div>}
+          {totpMessage && <div className="cv-field__hint" style={{ color: 'var(--cv-success, #1a9c62)' }}>{totpMessage}</div>}
+          {totpEnabled === true ? (
+            <>
+              <div className="cv-field__hint" style={{ color: 'var(--cv-success, #1a9c62)' }}>2FA включена</div>
+              <div className="cv-field">
+                <label className="cv-field__label" htmlFor="totp-disable-code">Код из приложения для отключения</label>
+                <input id="totp-disable-code" className="cv-input" inputMode="numeric" maxLength={6} value={totpCode} onChange={(e) => { setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setTotpError(null); }} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="cv-btn cv-btn--ghost" onClick={() => void disableTotp()} disabled={totpBusy || totpCode.length !== 6}>Отключить 2FA</button>
+              </div>
+            </>
+          ) : totpSetup ? (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'center' }}>
+                <img src={`data:image/png;base64,${totpSetup.qrPngBase64}`} alt="QR-код для Google Authenticator" width={240} height={240} style={{ borderRadius: 14, background: '#fff', padding: 6 }} />
+              </div>
+              <div className="cv-field__hint" style={{ wordBreak: 'break-all' }}>Секретный ключ: <code>{totpSetup.secret}</code></div>
+              <div className="cv-field">
+                <label className="cv-field__label" htmlFor="totp-confirm-code">6-значный код из приложения</label>
+                <input id="totp-confirm-code" className="cv-input" inputMode="numeric" maxLength={6} value={totpCode} onChange={(e) => { setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setTotpError(null); }} />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="cv-btn cv-btn--ghost" onClick={() => { setTotpSetup(null); setTotpCode(''); setTotpError(null); }}>Отмена</button>
+                <button type="button" className="cv-btn cv-btn--primary" onClick={() => void confirmTotp()} disabled={totpBusy || totpCode.length !== 6}>{totpBusy ? 'Проверяем…' : 'Подтвердить и включить'}</button>
+              </div>
+            </>
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <button type="button" className="cv-btn cv-btn--primary" onClick={() => void beginTotp()} disabled={totpBusy || totpEnabled !== false}>{totpBusy ? 'Подготовка…' : 'Подключить 2FA'}</button>
+            </div>
+          )}
+        </div>
+      </div>
       <div className="cv-card">
         <div className="cv-card__pad cv-field__hint">
           Пароли хранятся в виде bcrypt-хешей в Supabase Auth и никогда не сохраняются в браузере.
@@ -824,6 +916,11 @@ const MESH_EXCLUSION_LABELS: Record<string, string> = {
 
 const MESH_REGION_LABELS: Record<string, string> = {
   europe: 'Европа',
+  netherlands: 'Нидерланды',
+  amsterdam: 'Нидерланды, Амстердам',
+  russia: 'Россия',
+  moscow: 'Россия, Москва',
+  spb: 'Россия, Санкт-Петербург',
   'north-america': 'Северная Америка',
   'south-america': 'Южная Америка',
   'asia-pacific': 'Азиатско-Тихоокеанский регион',
@@ -833,27 +930,22 @@ const MESH_REGION_LABELS: Record<string, string> = {
   local: 'Локальная сеть',
 };
 
-function meshRegionLabel(region: string): string {
-  return MESH_REGION_LABELS[region.toLowerCase()] || region;
+function meshRegionLabel(region?: string | null): string {
+  const raw = (region || '').trim();
+  if (!raw) return 'Регион не указан';
+  return MESH_REGION_LABELS[raw.toLowerCase()] || raw;
 }
 
 function NetworkSection() {
   const { mesh, reconnect, failover, updateMeshPreferences, resetMeshPreferences } = useConnection();
-  const [region, setRegion] = useState(mesh.prefs.preferredRegion || '');
   const [customDirectoryUrl, setCustomDirectoryUrl] = useState(mesh.prefs.customDirectoryUrl || '');
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkMessage, setCheckMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setRegion(mesh.prefs.preferredRegion || '');
     setCustomDirectoryUrl(mesh.prefs.customDirectoryUrl || '');
-  }, [mesh.prefs.preferredRegion, mesh.prefs.customDirectoryUrl]);
-
-  const regions = useMemo(() => {
-    const set = new Set<string>(['europe', 'north-america', 'south-america', 'asia-pacific', 'middle-east', 'africa']);
-    mesh.servers.forEach((server) => { if (server.region) set.add(server.region); });
-    if (mesh.prefs.preferredRegion) set.add(mesh.prefs.preferredRegion);
-    return Array.from(set);
-  }, [mesh.servers, mesh.prefs.preferredRegion]);
+  }, [mesh.prefs.customDirectoryUrl]);
 
   const busy = async (action: () => Promise<unknown>) => {
     setSaving(true);
@@ -867,7 +959,7 @@ function NetworkSection() {
       return;
     }
     try {
-      await busy(() => updateMeshPreferences({ preferredRegion: region || null, customDirectoryUrl: custom || null }));
+      await busy(() => updateMeshPreferences({ preferredRegion: null, customDirectoryUrl: custom || null }));
       toast.success('Сетевые настройки сохранены');
     } catch {
       toast.error('Не удалось применить сетевые настройки');
@@ -900,6 +992,25 @@ function NetworkSection() {
     }
   };
 
+  const checkNow = async () => {
+    if (checking) return;
+    setChecking(true);
+    setCheckMessage('Проверяем серверы…');
+    try {
+      const snapshot: any = await reconnect();
+      const connected = Boolean(snapshot?.connected ?? snapshot?.status === 'CONNECTED');
+      const message = connected ? 'Сервер проверен: соединение активно' : 'Не удалось подключиться: нет доступных серверов';
+      setCheckMessage(message);
+      if (connected) toast.success(message); else toast.error(message);
+    } catch (err: any) {
+      const message = `Не удалось проверить сервер: ${err?.message || 'неизвестная ошибка'}`;
+      setCheckMessage(message);
+      toast.error(message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const currentServerId = mesh.gateway?.serverId ?? null;
   const statusLabel = MESH_STATUS_LABELS[mesh.status] || mesh.status;
 
@@ -928,12 +1039,6 @@ function NetworkSection() {
         <Row title="Автоматический выбор" desc="Клиент измеряет реальную задержку и состояние серверов и выбирает лучший. При сбое подключение переходит на резервный узел.">
           <CvSwitch checked={mesh.prefs.autoSelection} onChange={(next) => void enableAutoSelection(next)} label="Автоматический выбор сервера" />
         </Row>
-        <Row title="Предпочитаемый регион" desc="Учитывается как предпочтение; решающей остаётся реальная задержка">
-          <select className="cv-select" style={{ width: 210 }} value={region} onChange={(e) => setRegion(e.target.value)} aria-label="Предпочитаемый регион" disabled={!mesh.prefs.autoSelection}>
-            <option value="">Не важно</option>
-            {regions.map((item) => <option key={item} value={item}>{meshRegionLabel(item)}</option>)}
-          </select>
-        </Row>
         <div className="cv-card__pad">
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="mesh-directory-url">Каталог серверов (необязательно)</label>
@@ -951,10 +1056,15 @@ function NetworkSection() {
         </div>
         <div className="cv-card__pad" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 0 }}>
           <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void saveRouting()} disabled={saving}>Сохранить настройки</button>
-          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => void busy(reconnect)} disabled={saving}>Проверить сейчас</button>
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => void checkNow()} disabled={saving || checking}>{checking ? 'Проверяю…' : 'Проверить сейчас'}</button>
           <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void busy(failover)} disabled={saving || !mesh.connected}>Переключиться на резервный</button>
           <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void resetNetwork()} disabled={saving}>Сбросить настройки сети</button>
         </div>
+        {(checking || checkMessage) && (
+          <div className="cv-card__pad cv-field__hint" style={{ paddingTop: 0, color: checking ? undefined : checkMessage?.startsWith('Сервер проверен') ? 'var(--cv-success, #1a9c62)' : 'var(--cv-danger, #d64545)' }}>
+            {checkMessage || 'Проверяем серверы…'}
+          </div>
+        )}
       </div>
 
       <div className="cv-card">

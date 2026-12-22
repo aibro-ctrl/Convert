@@ -32,6 +32,7 @@ dependencies {
     implementation("org.flywaydb:flyway-core:11.1.0")
     implementation("org.flywaydb:flyway-database-postgresql:11.1.0")
     implementation("com.auth0:java-jwt:4.4.0")
+    implementation(files("libs/zxing-core-3.5.3.jar"))
     implementation("ch.qos.logback:logback-classic:1.5.15")
 
     testImplementation("io.ktor:ktor-server-test-host:$ktorVersion")

@@ -236,10 +236,13 @@ data class HealthDto(val status: String = "ok", val version: String = "2.0.0", v
 
 // Requests
 @Serializable data class RegisterRequest(val email: String, val password: String, val username: String, val displayName: String? = null, val challenge: String? = null, val nonce: String? = null)
-@Serializable data class LoginRequest(val email: String = "", val identifier: String? = null, val password: String)
+@Serializable data class LoginRequest(val email: String = "", val identifier: String? = null, val password: String, val totpCode: String? = null)
 @Serializable data class RefreshRequest(val refreshToken: String? = null, val refresh_token: String? = null) {
     fun token(): String? = refreshToken ?: refresh_token
 }
+@Serializable data class ConfirmTotpRequest(val code: String = "")
+@Serializable data class DisableTotpRequest(val code: String = "")
+@Serializable data class QrApproveRequest(val id: String = "", val secret: String = "")
 @Serializable data class RecoverRequest(val email: String)
 @Serializable data class ResetPasswordRequest(val accessToken: String, val newPassword: String)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)

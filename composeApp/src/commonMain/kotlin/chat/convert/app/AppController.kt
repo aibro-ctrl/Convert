@@ -20,6 +20,8 @@ import chat.convert.shared.mesh.OfflineMessageQueue
 import chat.convert.shared.model.*
 import chat.convert.shared.network.ApiException
 import chat.convert.shared.network.ConvertApi
+import chat.convert.shared.network.QrStartResponse
+import chat.convert.shared.network.TotpSetupResponse
 import chat.convert.shared.network.RealtimeClient
 import chat.convert.shared.network.convertJson
 import chat.convert.shared.network.randomUuid
@@ -93,6 +95,13 @@ data class MeshServerItem(
     val capabilities: List<String> = emptyList(),
 )
 
+data class QrLoginState(
+    val loading: Boolean = false,
+    val start: QrStartResponse? = null,
+    val error: String? = null,
+    val approved: Boolean = false,
+)
+
 data class MeshUiState(
     val status: String = "IDLE",
     val ready: Boolean = false,
@@ -111,6 +120,9 @@ data class MeshUiState(
     val customDirectoryUrl: String? = null,
     val directoryUrls: List<String> = emptyList(),
     val lastEvent: String? = null,
+    val checking: Boolean = false,
+    val checkMessage: String? = null,
+    val checkOk: Boolean? = null,
 )
 
 /** Persistent public-key fingerprints for TOFU pinning (never stores private keys). */
@@ -141,6 +153,11 @@ class AppController(
     val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
+    private val _totpRequired = MutableStateFlow(false)
+    val totpRequired: StateFlow<Boolean> = _totpRequired.asStateFlow()
+    private val _qrLogin = MutableStateFlow(QrLoginState())
+    val qrLogin: StateFlow<QrLoginState> = _qrLogin.asStateFlow()
+    private var qrLoginJob: Job? = null
     private val _serverUrl = MutableStateFlow(api.baseUrl)
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
 
@@ -308,7 +325,11 @@ class AppController(
         val gateway = meshManager.currentRecord
         val gatewayCandidate = gateway?.let { record -> decision?.ranked?.firstOrNull { it.serverId == record.serverId } }
         val activeDirectories: List<String> = meshPrefs.customDirectoryUrl?.let { listOf(it) } ?: listOf(api.baseUrl.trimEnd('/'))
+        val previousUi = _mesh.value
         _mesh.value = MeshUiState(
+            checking = previousUi.checking,
+            checkMessage = previousUi.checkMessage,
+            checkOk = previousUi.checkOk,
             status = meshManager.status.name,
             ready = meshReady,
             connected = meshManager.status == MeshConnectionStatus.CONNECTED && gateway != null,
@@ -370,24 +391,32 @@ class AppController(
     }
 
     fun refreshMesh() {
+        if (_mesh.value.checking) return
+        _mesh.value = _mesh.value.copy(checking = true, checkMessage = "Проверяем серверы…", checkOk = null)
         scope.launch {
-            runCatching { connectMeshInternal(false) }
-                .onSuccess { result ->
-                    if (result.connected) {
-                        emitInfo("Сервер проверен: соединение активно")
-                    } else {
-                        val excluded = meshManager.lastDecision?.excluded?.mapNotNull { it.exclusionReason }?.distinct().orEmpty()
-                        val reason = when {
-                            meshManager.verifiedEntries().isEmpty() -> "серверы не найдены"
-                            result.status == MeshConnectionStatus.SERVER_UNAVAILABLE && excluded.contains("STATUS_DEGRADED") ->
-                                "сервер работает с ограничениями (недоступны звонки/медиа)"
-                            result.status == MeshConnectionStatus.AUTH_REQUIRED -> "не удалось восстановить сессию"
-                            else -> "нет доступных серверов"
+            var ok = false
+            val message = runCatching { connectMeshInternal(false) }
+                .fold(
+                    onSuccess = { result ->
+                        if (result.connected) {
+                            ok = true
+                            "Сервер проверен: соединение активно"
+                        } else {
+                            val excluded = meshManager.lastDecision?.excluded?.mapNotNull { it.exclusionReason }?.distinct().orEmpty()
+                            val reason = when {
+                                meshManager.verifiedEntries().isEmpty() -> "серверы не найдены"
+                                result.status == MeshConnectionStatus.SERVER_UNAVAILABLE && excluded.contains("STATUS_DEGRADED") ->
+                                    "сервер работает с ограничениями (недоступны звонки/медиа)"
+                                result.status == MeshConnectionStatus.AUTH_REQUIRED -> "не удалось восстановить сессию"
+                                else -> "нет доступных серверов"
+                            }
+                            "Не удалось подключиться: $reason"
                         }
-                        emitError("Не удалось подключиться: $reason")
-                    }
-                }
-                .onFailure { emitError(friendlyError(it)) }
+                    },
+                    onFailure = { "Не удалось подключиться: ${friendlyError(it)}" },
+                )
+            _mesh.value = _mesh.value.copy(checking = false, checkMessage = message, checkOk = ok)
+            if (ok) emitInfo(message) else emitError(message)
         }
     }
 
@@ -456,7 +485,6 @@ class AppController(
 
     fun bootstrap() {
         scope.launch {
-            runCatching { connectMeshInternal(false) }
             val stored = api.restoreSession()
             if (stored?.accessToken.isNullOrBlank()) {
                 clearSessionState()
@@ -464,16 +492,24 @@ class AppController(
                 return@launch
             }
             _auth.value = AuthState.Loading
+            // Mesh selection must run after restoring the session so it can validate the stored
+            // token and choose the best reachable node; a stored baseUrl never overrides discovery.
+            runCatching { connectMeshInternal(false) }
+            suspend fun failSession(error: Throwable? = null) {
+                val status = (error as? ApiException)?.status
+                if (status != null && status in 401..403) api.clearSession()
+                clearSessionState()
+                _auth.value = AuthState.LoggedOut
+            }
             try {
                 val user = api.me()
                 onLoggedIn(user)
             } catch (e: Exception) {
                 // Try one token refresh before giving up (e.g. access token expired while app was closed).
                 if (api.refreshAccessToken()) {
-                    runCatching { api.me() }.onSuccess { onLoggedIn(it) }.onFailure { clearSessionState(); _auth.value = AuthState.LoggedOut }
+                    runCatching { api.me() }.onSuccess { onLoggedIn(it) }.onFailure { failSession(it) }
                 } else {
-                    clearSessionState()
-                    _auth.value = AuthState.LoggedOut
+                    failSession(e)
                 }
             }
         }
@@ -510,7 +546,7 @@ class AppController(
     }
 
     /** `identifier` may be an email or a username — the backend resolves usernames to the account email. */
-    fun login(email: String, password: String) {
+    fun login(email: String, password: String, totpCode: String? = null) {
         scope.launch {
             _authError.value = null
             if (email.isBlank()) { _authError.value = "Введите email или имя пользователя"; return@launch }
@@ -518,13 +554,126 @@ class AppController(
             _authLoading.value = true
             try {
                 runCatching { connectMeshInternal(false) }
-                val result = api.login(email, password)
+                val result = api.login(email, password, totpCode)
+                _totpRequired.value = false
                 onLoggedIn(result.user)
             } catch (e: Exception) {
+                val code = (e as? ApiException)?.code
+                if (code == "TOTP_REQUIRED" || code == "TOTP_INVALID") _totpRequired.value = true
                 _authError.value = friendlyError(e)
             } finally {
                 _authLoading.value = false
             }
+        }
+    }
+
+    fun clearTotpRequired() { _totpRequired.value = false }
+
+    fun resetPassword(token: String, newPassword: String, onSuccess: () -> Unit) {
+        scope.launch {
+            _authError.value = null
+            try {
+                Validation.password(newPassword)?.let { _authError.value = it; return@launch }
+                api.resetPassword(token.trim(), newPassword)
+                emitInfo("Пароль изменён. Войдите с новым паролем")
+                onSuccess()
+            } catch (e: Exception) {
+                _authError.value = friendlyError(e)
+            }
+        }
+    }
+
+    fun startQrLogin() {
+        qrLoginJob?.cancel()
+        _qrLogin.value = QrLoginState(loading = true)
+        qrLoginJob = scope.launch {
+            try {
+                runCatching { connectMeshInternal(false) }
+                val startInfo = api.qrStart()
+                _qrLogin.value = QrLoginState(start = startInfo)
+                val deadline = Clock.System.now().toEpochMilliseconds() + (startInfo.expiresIn.coerceAtLeast(30) + 5) * 1000
+                while (isActive && Clock.System.now().toEpochMilliseconds() < deadline) {
+                    delay(2000)
+                    val poll = try { api.qrPoll(startInfo.id, startInfo.secret) } catch (e: ApiException) {
+                        if (e.code == "QR_EXPIRED" || e.code == "QR_INVALID" || e.status == 410) {
+                            _qrLogin.value = _qrLogin.value.copy(error = "QR-код истёк. Обновите код.")
+                            return@launch
+                        }
+                        throw e
+                    }
+                    val approvedUser = poll.user
+                    if (!poll.accessToken.isNullOrBlank() && approvedUser != null) {
+                        _qrLogin.value = _qrLogin.value.copy(approved = true)
+                        onLoggedIn(approvedUser)
+                        return@launch
+                    }
+                }
+                _qrLogin.value = _qrLogin.value.copy(error = "QR-код истёк. Обновите код.")
+            } catch (e: Exception) {
+                _qrLogin.value = QrLoginState(error = friendlyError(e))
+            }
+        }
+    }
+
+    fun cancelQrLogin() {
+        qrLoginJob?.cancel()
+        qrLoginJob = null
+        _qrLogin.value = QrLoginState()
+    }
+
+    fun approveQrLogin(raw: String, onResult: (Boolean, String?) -> Unit) {
+        scope.launch {
+            try {
+                val (id, secret) = parseQrLoginPayload(raw)
+                api.qrApprove(id, secret)
+                onResult(true, null)
+            } catch (e: Exception) {
+                onResult(false, friendlyError(e))
+            }
+        }
+    }
+
+    private fun parseQrLoginPayload(raw: String): Pair<String, String> {
+        val text = raw.trim()
+        val query = if (text.contains("?")) text.substringAfter("?") else text
+        val parts = query.split("&").mapNotNull { pair ->
+            val i = pair.indexOf('=')
+            if (i <= 0) null else pair.substring(0, i) to pair.substring(i + 1)
+        }.toMap()
+        val id = parts["id"]?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("В QR-коде нет идентификатора входа")
+        val secret = parts["secret"]?.takeIf { it.isNotBlank() } ?: throw IllegalArgumentException("В QR-коде нет ключа подтверждения")
+        return id to secret
+    }
+
+    fun totpStatus(onResult: (Boolean, String?) -> Unit) {
+        scope.launch {
+            runCatching { api.totpStatus() }
+                .onSuccess { onResult(it, null) }
+                .onFailure { onResult(false, friendlyError(it)) }
+        }
+    }
+
+    fun totpSetup(onResult: (TotpSetupResponse?, String?) -> Unit) {
+        scope.launch {
+            runCatching { api.totpSetup() }
+                .onSuccess { onResult(it, null) }
+                .onFailure { onResult(null, friendlyError(it)) }
+        }
+    }
+
+    fun totpConfirm(code: String, onResult: (Boolean, String?) -> Unit) {
+        scope.launch {
+            runCatching { api.totpConfirm(code) }
+                .onSuccess { onResult(it, null) }
+                .onFailure { onResult(false, friendlyError(it)) }
+        }
+    }
+
+    fun totpDisable(code: String, onResult: (Boolean, String?) -> Unit) {
+        scope.launch {
+            runCatching { api.totpDisable(code) }
+                .onSuccess { onResult(it, null) }
+                .onFailure { onResult(false, friendlyError(it)) }
         }
     }
 

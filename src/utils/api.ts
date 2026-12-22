@@ -466,6 +466,11 @@ export const authStorage = {
   },
 };
 
+function clearStaleGatewayHome(): void {
+  runtimeGatewayHomeId = null;
+  authStorage.remove('home_server_id');
+}
+
 let refreshPromise: Promise<boolean> | null = null;
 
 async function refreshAccessToken(): Promise<boolean> {
@@ -474,11 +479,16 @@ async function refreshAccessToken(): Promise<boolean> {
     const refreshToken = authStorage.get('refresh_token');
     if (!refreshToken) return false;
     try {
-      const response = await fetch(`${apiBase()}/auth/refresh`, {
+      const postRefresh = () => fetch(`${apiBase()}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ refreshToken, refresh_token: refreshToken }),
       });
+      let response = await postRefresh();
+      if (response.status === 404 && runtimeGatewayHomeId) {
+        clearStaleGatewayHome();
+        response = await postRefresh();
+      }
       if (!response.ok) return false;
       const data = await response.json();
       if (!data.accessToken) return false;
@@ -511,13 +521,22 @@ export async function request(path: string, options: RequestInit = {}, retryOn40
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
   let response: Response;
-  try {
+  const doFetch = async () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 45000);
     try {
-      response = await fetch(`${apiBase()}${path}`, { ...options, headers, signal: controller.signal });
+      return await fetch(`${apiBase()}${path}`, { ...options, headers, signal: controller.signal });
     } finally {
       clearTimeout(timeout);
+    }
+  };
+  try {
+    const viaGateway = Boolean(runtimeGatewayHomeId);
+    response = await doFetch();
+    if (response.status === 404 && viaGateway) {
+      // Stale home-server id from an older server identity: retry directly; /auth/me refreshes it.
+      clearStaleGatewayHome();
+      response = await doFetch();
     }
   } catch (error) {
     throw networkError(error);
@@ -612,12 +631,51 @@ export const authAPI = {
     };
   },
 
-  signin: async (identifier: string, password: string) => {
+  signin: async (identifier: string, password: string, totpCode?: string) => {
     // The backend accepts an email or a username in `identifier`; `email` is kept for older clients.
-    const data: any = await request('/auth/login', jsonBody({ identifier, email: identifier, password }), false);
+    const data: any = await request('/auth/login', jsonBody({ identifier, email: identifier, password, totpCode: totpCode?.trim() || undefined }), false);
     rememberHomeServer(data.homeServerId);
     return { user: legacyUser(data.user), access_token: data.accessToken, refresh_token: data.refreshToken, home_server_id: data.homeServerId };
   },
+
+  qrStart: async () => {
+    const data: any = await request('/auth/qr/start', jsonBody({}), false);
+    return {
+      id: String(data.id || ''),
+      secret: String(data.secret || ''),
+      payload: String(data.payload || ''),
+      expiresIn: Number(data.expiresIn || 0),
+      qrPngBase64: String(data.qrPngBase64 || ''),
+    };
+  },
+
+  qrPoll: async (id: string, secret: string) => {
+    const data: any = await request(`/auth/qr/${encodeURIComponent(id)}?secret=${encodeURIComponent(secret)}`, {}, false);
+    if (data?.accessToken && data?.user) {
+      rememberHomeServer(data.homeServerId);
+      return {
+        approved: true as const,
+        user: legacyUser(data.user),
+        access_token: data.accessToken as string,
+        refresh_token: data.refreshToken as string | null,
+        home_server_id: data.homeServerId as string | undefined,
+      };
+    }
+    return { approved: false as const, status: String(data?.status || 'pending') };
+  },
+
+  qrApprove: (id: string, secret: string) => request('/auth/qr/approve', jsonBody({ id, secret })),
+
+  totpStatus: async (): Promise<boolean> => {
+    const data: any = await request('/auth/totp/status');
+    return Boolean(data?.enabled);
+  },
+  totpSetup: async () => {
+    const data: any = await request('/auth/totp/setup', jsonBody({}));
+    return { secret: String(data?.secret || ''), otpauthUri: String(data?.otpauthUri || ''), qrPngBase64: String(data?.qrPngBase64 || '') };
+  },
+  totpConfirm: (code: string) => request('/auth/totp/confirm', jsonBody({ code })),
+  totpDisable: (code: string) => request('/auth/totp/disable', jsonBody({ code })),
 
   checkUsername: async (username: string): Promise<{ available: boolean; valid: boolean }> => {
     const data: any = await request(`/auth/check-username?username=${encodeURIComponent(username)}`, {}, false);

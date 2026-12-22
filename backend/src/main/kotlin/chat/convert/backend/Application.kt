@@ -9,6 +9,8 @@ import chat.convert.backend.auth.AuthException
 import chat.convert.backend.auth.AuthGateway
 import chat.convert.backend.auth.AuthUser
 import chat.convert.backend.auth.RegistrationGuard
+import chat.convert.backend.auth.TotpService
+import chat.convert.backend.auth.QrLoginService
 import chat.convert.backend.auth.SupabaseAuthGateway
 import chat.convert.backend.calls.LiveKitTokenService
 import chat.convert.backend.db.Db
@@ -87,6 +89,8 @@ class ConvertApp(
     private val mediaResolver: (String?) -> String? = { signer.resolve(it) }
     val users = UsersRepository(db, mediaResolver, config.superadminUsername)
     val registrationGuard = RegistrationGuard(config.registerPowDifficulty)
+    val totp = TotpService(db)
+    val qrLogin = QrLoginService(config.publicUrl)
     val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
     val conversations = ConversationsRepository(db, messages, mediaResolver)
     val notifications = NotificationsRepository(db)
@@ -440,6 +444,9 @@ fun Application.module(app: ConvertApp) {
                 post("/auth/register/challenge") { call.handleRegisterChallenge(app) }
                 post("/auth/register") { call.handleRegister(app) }
                 post("/auth/login") { call.handleLogin(app) }
+                post("/auth/qr/start") { call.handleQrStart(app) }
+                get("/auth/qr/{id}") { call.handleQrPoll(app) }
+                post("/auth/qr/approve") { call.handleQrApprove(app) }
                 post("/auth/recover") { call.handleRecover(app) }
                 post("/auth/reset-password") { call.handleResetPassword(app) }
             }
@@ -450,6 +457,10 @@ fun Application.module(app: ConvertApp) {
                 post("/activity") { call.handleActivity(app) }
                 post("/change-password") { call.handleChangePassword(app) }
                 post("/change-email") { call.handleChangeEmail(app) }
+                get("/totp/status") { call.handleTotpStatus(app) }
+                post("/totp/setup") { call.handleTotpSetup(app) }
+                post("/totp/confirm") { call.handleTotpConfirm(app) }
+                post("/totp/disable") { call.handleTotpDisable(app) }
             }
 
             rateLimit(RateLimitName("api")) {
@@ -709,8 +720,90 @@ private suspend fun ApplicationCall.handleLogin(app: ConvertApp) {
     }
     val session = app.auth.signIn(email, req.password)
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, null, null, app.config.firstUserAdmin) }
+    val userId = UUID.fromString(user.id)
+    if (app.totp.requires(userId)) {
+        val code = req.totpCode?.trim().orEmpty()
+        if (code.isEmpty()) {
+            runCatching { app.auth.signOut(session.accessToken) }
+            throw ServiceException(401, "Введите код подтверждения из приложения-аутентификатора", "TOTP_REQUIRED")
+        }
+        if (!app.totp.verifyForLogin(userId, code)) {
+            runCatching { app.auth.signOut(session.accessToken) }
+            throw ServiceException(401, "Неверный код подтверждения", "TOTP_INVALID")
+        }
+    }
     app.users.touch(session.user.id)
     respond(AuthResponse(user = app.users.findById(session.user.id, session.user.id) ?: user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn, homeServerId = app.homeServerId))
+}
+
+private suspend fun ApplicationCall.handleQrStart(app: ConvertApp) {
+    val start = app.qrLogin.start()
+    respond(buildJsonObject {
+        put("id", start.id)
+        put("secret", start.secret)
+        put("payload", start.payload)
+        put("expiresIn", start.expiresInSeconds)
+        put("qrPngBase64", start.qrPngBase64)
+    })
+}
+
+private suspend fun ApplicationCall.handleQrPoll(app: ConvertApp) {
+    val id = parameters["id"]?.trim().orEmpty()
+    val secret = request.queryParameters["secret"]?.trim().orEmpty()
+    if (id.isEmpty() || secret.isEmpty()) throw ServiceException(400, "Некорректный QR-запрос", "QR_INVALID")
+    when (val result = app.qrLogin.poll(id, secret)) {
+        is QrLoginService.PollResult.Pending -> respond(buildJsonObject { put("status", "pending") })
+        is QrLoginService.PollResult.Expired -> throw ServiceException(410, "QR-код истёк. Обновите код на странице входа.", "QR_EXPIRED")
+        is QrLoginService.PollResult.Approved -> {
+            val session = try {
+                app.auth.createSessionForUser(result.userId)
+            } catch (e: AuthException) {
+                throw ServiceException(400, e.message ?: "QR-вход недоступен", "QR_UNAVAILABLE")
+            }
+            val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email, null, null, app.config.firstUserAdmin) }
+            app.users.touch(session.user.id)
+            respond(AuthResponse(user = app.users.findById(session.user.id, session.user.id) ?: user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn, homeServerId = app.homeServerId))
+        }
+    }
+}
+
+private suspend fun ApplicationCall.handleQrApprove(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<QrApproveRequest>()
+    if (!app.qrLogin.approve(req.id.trim(), req.secret.trim(), p.id)) {
+        throw ServiceException(400, "QR-код недействителен или истёк", "QR_INVALID")
+    }
+    respond(buildJsonObject { put("status", "approved") })
+}
+
+private suspend fun ApplicationCall.handleTotpStatus(app: ConvertApp) {
+    val p = auth(app)
+    respond(buildJsonObject { put("enabled", app.totp.isEnabled(p.id)) })
+}
+
+private suspend fun ApplicationCall.handleTotpSetup(app: ConvertApp) {
+    val p = auth(app)
+    val username = app.db.readOnly { c -> c.queryOne("select username from profiles where id = ?", p.id) { it.getString("username") } } ?: "user"
+    val setup = app.totp.beginSetup(p.id, username)
+    respond(buildJsonObject {
+        put("secret", setup.secret)
+        put("otpauthUri", setup.otpauthUri)
+        put("qrPngBase64", setup.qrPngBase64)
+    })
+}
+
+private suspend fun ApplicationCall.handleTotpConfirm(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<ConfirmTotpRequest>()
+    if (!app.totp.confirm(p.id, req.code)) throw ServiceException(400, "Неверный код. Проверьте время на устройстве и попробуйте снова.", "TOTP_INVALID")
+    respond(buildJsonObject { put("enabled", true) })
+}
+
+private suspend fun ApplicationCall.handleTotpDisable(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<DisableTotpRequest>()
+    if (!app.totp.disable(p.id, req.code)) throw ServiceException(400, "Неверный код подтверждения", "TOTP_INVALID")
+    respond(buildJsonObject { put("enabled", false) })
 }
 
 private suspend fun ApplicationCall.handleRefresh(app: ConvertApp) {

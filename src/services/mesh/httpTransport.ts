@@ -102,11 +102,14 @@ export class HttpMeshTransport implements MeshGatewayTransport {
     if (!refresh) return null;
     this.refreshInFlight = (async () => {
       try {
-        const response = await this.rawFetch(`${meshApiRoot(record.baseUrl)}${this.pathFor(record, '/auth/refresh')}`, {
+        const post = (path: string) => this.rawFetch(`${meshApiRoot(record.baseUrl)}${path}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refreshToken: refresh, refresh_token: refresh }),
         });
+        const routed = this.pathFor(record, '/auth/refresh');
+        let response = await post(routed);
+        if (response.status === 404 && routed !== '/auth/refresh') response = await post('/auth/refresh');
         if (!response.ok) return null;
         const data = await response.json();
         if (!data?.accessToken) return null;
@@ -135,9 +138,13 @@ export class HttpMeshTransport implements MeshGatewayTransport {
     const routed = this.pathFor(record, path);
     let token = this.getAccessToken();
     let response = await this.rawFetch(`${base}${routed}`, build(token));
+    // Stale home-server id: a 404 through /gateway/{home} must fall back to the selected node directly.
+    if (response.status === 404 && routed !== path) {
+      response = await this.rawFetch(`${base}${path}`, build(token));
+    }
     if (response.status === 401) {
       token = await this.refreshToken(record);
-      if (token) response = await this.rawFetch(`${base}${routed}`, build(token));
+      if (token) response = await this.rawFetch(`${base}${path}`, build(token));
     }
     return response;
   }

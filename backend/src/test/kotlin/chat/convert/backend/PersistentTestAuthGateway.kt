@@ -8,6 +8,7 @@ import chat.convert.backend.db.Db
 import chat.convert.backend.db.exec
 import chat.convert.backend.db.queryOne
 import kotlinx.serialization.json.JsonObject
+import org.slf4j.LoggerFactory
 import java.util.UUID
 
 /**
@@ -16,6 +17,8 @@ import java.util.UUID
  * service restart requires signing in again, while accounts survive.
  */
 class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : AuthGateway {
+    private val log = LoggerFactory.getLogger("TestAuth")
+
     init {
         db.tx { c ->
             c.exec("""create table if not exists local_test_auth_users (
@@ -26,6 +29,12 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
                 refresh_token text not null unique,
                 user_id uuid not null references local_test_auth_users(id) on delete cascade,
                 expires_at timestamptz not null,
+                created_at timestamptz not null default now())""")
+            c.exec("""create table if not exists local_test_password_resets (
+                token text primary key,
+                user_id uuid not null references local_test_auth_users(id) on delete cascade,
+                expires_at timestamptz not null,
+                used boolean not null default false,
                 created_at timestamptz not null default now())""")
         }
         seedFromEnv(seedUsers)
@@ -40,13 +49,26 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
             val password = parts.subList(2, parts.size).joinToString(":")
             runCatching {
                 db.tx { c ->
-                    val existing = c.queryOne("select id from local_test_auth_users where lower(email) = ?", email) { it.getObject("id") as UUID }
-                    if (existing != null) return@tx
-                    val profileId = c.queryOne("select id from profiles where lower(username) = ? and deleted_at is null", username) { it.getObject("id") as UUID } ?: return@tx
+                    // Never overwrite an existing account or its changed password.
+                    val existingAuth = c.queryOne("select id from local_test_auth_users where lower(email) = lower(?)", email) { it.getObject("id") as UUID }
+                    if (existingAuth != null) return@tx
+                    val profileId = c.queryOne("select id from profiles where lower(username) = lower(?) and deleted_at is null", username) { it.getObject("id") as UUID }
+                        ?: c.queryOne("select id from profiles where lower(email) = lower(?) and deleted_at is null", email) { it.getObject("id") as UUID }
+                        ?: run {
+                            val newId = UUID.randomUUID()
+                            c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", newId, email)
+                            val count = c.queryOne("select count(*) as c from profiles where deleted_at is null") { it.getLong("c") } ?: 0L
+                            val role = if (count == 0L) "admin" else "admin"
+                            c.exec(
+                                "insert into profiles (id, email, username, display_name, role, last_seen_at) values (?, ?, ?, ?, ?, now())",
+                                newId, email, username, username, role,
+                            )
+                            newId
+                        }
                     c.exec("insert into local_test_auth_users (id, email, password) values (?, ?, ?)", profileId, email, password)
                     c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", profileId, email)
                 }
-            }
+            }.onFailure { log.warn("Seed user {} failed: {}", username, it.message) }
         }
     }
 
@@ -114,13 +136,52 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
         db.tx { c -> c.exec("delete from local_test_auth_sessions where access_token = ?", accessToken) }
     }
 
-    override suspend fun recover(email: String, redirectTo: String) {}
+    override suspend fun recover(email: String, redirectTo: String) {
+        val normalized = email.trim().lowercase()
+        val userId = db.readOnly { c ->
+            c.queryOne("select id from local_test_auth_users where lower(email) = ?", normalized) { it.getObject("id") as UUID }
+        } ?: return
+        val token = "reset-" + UUID.randomUUID()
+        db.tx { c ->
+            c.exec("delete from local_test_password_resets where user_id = ? or expires_at < now()", userId)
+            c.exec(
+                "insert into local_test_password_resets (token, user_id, expires_at) values (?, ?, now() + interval '15 minutes')",
+                token, userId,
+            )
+        }
+        // No SMTP is configured on the lightweight test node, so the one-time reset link is written
+        // to the service journal for the administrator; production uses Supabase/GoTrue email delivery.
+        log.info("Password recovery link for {}: {}/reset-password?token={}", normalized, redirectTo.trimEnd('/'), token)
+    }
+
+    override suspend fun createSessionForUser(userId: UUID): AuthSession {
+        val row = db.readOnly { c ->
+            c.queryOne("select id, email from local_test_auth_users where id = ?", userId) {
+                AuthUser(it.getObject("id") as UUID, it.getString("email"), true)
+            }
+        } ?: throw AuthException(404, "Пользователь не найден")
+        return createSession(row)
+    }
 
     override suspend fun updatePassword(accessToken: String, newPassword: String) {
-        val user = getUser(accessToken) ?: throw AuthException(401, "Invalid token")
-        db.tx { c ->
-            c.exec("update local_test_auth_users set password = ? where id = ?", newPassword, user.id)
-            c.exec("delete from local_test_auth_sessions where user_id = ? and access_token <> ?", user.id, accessToken)
+        val sessionUser = getUser(accessToken)
+        if (sessionUser != null) {
+            db.tx { c ->
+                c.exec("update local_test_auth_users set password = ? where id = ?", newPassword, sessionUser.id)
+                c.exec("delete from local_test_auth_sessions where user_id = ? and access_token <> ?", sessionUser.id, accessToken)
+            }
+            return
+        }
+        // Password reset link token (one-time, 15 minute TTL).
+        val resetUserId = db.tx { c ->
+            val userId = c.queryOne(
+                "select user_id from local_test_password_resets where token = ? and used = false and expires_at > now()",
+                accessToken,
+            ) { it.getObject("user_id") as UUID } ?: throw AuthException(401, "Invalid token")
+            c.exec("update local_test_password_resets set used = true where token = ?", accessToken)
+            c.exec("update local_test_auth_users set password = ? where id = ?", newPassword, userId)
+            c.exec("delete from local_test_auth_sessions where user_id = ?", userId)
+            userId
         }
     }
 
