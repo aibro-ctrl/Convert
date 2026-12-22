@@ -9,7 +9,6 @@ import chat.convert.backend.db.exec
 import chat.convert.backend.db.queryOne
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Test-host auth gateway backed by the local PostgreSQL table `local_test_auth_users`.
@@ -17,13 +16,16 @@ import java.util.concurrent.ConcurrentHashMap
  * service restart requires signing in again, while accounts survive.
  */
 class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : AuthGateway {
-    private val accessTokens = ConcurrentHashMap<String, AuthUser>()
-    private val refreshTokens = ConcurrentHashMap<String, AuthUser>()
-
     init {
         db.tx { c ->
             c.exec("""create table if not exists local_test_auth_users (
                 id uuid primary key, email text not null unique, password text not null,
+                created_at timestamptz not null default now())""")
+            c.exec("""create table if not exists local_test_auth_sessions (
+                access_token text primary key,
+                refresh_token text not null unique,
+                user_id uuid not null references local_test_auth_users(id) on delete cascade,
+                expires_at timestamptz not null,
                 created_at timestamptz not null default now())""")
         }
         seedFromEnv(seedUsers)
@@ -48,12 +50,18 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
         }
     }
 
-    private fun session(user: AuthUser): AuthSession {
+    private fun createSession(user: AuthUser): AuthSession {
+        // Sessions are persisted in PostgreSQL so backend redeploys/restarts keep users signed in.
+        db.tx { c -> c.exec("delete from local_test_auth_sessions where expires_at < now()") }
         val access = "access-${UUID.randomUUID()}"
         val refresh = "refresh-${UUID.randomUUID()}"
-        accessTokens[access] = user
-        refreshTokens[refresh] = user
-        return AuthSession(user, access, refresh, 3600)
+        db.tx { c ->
+            c.exec(
+                "insert into local_test_auth_sessions (access_token, refresh_token, user_id, expires_at) values (?, ?, ?, now() + interval '30 days')",
+                access, refresh, user.id,
+            )
+        }
+        return AuthSession(user, access, refresh, 30L * 24 * 3600)
     }
 
     override suspend fun signUp(email: String, password: String, metadata: JsonObject): AuthSession {
@@ -65,7 +73,7 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
             c.exec("insert into local_test_auth_users (id, email, password) values (?, ?, ?)", id, normalized, password)
             c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, normalized)
         }
-        return session(AuthUser(id, normalized, emailConfirmed = true, metadata = metadata))
+        return createSession(AuthUser(id, normalized, emailConfirmed = true, metadata = metadata))
     }
 
     override suspend fun signIn(email: String, password: String): AuthSession {
@@ -75,23 +83,45 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
                 AuthUser(it.getObject("id") as UUID, it.getString("email"), true)
             }
         } ?: throw AuthException(400, "Invalid login credentials")
-        return session(row)
+        return createSession(row)
     }
 
     override suspend fun refresh(refreshToken: String): AuthSession {
-        val user = refreshTokens[refreshToken] ?: throw AuthException(401, "Invalid refresh token")
-        return session(user)
+        val user = db.tx { c ->
+            val row = c.queryOne(
+                """select u.id, u.email from local_test_auth_sessions s
+                   join local_test_auth_users u on u.id = s.user_id
+                   where s.refresh_token = ? and s.expires_at > now()""",
+                refreshToken,
+            ) { AuthUser(it.getObject("id") as UUID, it.getString("email"), true) }
+                ?: throw AuthException(401, "Invalid refresh token")
+            c.exec("delete from local_test_auth_sessions where refresh_token = ?", refreshToken)
+            row
+        }
+        return createSession(user)
     }
 
-    override suspend fun getUser(accessToken: String): AuthUser? = accessTokens[accessToken]
+    override suspend fun getUser(accessToken: String): AuthUser? = db.readOnly { c ->
+        c.queryOne(
+            """select u.id, u.email from local_test_auth_sessions s
+               join local_test_auth_users u on u.id = s.user_id
+               where s.access_token = ? and s.expires_at > now()""",
+            accessToken,
+        ) { AuthUser(it.getObject("id") as UUID, it.getString("email"), true) }
+    }
 
-    override suspend fun signOut(accessToken: String) { accessTokens.remove(accessToken) }
+    override suspend fun signOut(accessToken: String) {
+        db.tx { c -> c.exec("delete from local_test_auth_sessions where access_token = ?", accessToken) }
+    }
 
     override suspend fun recover(email: String, redirectTo: String) {}
 
     override suspend fun updatePassword(accessToken: String, newPassword: String) {
-        val user = accessTokens[accessToken] ?: throw AuthException(401, "Invalid token")
-        db.tx { c -> c.exec("update local_test_auth_users set password = ? where id = ?", newPassword, user.id) }
+        val user = getUser(accessToken) ?: throw AuthException(401, "Invalid token")
+        db.tx { c ->
+            c.exec("update local_test_auth_users set password = ? where id = ?", newPassword, user.id)
+            c.exec("delete from local_test_auth_sessions where user_id = ? and access_token <> ?", user.id, accessToken)
+        }
     }
 
     override suspend fun adminUpdateUser(userId: UUID, email: String?, password: String?, metadata: JsonObject?) {
