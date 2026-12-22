@@ -39,6 +39,8 @@ expect object PlatformBridge {
     fun setAutostart(enabled: Boolean): Boolean
     fun setUnreadBadge(count: Int)
     fun pushToken(): String?
+    /** Writes decrypted attachment bytes to app-private cache and returns a local file URL for UI. */
+    fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String?
 }
 
 @Composable

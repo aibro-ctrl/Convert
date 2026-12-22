@@ -566,6 +566,38 @@ private fun AuthScreen(controller: AppController) {
 }
 
 @Composable
+private fun AppNotificationCard(message: String, isError: Boolean, onDismiss: () -> Unit) {
+    val colors = convertColors
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+        shadowElevation = 10.dp,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp).widthIn(max = 430.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(32.dp).clip(RoundedCornerShape(11.dp))
+                    .background(if (isError) colors.danger.copy(alpha = 0.16f) else colors.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (isError) Icons.Default.Warning else Icons.Default.CheckCircle,
+                    null,
+                    tint = if (isError) colors.danger else colors.accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(message, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Close, "Закрыть уведомление", tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun MainScreen(controller: AppController, user: User) {
     val conversations by controller.conversations.collectAsState()
     val active by controller.activeConversation.collectAsState()
@@ -591,7 +623,10 @@ private fun MainScreen(controller: AppController, user: User) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 900.dp
         if (wide) {
-            Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+            Scaffold(snackbarHost = { SnackbarHost(snackbar) { data ->
+                val raw = data.visuals.message
+                AppNotificationCard(raw.removePrefix("Ошибка: "), raw.startsWith("Ошибка: ")) { data.dismiss() }
+            } }) { padding ->
                 Row(Modifier.fillMaxSize().padding(padding)) {
                     val railColors = convertColors
                     val railSettings by controller.settings.collectAsState()
@@ -632,14 +667,19 @@ private fun MainScreen(controller: AppController, user: User) {
                             MainTab.Contacts -> ContactsPane(controller, user)
                             MainTab.Notifications -> NotificationsPane(controller, notifications)
                             MainTab.Profile -> ProfilePane(controller, user)
-                            MainTab.Settings -> SettingsPane(controller, user)
+                            MainTab.Settings -> SettingsPane(controller, user) { tab = MainTab.Chats }
                         }
                     }
                 }
             }
         } else {
             Scaffold(
-                snackbarHost = { SnackbarHost(snackbar) },
+                snackbarHost = {
+                    SnackbarHost(snackbar) { data ->
+                        val raw = data.visuals.message
+                        AppNotificationCard(raw.removePrefix("Ошибка: "), raw.startsWith("Ошибка: ")) { data.dismiss() }
+                    }
+                },
                 bottomBar = {
                     if (active == null) {
                         NavigationBar {
@@ -675,7 +715,7 @@ private fun MainScreen(controller: AppController, user: User) {
                         MainTab.Contacts -> ContactsPane(controller, user)
                         MainTab.Notifications -> NotificationsPane(controller, notifications)
                         MainTab.Profile -> ProfilePane(controller, user)
-                        MainTab.Settings -> SettingsPane(controller, user)
+                        MainTab.Settings -> SettingsPane(controller, user) { tab = MainTab.Chats }
                     }
                 }
             }
@@ -1157,6 +1197,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var groupName by remember { mutableStateOf("") }
+    var federatedAddress by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searching by remember { mutableStateOf(false) }
     LaunchedEffect(query) {
@@ -1177,6 +1218,15 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                 if (groupMode) {
                     OutlinedTextField(groupName, { groupName = it }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (selected.isNotEmpty()) Text("Выбрано: ${selected.size}", style = MaterialTheme.typography.labelMedium)
+                }
+                if (!groupMode) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(federatedAddress, { federatedAddress = it }, label = { Text("Федеративный чат: username@server") }, singleLine = true, modifier = Modifier.weight(1f))
+                        Button(
+                            onClick = { onDismiss(); controller.startFederatedChat(federatedAddress) },
+                            enabled = federatedAddress.contains('@'),
+                        ) { Text("Написать") }
+                    }
                 }
                 OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователей (мин. 2 символа)") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -2383,22 +2433,22 @@ private fun MeshInfoRow(label: String, value: String, hint: String? = null) {
 }
 
 @Composable
-private fun SettingsPane(controller: AppController, user: User) {
+private fun SettingsPane(controller: AppController, user: User, onClose: () -> Unit = {}) {
     val settings by controller.settings.collectAsState()
     val serverUrl by controller.serverUrl.collectAsState()
     val mesh by controller.mesh.collectAsState()
     val colors = convertColors
     val sections = listOf(
-        "profile" to "Профиль",
-        "appearance" to "Оформление",
-        "chats" to "Чаты",
-        "notifications" to "Уведомления",
-        "achievements" to "Достижения",
-        "devices" to "Устройства",
-        "server" to "Сервер и сеть",
-        "about" to "О приложении",
+        Triple("profile", "Профиль", Icons.Default.Person),
+        Triple("appearance", "Оформление", Icons.Default.Palette),
+        Triple("chats", "Чаты", Icons.Default.Chat),
+        Triple("notifications", "Уведомления", Icons.Default.Notifications),
+        Triple("achievements", "Достижения", Icons.Default.Star),
+        Triple("devices", "Устройства", Icons.Default.Devices),
+        Triple("server", "Сервер и сеть", Icons.Default.Public),
+        Triple("about", "О приложении", Icons.Default.Info),
     )
-    var section by remember { mutableStateOf("appearance") }
+    var section by remember { mutableStateOf("profile") }
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     var directoryInput by remember(mesh.customDirectoryUrl) { mutableStateOf(mesh.customDirectoryUrl ?: "") }
     val availableRegions = buildList {
@@ -2420,38 +2470,79 @@ private fun SettingsPane(controller: AppController, user: User) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)) {
-            Text("Настройки", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
-            Text("Одинаковые разделы на Web, Android и Windows", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary)
-        }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            sections.forEach { (key, label) ->
-                val active = section == key
-                Surface(
-                    shape = RoundedCornerShape(11.dp),
-                    color = if (active) colors.accentSoft else Color.Transparent,
-                    modifier = Modifier.clickable { section = key },
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val containerWidth = maxWidth
+        val wide = containerWidth >= 760.dp
+        var mobileDetail by remember { mutableStateOf(false) }
+        val openSection: (String) -> Unit = { key -> section = key; mobileDetail = true }
+        Row(Modifier.fillMaxSize()) {
+            if (wide || !mobileDetail) {
+                Column(
+                    Modifier.width(if (wide) 300.dp else containerWidth).fillMaxHeight().background(colors.sidebar)
+                        .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 14.dp),
                 ) {
-                    Text(
-                        label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        color = if (active) colors.accent else colors.textSecondary,
-                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Настройки", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { openSection("profile") }) { Text("Изм.", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp), color = colors.surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.fillMaxWidth().clickable { openSection("profile") }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(user.displayName ?: user.username, 48, user.avatarUrl)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(user.displayName?.takeIf { it.isNotBlank() } ?: user.username, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("@${user.username}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = colors.textTertiary)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    sections.forEach { (key, label, icon) ->
+                        val active = section == key
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) Color.Transparent else Color.Transparent,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(14.dp))
+                                .then(if (active) Modifier.background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd))) else Modifier)
+                                .clickable { openSection(key) },
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(34.dp).clip(RoundedCornerShape(11.dp))
+                                        .background(if (active) Color.White.copy(alpha = 0.2f) else colors.accentSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(icon, null, tint = if (active) Color.White else colors.accent, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Text(label, color = if (active) Color.White else colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Icon(Icons.Default.ChevronRight, null, tint = if (active) Color.White.copy(alpha = 0.8f) else colors.textTertiary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                 }
+                if (wide) VerticalDivider(color = colors.border)
             }
-        }
-        HorizontalDivider(color = colors.border)
-        if (section == "profile") {
-            ProfilePane(controller, user)
-        } else {
-            Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
+            if (wide || mobileDetail) {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 12.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { if (wide) onClose() else mobileDetail = false }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = colors.textPrimary)
+                        }
+                        Text(sections.firstOrNull { it.first == section }?.second ?: "Настройки", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (section == "profile") {
+                        ProfilePane(controller, user)
+                    } else {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
                 when (section) {
                     "appearance" -> {
                         SettingsSection("Тема", "Применяется ко всем экранам и сохраняется на устройстве.") {
@@ -2653,11 +2744,14 @@ private fun SettingsPane(controller: AppController, user: User) {
                     "about" -> SettingsSection("О приложении") {
                         Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         Text("Пользователь: @${user.username} (${user.id})", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                        Text("Пароли и токены хранятся в защищённом хранилище устройства. Сквозное шифрование (E2EE) не заявлено: транспорт защищён TLS, доступ ограничен RLS и приватным хранилищем файлов.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                        Text("Пароли и токены хранятся в защищённом хранилище устройства. Клиентское шифрование включено как неаудированная база; независимый аудит не проводился, поэтому E2EE не заявляется как проверенное.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
                 if (section == "about" || section == "profile") {
                     OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                }
+                        }
+                    }
                 }
             }
         }

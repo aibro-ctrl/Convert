@@ -15,10 +15,26 @@ if ! command -v limactl >/dev/null 2>&1; then
     echo "Installing Lima via Homebrew..."
     brew install lima
   else
-    echo "Lima is required (https://lima-vm.io/docs/installation/). Install Homebrew or limactl and retry." >&2
-    exit 1
+    echo "Installing Lima into $HOME/.local (no Homebrew required)..."
+    LIMA_VERSION="${LIMA_VERSION:-2.3.1}"
+    case "$(uname -m)" in
+      arm64|aarch64) LIMA_ARCH="arm64" ;;
+      x86_64|amd64) LIMA_ARCH="x86_64" ;;
+      *) echo "Unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    LIMA_TGZ="/tmp/lima-${LIMA_VERSION}-${LIMA_ARCH}.tgz"
+    curl -fL "https://github.com/lima-vm/lima/releases/download/v${LIMA_VERSION}/lima-${LIMA_VERSION}-Darwin-${LIMA_ARCH}.tar.gz" -o "$LIMA_TGZ"
+    mkdir -p "$HOME/.local"
+    tar -xzf "$LIMA_TGZ" -C "$HOME/.local"
+    rm -f "$LIMA_TGZ"
+    export PATH="$HOME/.local/bin:$PATH"
   fi
 fi
+if ! command -v limactl >/dev/null 2>&1; then
+  echo "limactl is still unavailable. Install Lima (https://lima-vm.io/docs/installation/) and retry." >&2
+  exit 1
+fi
+echo "Lima: $(limactl --version 2>/dev/null || echo installed)"
 if ! limactl list -q 2>/dev/null | grep -qx "$VM_NAME"; then
   echo "Creating Linux VM '$VM_NAME' (4 CPU, 6 GiB RAM, 30 GiB disk)..."
   limactl start --name="$VM_NAME" --tty=false --cpus=4 --memory=6 --disk=30 template://docker

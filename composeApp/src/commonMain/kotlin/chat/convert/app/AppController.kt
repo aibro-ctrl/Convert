@@ -1,5 +1,6 @@
 package chat.convert.app
 
+import chat.convert.shared.e2ee.E2eeAttachmentRef
 import chat.convert.shared.e2ee.E2eeB64
 import chat.convert.shared.e2ee.E2eeClient
 import chat.convert.shared.e2ee.E2eeCrypto
@@ -606,13 +607,23 @@ class AppController(
 
     private suspend fun decryptMessageLocal(message: Message): Message {
         val payload = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull() ?: return message
-        return message.copy(
-            content = payload.text,
-            attachments = if (payload.attachments.isEmpty()) message.attachments else message.attachments.map { att ->
-                val ref = payload.attachments.firstOrNull { it.id == att.id }
-                if (ref != null) att.copy(fileName = ref.fileName ?: att.fileName, contentType = ref.contentType ?: att.contentType) else att
-            },
-        )
+        val attachments = if (payload.attachments.isEmpty()) message.attachments else message.attachments.map { att ->
+            val ref = payload.attachments.firstOrNull { it.id == att.id }
+            if (ref == null) att else {
+                val localUrl = runCatching {
+                    val url = att.url ?: return@runCatching null
+                    val cipher = http.get(url).body<ByteArray>()
+                    val plain = e2ee.decryptAttachment(ref, cipher)
+                    PlatformBridge.cacheDecryptedFile(ref.fileName ?: att.fileName, plain)
+                }.getOrNull()
+                att.copy(
+                    fileName = ref.fileName ?: att.fileName,
+                    contentType = ref.contentType ?: att.contentType,
+                    url = localUrl ?: att.url,
+                )
+            }
+        }
+        return message.copy(content = payload.text, attachments = attachments)
     }
 
     private suspend fun encryptForConversation(conversation: Conversation, content: String, type: String): String {
@@ -694,14 +705,32 @@ class AppController(
         scope.launch {
             emitInfo(if (typeOverride == "voice") "Отправка голосового сообщения…" else if (typeOverride == "video_note") "Отправка кружка…" else "Загрузка файла «${file.name}»…")
             try {
-                val uploaded = api.uploadFile(file.bytes, file.name, file.contentType)
                 val type = typeOverride ?: when {
                     file.contentType.startsWith("image/") -> "image"
                     file.contentType.startsWith("video/") -> "video"
                     file.contentType.startsWith("audio/") -> "voice"
                     else -> "file"
                 }
-                val message = api.sendMessage(conv.id, randomUuid(), "", type, replyToId, listOf(uploaded.id))
+                val members = conv.memberIds.ifEmpty { conv.members.map { it.userId } }
+                val useE2ee = conv.type != "public" && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
+                val message: Message
+                if (useE2ee) {
+                    // Attachment bytes are encrypted with a random AES-256-GCM key; the key/iv travel
+                    // only inside the per-device message envelope.
+                    val encrypted = e2ee.encryptAttachment(file.bytes)
+                    val uploaded = api.uploadFile(encrypted.ciphertext, file.name + ".enc", "application/octet-stream")
+                    val ref = E2eeAttachmentRef(uploaded.id, encrypted.key, encrypted.iv, file.name, file.contentType)
+                    val envelope = e2ee.encryptForMembers(members, E2eePayload(text = "", type = type, attachments = listOf(ref)))
+                        ?: throw IllegalStateException("E2EE key initialization failed")
+                    val sent = api.sendMessage(conv.id, randomUuid(), envelope, type, replyToId, listOf(uploaded.id))
+                    // Local copy: cache plaintext directly for immediate display without re-downloading.
+                    val localUrl = PlatformBridge.cacheDecryptedFile(file.name, file.bytes)
+                    val plainAttachments = sent.attachments.map { it.copy(fileName = file.name, contentType = file.contentType, url = localUrl ?: it.url) }
+                    message = sent.copy(content = "", attachments = plainAttachments.ifEmpty { sent.attachments })
+                } else {
+                    val uploaded = api.uploadFile(file.bytes, file.name, file.contentType)
+                    message = decryptMessageLocal(api.sendMessage(conv.id, randomUuid(), "", type, replyToId, listOf(uploaded.id)))
+                }
                 upsertMessage(message)
                 upsertConversation(conv.copy(lastMessage = message, lastMessageAt = message.createdAt))
                 onDone()
@@ -757,6 +786,21 @@ class AppController(
             try {
                 val conv = api.directConversation(user.id)
                 upsertConversation(conv)
+                openConversation(conv)
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
+    fun startFederatedChat(address: String, onDone: () -> Unit = {}) {
+        val trimmed = address.trim()
+        if (!trimmed.contains('@')) { emitError("Укажите адрес вида username@server"); return }
+        scope.launch {
+            try {
+                val conv = api.createFederatedConversation(trimmed)
+                upsertConversation(conv)
+                onDone()
                 openConversation(conv)
             } catch (e: Exception) {
                 emitError(friendlyError(e))

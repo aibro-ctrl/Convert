@@ -238,10 +238,14 @@ actual object PlatformBridge {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setSmallIcon(chat.convert.app.R.drawable.ic_convert_notification)
+            .setColor(0xFF713BFF.toInt())
+            .setColorized(false)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
@@ -257,6 +261,15 @@ actual object PlatformBridge {
     actual fun setUnreadBadge(count: Int) {}
 
     actual fun pushToken(): String? = appContext?.getSharedPreferences("convert_push", Context.MODE_PRIVATE)?.getString("fcm_token", null)
+
+    actual fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String? = runCatching {
+        val context = appContext ?: return@runCatching null
+        val dir = java.io.File(context.cacheDir, "attachments").apply { mkdirs() }
+        val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifBlank { "file" }
+        val file = java.io.File(dir, "${java.util.UUID.randomUUID()}-$safe")
+        file.writeBytes(bytes)
+        file.toURI().toString()
+    }.getOrNull()
 
     private const val CHANNEL_ID = "convert_messages"
 }

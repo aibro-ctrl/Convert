@@ -2,6 +2,7 @@ package chat.convert.backend
 
 import chat.convert.backend.db.Db
 import chat.convert.backend.db.exec
+import chat.convert.backend.db.query
 import chat.convert.backend.mesh.FederationAck
 import chat.convert.backend.mesh.FederationEnvelope
 import chat.convert.backend.mesh.HealthReport
@@ -630,6 +631,95 @@ class MeshIntegrationTest {
         assertEquals(403, unsigned.statusCode())
         // Unknown home id is rejected before any network call.
         assertEquals(404, get("${gateway.baseUrl}/api/v1/gateway/no-such-home/livekit/rtc").statusCode())
+    }
+
+    @Test
+    fun `federated direct chat delivers messages between ordinary chats on different nodes`() = runBlocking {
+        converge()
+        val nodeA = nodes[0]
+        val nodeB = nodes[1]
+        val idA = nodeA.app.mesh!!.identity.serverId
+        val idB = nodeB.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val emailA = "fed-alice-$suffix@example.com"
+        val emailB = "fed-bob-$suffix@example.com"
+        val aliceName = "fed_alice_$suffix"
+        val bobName = "fed_bob_$suffix"
+
+        val regA = post("${nodeA.baseUrl}/api/v1/auth/register", """{"email":"$emailA","password":"password123","username":"$aliceName"}""")
+        val regB = post("${nodeB.baseUrl}/api/v1/auth/register", """{"email":"$emailB","password":"password123","username":"$bobName"}""")
+        assertEquals(201, regA.statusCode(), regA.body())
+        assertEquals(201, regB.statusCode(), regB.body())
+        val tokenA = meshJson.parseToJsonElement(regA.body()).jsonObject["accessToken"]!!.jsonPrimitive.content
+        val tokenB = meshJson.parseToJsonElement(regB.body()).jsonObject["accessToken"]!!.jsonPrimitive.content
+        val aliceId = meshJson.parseToJsonElement(regA.body()).jsonObject["user"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val bobId = meshJson.parseToJsonElement(regB.body()).jsonObject["user"]!!.jsonObject["id"]!!.jsonPrimitive.content
+
+        // Alice starts an ordinary direct chat by federated address username@homeServerId.
+        val started = postAuth("${nodeA.baseUrl}/api/v1/conversations/federated", tokenA, """{"address":"$bobName@$idB"}""")
+        assertEquals(201, started.statusCode(), started.body())
+        val convA = meshJson.parseToJsonElement(started.body()).jsonObject["conversation"]!!.jsonObject
+        val convAId = convA["id"]!!.jsonPrimitive.content
+        assertEquals("direct", convA["type"]!!.jsonPrimitive.content)
+        assertEquals(bobName, convA["otherUser"]!!.jsonObject["username"]!!.jsonPrimitive.content)
+
+        // Outbox delivers direct.init -> Bob gets a mirrored ordinary direct chat on node B.
+        val initDelivered = nodeA.app.federation!!.processOutboxOnce(force = true)
+        var convBId: String? = null
+        repeat(20) {
+            if (convBId == null) {
+                val listB = getAuth("${nodeB.baseUrl}/api/v1/conversations", tokenB)
+                assertEquals(200, listB.statusCode(), listB.body())
+                convBId = meshJson.parseToJsonElement(listB.body()).jsonObject["conversations"]!!.jsonArray
+                    .map { it.jsonObject }.firstOrNull { it["otherUser"]?.jsonObject?.get("username")?.jsonPrimitive?.content == aliceName }
+                    ?.get("id")?.jsonPrimitive?.content
+                if (convBId == null) Thread.sleep(150)
+            }
+        }
+        assertNotNull(convBId, "Bob should receive the mirrored federated direct chat (delivered=$initDelivered)")
+
+        // Alice sends a message; a duplicate clientId returns the same message without a second envelope.
+        val clientId = UUID.randomUUID().toString()
+        val sent = postAuth("${nodeA.baseUrl}/api/v1/conversations/$convAId/messages", tokenA, """{"clientId":"$clientId","content":"hello from A","type":"text"}""")
+        assertEquals(201, sent.statusCode(), sent.body())
+        val messageId = meshJson.parseToJsonElement(sent.body()).jsonObject["id"]!!.jsonPrimitive.content
+        val duplicate = postAuth("${nodeA.baseUrl}/api/v1/conversations/$convAId/messages", tokenA, """{"clientId":"$clientId","content":"hello from A","type":"text"}""")
+        assertEquals(201, duplicate.statusCode(), duplicate.body())
+        assertEquals(messageId, meshJson.parseToJsonElement(duplicate.body()).jsonObject["id"]!!.jsonPrimitive.content)
+
+        nodeA.app.federation!!.processOutboxOnce(force = true)
+        var bobMessages: String? = null
+        repeat(20) {
+            if (bobMessages?.contains("hello from A") != true) {
+                bobMessages = getAuth("${nodeB.baseUrl}/api/v1/conversations/$convBId/messages", tokenB).body()
+                if (bobMessages?.contains("hello from A") != true) Thread.sleep(150)
+            }
+        }
+        assertTrue(bobMessages!!.contains("hello from A"), "Bob should receive the federated message: $bobMessages")
+        assertTrue(bobMessages!!.contains(aliceId), "message must carry remote sender id")
+        // Bob sees one unread message, then read clears it.
+        val listB = getAuth("${nodeB.baseUrl}/api/v1/conversations", tokenB).body()
+        assertTrue(listB.contains("hello from A"), "last message preview should show the delivered text")
+        assertEquals(200, postAuth("${nodeB.baseUrl}/api/v1/conversations/$convBId/read", tokenB, "{}").statusCode())
+
+        // Bob replies; delivery works in the opposite direction too.
+        val replyClientId = UUID.randomUUID().toString()
+        val reply = postAuth("${nodeB.baseUrl}/api/v1/conversations/$convBId/messages", tokenB, """{"clientId":"$replyClientId","content":"reply from B","type":"text"}""")
+        assertEquals(201, reply.statusCode(), reply.body())
+        nodeB.app.federation!!.processOutboxOnce(force = true)
+        var aliceMessages: String? = null
+        repeat(20) {
+            if (aliceMessages?.contains("reply from B") != true) {
+                aliceMessages = getAuth("${nodeA.baseUrl}/api/v1/conversations/$convAId/messages", tokenA).body()
+                if (aliceMessages?.contains("reply from B") != true) Thread.sleep(150)
+            }
+        }
+        assertTrue(aliceMessages!!.contains("reply from B"), "Alice should receive Bob's reply: $aliceMessages")
+        assertTrue(aliceMessages!!.contains("reply from B") && aliceMessages!!.contains(bobId))
+
+        nodeA.db.tx { c -> c.exec("delete from auth.users where email = ?", emailA) }
+        nodeB.db.tx { c -> c.exec("delete from auth.users where email = ?", emailB) }
+        Unit
     }
 
     @Test

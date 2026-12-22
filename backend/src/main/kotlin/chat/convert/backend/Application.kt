@@ -29,6 +29,8 @@ import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
 import chat.convert.backend.realtime.RealtimeHub
 import chat.convert.backend.repo.CallE2eeRepository
+import chat.convert.backend.federation.FederatedChatService
+import chat.convert.backend.federation.FederatedStartRequest
 import chat.convert.backend.repo.*
 import chat.convert.backend.storage.FileStorage
 import chat.convert.backend.storage.LocalFileStorage
@@ -111,6 +113,8 @@ class ConvertApp(
             }
         }
     }
+    /** Direct chats between users of different Mesh nodes (federated conversation projections). */
+    val federatedChat: FederatedChatService? = if (mesh != null && federation != null) FederatedChatService(db, users, federation, mesh) else null
 
     suspend fun ApplicationCall.requirePrincipal(): Principal {
         val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
@@ -243,6 +247,11 @@ fun Application.module(app: ConvertApp) {
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     app.mesh?.start(meshScope)
     app.federation?.start(meshScope)
+    app.federatedChat?.apply {
+        onConversationCreated = { userId, conv -> app.emitToUser(userId, "conversation.created", jsonPayload(conv), conv.id) }
+        onMessageCreated = { userId, msg -> app.emitToUser(userId, "message.created", jsonPayload(msg), msg.conversationId) }
+        onOutboxSuggested = { meshScope.launch { runCatching { app.federation?.processOutboxOnce(force = false) } } }
+    }
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
 
     routing {
@@ -328,7 +337,10 @@ fun Application.module(app: ConvertApp) {
             if (federation != null) {
                 // Public federation endpoint: authentication is the envelope's Ed25519 signature + pinned source.
                 post("/api/v1/federation/v1/envelope") {
-                    call.respond(federation.receive(call.receive<FederationEnvelope>()))
+                    val envelope = call.receive<FederationEnvelope>()
+                    val ack = federation.receive(envelope)
+                    if (ack.accepted && !ack.duplicate) app.federatedChat?.process(envelope)
+                    call.respond(ack)
                 }
                 // Signed service discovery for gateway media relay: returns this node's LiveKit endpoint.
                 get("/api/v1/federation/v1/services/media") {
@@ -424,6 +436,7 @@ fun Application.module(app: ConvertApp) {
                 // ---- conversations ----
                 get("/conversations") { call.handleConversations(app) }
                 post("/conversations") { call.handleCreateConversation(app) }
+                post("/conversations/federated") { call.handleCreateFederatedConversation(app) }
                 post("/conversations/favorites") { call.handleFavorites(app) }
                 get("/conversations/{id}") { call.handleConversation(app) }
                 patch("/conversations/{id}") { call.handleUpdateConversation(app) }
@@ -933,14 +946,31 @@ private suspend fun ApplicationCall.handleGetFile(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleConversations(app: ConvertApp) {
     val p = auth(app)
-    val list = app.conversations.list(p.id, request.queryParameters["type"]?.takeIf { it.isNotBlank() })
-    respond(buildJsonObject { put("conversations", appJson.encodeToJsonElement(list)) })
+    val typeFilter = request.queryParameters["type"]?.takeIf { it.isNotBlank() }
+    val local = app.conversations.list(p.id, typeFilter)
+    val federated = if (typeFilter == null || typeFilter == "direct") app.federatedChat?.list(p.id).orEmpty() else emptyList()
+    val merged = (local + federated).sortedByDescending { it.lastMessageAt ?: it.updatedAt }
+    respond(buildJsonObject { put("conversations", appJson.encodeToJsonElement(merged)) })
 }
 
 private suspend fun ApplicationCall.handleConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val fed = app.federatedChat?.get(id, p.id)
+    if (fed != null) {
+        respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(fed)) })
+        return
+    }
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(app.conversations.get(id, p.id))) })
+}
+
+private suspend fun ApplicationCall.handleCreateFederatedConversation(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<FederatedStartRequest>()
+    val service = app.federatedChat ?: throw ServiceException(404, "Федерация отключена", "FEDERATION_DISABLED")
+    val created = service.startConversation(p.user, req.address)
+    app.emitToUser(p.id, "conversation.created", jsonPayload(created), created.id)
+    respond(HttpStatusCode.Created, buildJsonObject { put("conversation", appJson.encodeToJsonElement(created)); put("room", appJson.encodeToJsonElement(created)) })
 }
 
 private suspend fun ApplicationCall.handleCreateConversation(app: ConvertApp) {
@@ -968,6 +998,12 @@ private suspend fun ApplicationCall.handleUpdateConversation(app: ConvertApp) {
 private suspend fun ApplicationCall.handleDeleteConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    if (app.federatedChat?.get(id, p.id) != null) {
+        app.federatedChat.delete(p.id, id)
+        app.emitToUser(p.id, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+        respond(OkResponse())
+        return
+    }
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.conversations.delete(id, p)
     app.emitToUsers(memberIds, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
@@ -1032,6 +1068,12 @@ private suspend fun ApplicationCall.handleRead(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = runCatching { receive<ReadRequest>() }.getOrElse { ReadRequest() }
     val messageId = req.messageId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+    val fed = app.federatedChat
+    if (fed != null && fed.get(id, p.id) != null) {
+        fed.markRead(p.id, id)
+        respond(buildJsonObject { put("success", true); put("unread", 0) })
+        return
+    }
     val unread = app.messages.markRead(id, p.id, messageId)
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.emitToUsers(memberIds, "message.read", buildJsonObject {
@@ -1081,6 +1123,14 @@ private suspend fun ApplicationCall.handleListMessages(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val limit = request.queryParameters["limit"]?.toIntOrNull() ?: 50
     val before = request.queryParameters["before"]?.takeIf { it.isNotBlank() }?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+    val fed = app.federatedChat
+    if (fed != null && fed.get(id, p.id) != null) {
+        val page = fed.messages(p.id, id, before, limit)
+        respond(buildJsonObject {
+            put("messages", appJson.encodeToJsonElement(page.messages)); put("hasMore", page.hasMore); page.nextBefore?.let { put("nextBefore", it) }
+        })
+        return
+    }
     val page = app.messages.list(id, p.id, before, limit)
     respond(buildJsonObject {
         put("messages", appJson.encodeToJsonElement(page.messages)); put("hasMore", page.hasMore); page.nextBefore?.let { put("nextBefore", it) }
@@ -1092,6 +1142,13 @@ private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = receive<SendMessageRequest>()
     val clientId = req.clientId?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "clientId обязателен (UUID)")
+    val fed = app.federatedChat
+    if (fed != null && fed.get(id, p.id) != null) {
+        val message = fed.sendMessage(p.user, id, req)
+        app.emitToUser(p.id, "message.created", jsonPayload(message), id.toString())
+        respond(HttpStatusCode.Created, message)
+        return
+    }
     val message = app.messages.send(
         conversationId = id, senderId = p.id, clientId = clientId, rawContent = req.content, type = req.type,
         replyToId = req.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() },

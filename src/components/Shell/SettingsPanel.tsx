@@ -56,11 +56,13 @@ function Row({ title, desc, children }: { title: string; desc?: string; children
   );
 }
 
-export function SettingsPanel({ initialSection = 'profile' }: { initialSection?: Section }) {
-  const { user, refreshUser, signout } = useAuth();
+export function SettingsPanel({ initialSection = 'profile', onClose }: { initialSection?: Section; onClose?: () => void }) {
+  const { user } = useAuth();
   const { theme, resolvedTheme, setTheme } = useTheme();
   const { prefs, update, reset } = useUiPreferences();
   const [section, setSection] = useState<Section>(initialSection);
+  const [query, setQuery] = useState('');
+  const [mobileDetail, setMobileDetail] = useState(false);
 
   useEffect(() => { setSection(initialSection); }, [initialSection]);
 
@@ -68,49 +70,72 @@ export function SettingsPanel({ initialSection = 'profile' }: { initialSection?:
   useEffect(() => {
     const onRequest = (event: Event) => {
       const requested = (event as CustomEvent<string>).detail;
-      if (requested) setSection(requested as Section);
+      if (requested) { setSection(requested as Section); setMobileDetail(true); }
     };
     window.addEventListener('convert:settings-section', onRequest);
     return () => window.removeEventListener('convert:settings-section', onRequest);
   }, []);
 
+  const navItems = useMemo(() => {
+    const all = NAV.flatMap((group) => group.items);
+    if (user?.role === 'admin') all.push({ key: 'meshadmin' as Section, label: 'Узел и федерация', icon: <IconGlobe /> });
+    const q = query.trim().toLowerCase();
+    return q ? all.filter((item) => item.label.toLowerCase().includes(q)) : all;
+  }, [query, user?.role]);
+
+  const openSection = (key: Section) => {
+    setSection(key);
+    setMobileDetail(true);
+  };
+
+  const handleBack = () => {
+    if (window.matchMedia('(max-width: 860px)').matches) setMobileDetail(false);
+    else onClose?.();
+  };
+
   return (
-    <div className="cv-settings">
-      <nav className="cv-settings__nav" aria-label="Разделы настроек">
-        <div className="cv-settings__nav-title">Настройки</div>
-        {NAV.map((group) => (
-          <div key={group.group}>
-            <div className="cv-settings__nav-group">{group.group}</div>
-            {group.items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                className={`cv-settings__nav-item ${section === item.key ? 'is-active' : ''}`}
-                aria-current={section === item.key ? 'page' : undefined}
-                onClick={() => setSection(item.key)}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
-          </div>
-        ))}
-        {user?.role === 'admin' && (
-          <div>
-            <div className="cv-settings__nav-group">Администрирование</div>
+    <div className={`cv-settings ${mobileDetail ? 'is-mobile-detail' : ''}`}>
+      <aside className="cv-settings__nav" aria-label="Разделы настроек">
+        <div className="cv-settings__nav-head">
+          <div className="cv-settings__nav-title">Настройки</div>
+          <button type="button" className="cv-settings__edit" onClick={() => openSection('profile')}>Изм.</button>
+        </div>
+        <label className="cv-settings__search">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск" aria-label="Поиск по настройкам" />
+        </label>
+        <button type="button" className="cv-settings__profile" onClick={() => openSection('profile')}>
+          <CvAvatar name={user?.display_name || user?.username || 'Convert'} src={user?.avatar_url || (user as any)?.avatar} size="lg" />
+          <span className="cv-settings__profile-text">
+            <strong>{user?.display_name || user?.username}</strong>
+            <span>@{user?.username}</span>
+          </span>
+          <span className="cv-settings__chevron" aria-hidden="true">›</span>
+        </button>
+        <div className="cv-settings__nav-list">
+          {navItems.length === 0 && <div className="cv-settings__empty-search">Ничего не найдено</div>}
+          {navItems.map((item) => (
             <button
+              key={item.key}
               type="button"
-              className={`cv-settings__nav-item ${section === 'meshadmin' ? 'is-active' : ''}`}
-              aria-current={section === 'meshadmin' ? 'page' : undefined}
-              onClick={() => setSection('meshadmin')}
+              className={`cv-settings__nav-item ${section === item.key ? 'is-active' : ''}`}
+              aria-current={section === item.key ? 'page' : undefined}
+              onClick={() => openSection(item.key)}
             >
-              <IconGlobe />
-              Узел и федерация
+              <span className="cv-settings__nav-icon" data-section={item.key}>{item.icon}</span>
+              <span className="cv-settings__nav-label">{item.label}</span>
+              <span className="cv-settings__chevron" aria-hidden="true">›</span>
             </button>
-          </div>
-        )}
-      </nav>
+          ))}
+        </div>
+      </aside>
       <div className="cv-settings__content">
+        <div className="cv-settings__topbar">
+          <button type="button" className="cv-settings__back" onClick={handleBack} aria-label="Назад">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+          </button>
+          <span className="cv-settings__topbar-title">{navItems.find((i) => i.key === section)?.label || (section === 'meshadmin' ? 'Узел и федерация' : 'Настройки')}</span>
+        </div>
         <div className="cv-settings__inner">
           {section === 'profile' && <ProfileSection />}
           {section === 'achievements' && <AchievementsSection />}

@@ -10,6 +10,7 @@ import { AuthScreen } from './components/Auth/AuthScreen';
 import { NotificationToast } from './components/Profile/NotificationToast';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
 import { Room, DirectMessage, roomsAPI } from './utils/api';
+import { showInAppNotification } from './utils/inAppNotify';
 import { ensureE2eeRegistered } from './utils/e2ee';
 import { validateAndCleanToken } from './utils/tokenUtils';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
@@ -112,8 +113,7 @@ function MainApp() {
         created_at: new Date().toISOString(),
       };
       const previewText = last.type === 'voice' || last.type === 'audio' ? 'Голосовое сообщение' : last.type === 'video' ? 'Видео' : last.type === 'image' ? 'Изображение' : last.type === 'file' ? 'Файл' : last.content;
-      // @ts-ignore legacy toast bridge
-      window.showNotificationToast?.({ type: 'message', from, content: previewText, room });
+      showInAppNotification({ type: 'message', from, content: previewText, room });
       if (current.sounds) playIncomingSound();
       if (current.messagePreview && typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
         try {
@@ -376,7 +376,7 @@ function MainApp() {
       )}
 
       {section === 'settings' ? (
-        <SettingsPanel />
+        <SettingsPanel onClose={() => setSection('chats')} />
       ) : (
         <main className="cv-main" aria-label="Область чата">
           {viewingUserId ? (

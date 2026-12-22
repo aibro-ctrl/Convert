@@ -269,6 +269,17 @@ class E2eeClient(
         return E2eeProtocol.json.encodeToString(E2eeEnvelope(senderUserId = senderUserId, senderDeviceId = device.deviceId, envelopes = envelopes))
     }
 
+    /** True when every other conversation member has at least one registered E2EE device. */
+    suspend fun canEncryptForMembers(memberIds: List<String>): Boolean {
+        val senderUserId = api.userId ?: return false
+        ensureRegistered()
+        for (memberId in memberIds.distinct()) {
+            if (memberId == senderUserId) continue
+            if (api.e2eeBundles(memberId).bundles.isEmpty()) return false
+        }
+        return memberIds.any { it != senderUserId }
+    }
+
     /** Decrypts an outer envelope for this device. Returns null for non-envelope content. */
     fun decryptEnvelope(content: String): E2eePayload? {
         if (!content.startsWith("{") || !content.contains(E2eeProtocol.VERSION)) return null

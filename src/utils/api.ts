@@ -128,6 +128,7 @@ export interface Room {
   other_user_online?: boolean;
   other_user_last_seen?: string;
   other_user_status?: string;
+  other_user?: User;
   members_info?: Array<{
     user_id: string;
     username: string;
@@ -315,6 +316,7 @@ function legacyRoom(raw: any, myId: string): Room {
     archived_at: raw.archivedAt ?? undefined,
     draft: raw.draft ?? undefined,
     other_user_id: raw.otherUser?.id,
+    other_user: raw.otherUser ? legacyUser(raw.otherUser) : undefined,
     other_user_online: raw.otherUser?.status === 'online' || raw.otherUser?.lastSeenAt
       ? new Date(raw.otherUser?.lastSeenAt ?? 0).getTime() > Date.now() - 3 * 60 * 1000
       : undefined,
@@ -852,6 +854,13 @@ export const roomsAPI = {
     const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/pin${messageId ? `/${encodeURIComponent(messageId)}` : ''}`, { method: 'DELETE' });
     return { room: legacyRoom(data.conversation, me), success: true };
+  },
+
+  createFederated: async (address: string) => {
+    const data: any = await request('/conversations/federated', jsonBody({ address }));
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
+    const room = legacyRoom(data.conversation, me);
+    return { ...room, room, roomId: room.id } as any;
   },
 
   getOrCreateDM: async (userId: string) => {

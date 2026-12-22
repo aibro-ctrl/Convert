@@ -651,6 +651,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
   const [loading, setLoading] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [selected, setSelected] = useState<User[]>([]);
+  const [federatedAddress, setFederatedAddress] = useState('');
   const [creating, setCreating] = useState(false);
   const seq = useRef(0);
 
@@ -679,6 +680,20 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
       onCreated((res.room || res) as Room);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось создать диалог');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const startFederated = async () => {
+    const address = federatedAddress.trim();
+    if (!address.includes('@')) { toast.error('Укажите адрес вида username@server'); return; }
+    setCreating(true);
+    try {
+      const res = await roomsAPI.createFederated(address);
+      onCreated((res.room || res) as Room);
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось начать федеративный чат');
     } finally {
       setCreating(false);
     }
@@ -732,6 +747,18 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
             <SearchIcon />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Имя или @username" aria-label="Поиск пользователей" autoFocus={mode === 'direct'} />
           </div>
+          {mode === 'direct' && (
+            <div className="cv-field">
+              <label className="cv-field__label" htmlFor="cv-federated-address">Федеративный чат (пользователь другого узла)</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input id="cv-federated-address" className="cv-input" value={federatedAddress} onChange={(e) => setFederatedAddress(e.target.value)}
+                  placeholder="username@server-id" spellCheck={false} autoCapitalize="none" />
+                <button type="button" className="cv-btn cv-btn--primary" disabled={creating || !federatedAddress.trim()} onClick={() => void startFederated()}>
+                  {creating ? 'Создаём…' : 'Написать'}
+                </button>
+              </div>
+            </div>
+          )}
           <div style={{ maxHeight: 300, overflowY: 'auto', margin: '0 -8px' }}>
             {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя пользователя, чтобы найти собеседника</div>}
             {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли</div>}

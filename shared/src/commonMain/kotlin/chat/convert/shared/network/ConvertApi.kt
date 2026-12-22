@@ -62,6 +62,8 @@ import kotlinx.serialization.json.put
 @Serializable private data class BanBody(val hours: Int? = null, val reason: String? = null)
 @Serializable private data class MuteUserBody(val hours: Int? = null)
 @Serializable data class AchievementsResponse(val userId: String = "", val achievements: Map<String, Achievement> = emptyMap(), val lastUpdated: String = "")
+@Serializable private data class FederatedStartBody(val address: String)
+
 @Serializable private data class ProgressBody(val achievementId: String, val increment: Int = 1)
 @Serializable private data class UnlockBody(val achievementId: String)
 @Serializable private data class ClearBody(val conversationId: String? = null, val confirm: Boolean = true)
@@ -272,6 +274,8 @@ class ConvertApi(
     suspend fun createConversation(type: String, name: String? = null, description: String? = null, memberId: String? = null, memberIds: List<String> = emptyList()): Conversation =
         send<CreateConversationBody, ConversationResponse>(HttpMethod.Post, "/conversations", CreateConversationBody(type, name, description, memberId, memberIds)).conversation
     suspend fun directConversation(userId: String): Conversation = createConversation("direct", memberId = userId)
+    suspend fun createFederatedConversation(address: String): Conversation =
+        send<FederatedStartBody, ConversationResponse>(HttpMethod.Post, "/conversations/federated", FederatedStartBody(address)).conversation
     suspend fun favorites(): Conversation = post<ConversationResponse>("/conversations/favorites").conversation
     suspend fun updateConversation(id: String, name: String? = null, description: String? = null): Conversation =
         send<UpdateConversationBody, ConversationResponse>(HttpMethod.Patch, "/conversations/$id", UpdateConversationBody(name, description)).conversation

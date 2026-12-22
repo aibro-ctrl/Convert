@@ -24,63 +24,62 @@ interface ToastItem {
 const ToastContext = React.createContext<{
   toasts: ToastItem[];
   addToast: (message: string, type: ToastType, options?: ToastOptions) => void;
-}>({ toasts: [], addToast: () => {} });
+  removeToast: (id: string) => void;
+}>({ toasts: [], addToast: () => {}, removeToast: () => {} });
 
 let toastCounter = 0;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
 
-  const addToast = React.useCallback((message: string, type: ToastType, options?: ToastOptions) => {
-    const id = `toast-${++toastCounter}`;
-    setToasts((prev) => [...prev.slice(-4), { id, message, type, description: options?.description, action: options?.action }]);
-    const duration = Math.max(1500, Math.min(options?.duration ?? 5000, 30000));
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), duration);
+  const removeToast = React.useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  return <ToastContext.Provider value={{ toasts, addToast }}>{children}</ToastContext.Provider>;
+  const addToast = React.useCallback((message: string, type: ToastType, options?: ToastOptions) => {
+    const id = `toast-${++toastCounter}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message, type, description: options?.description, action: options?.action }]);
+    const duration = Math.max(1800, Math.min(options?.duration ?? 4600, 30000));
+    window.setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), duration);
+  }, []);
+
+  return <ToastContext.Provider value={{ toasts, addToast, removeToast }}>{children}</ToastContext.Provider>;
+}
+
+function ToastIcon({ type }: { type: ToastType }) {
+  if (type === 'success') {
+    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m5 12.5 4.2 4.2L19 7" /></svg>;
+  }
+  if (type === 'error') {
+    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 7v6" /><circle cx="12" cy="17" r="0.6" fill="currentColor" /><path d="M10.3 3.7 2.5 17.2A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg>;
+  }
+  if (type === 'warning') {
+    return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M12 7v6" /><circle cx="12" cy="17" r="0.7" fill="currentColor" /><path d="M10.3 3.7 2.5 17.2A1.8 1.8 0 0 0 4 20h16a1.8 1.8 0 0 0 1.5-2.8L13.7 3.7a2 2 0 0 0-3.4 0Z" /></svg>;
+  }
+  return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5" /><circle cx="12" cy="7.8" r="0.7" fill="currentColor" /></svg>;
 }
 
 export function Toaster() {
-  const { toasts } = React.useContext(ToastContext);
+  const { toasts, removeToast } = React.useContext(ToastContext);
 
   return (
-    <div className="fixed bottom-0 right-0 z-50 p-4 space-y-2 pointer-events-none max-w-md">
+    <div className="cv-toast-stack" aria-live="polite">
       {toasts.map((item) => (
-        <div
-          key={item.id}
-          role="status"
-          className={`
-            pointer-events-auto w-full rounded-lg shadow-lg p-4 animate-in slide-in-from-right
-            ${item.type === 'success' ? 'bg-green-600 text-white' : ''}
-            ${item.type === 'error' ? 'bg-red-600 text-white' : ''}
-            ${item.type === 'info' ? 'bg-blue-600 text-white' : ''}
-            ${item.type === 'warning' ? 'bg-amber-500 text-white' : ''}
-          `}
-        >
-          <div className="flex items-start gap-3">
-            <div className="flex-shrink-0 mt-0.5">
-              {item.type === 'success' && <span className="text-xl">✓</span>}
-              {item.type === 'error' && <span className="text-xl">✕</span>}
-              {item.type === 'info' && <span className="text-xl">ℹ</span>}
-              {item.type === 'warning' && <span className="text-xl">⚠</span>}
-            </div>
-            <div className="flex-1">
-              <p className="font-semibold">{item.message}</p>
-              {item.description && <p className="text-sm mt-1 opacity-90">{item.description}</p>}
-              {item.action && (
-                <button
-                  type="button"
-                  className="mt-2 text-sm font-semibold underline underline-offset-2"
-                  onClick={() => {
-                    item.action?.onClick();
-                  }}
-                >
-                  {item.action.label}
-                </button>
-              )}
-            </div>
-          </div>
+        <div key={item.id} role="status" className={`cv-toast cv-toast--${item.type}`}>
+          <span className="cv-toast__icon"><ToastIcon type={item.type} /></span>
+          <span className="cv-toast__body">
+            <span className="cv-toast__title">{item.message}</span>
+            {item.description && <span className="cv-toast__desc">{item.description}</span>}
+            {item.action && (
+              <button type="button" className="cv-toast__action" onClick={() => { item.action?.onClick(); removeToast(item.id); }}>
+                {item.action.label}
+              </button>
+            )}
+          </span>
+          <button type="button" className="cv-toast__close" onClick={() => removeToast(item.id)} aria-label="Закрыть уведомление">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+          </button>
+          <span className="cv-toast__progress" aria-hidden="true" />
         </div>
       ))}
     </div>

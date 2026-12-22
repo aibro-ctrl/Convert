@@ -100,7 +100,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     updateUnreadCounts();
     
     // Загружаем информацию о собеседнике для DM
-    if (room.type === 'dm' && room.dm_participants && user) {
+    if (room.type === 'dm' && room.other_user) {
+      setDmOtherUser(room.other_user);
+    } else if (room.type === 'dm' && room.dm_participants && user) {
       const otherId = room.dm_participants.find(id => id !== user.id);
       if (otherId) {
         usersAPI.getById(otherId).then(data => setDmOtherUser(data.user)).catch(console.error);

@@ -15,7 +15,10 @@ import { authStorage, request } from './api';
 
 export const E2EE_VERSION = 'convert.e2ee.v1';
 const INFO = 'convert-e2ee-v1';
-const STORAGE_KEY = 'convert_e2ee_device_v1';
+const LEGACY_STORAGE_KEY = 'convert_e2ee_device_v1';
+const IDB_NAME = 'convert-e2ee';
+const IDB_STORE = 'device';
+const IDB_KEY = 'local-device';
 const PREKEY_COUNT = 20;
 
 export interface SignedPrekey { keyId: number; publicKey: string; signature: string }
@@ -160,14 +163,71 @@ async function aesGcmDecrypt(keyBytes: Uint8Array, iv: Uint8Array, ciphertext: U
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(ciphertext)));
 }
 
-function loadDevice(): StoredDevice | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) as StoredDevice : null;
-  } catch { return null; }
+// Device keys live in IndexedDB (not localStorage). The legacy localStorage entry is migrated once
+// and removed. If IndexedDB is unavailable (private mode) keys stay in memory for this tab only.
+let cachedDevice: StoredDevice | null | undefined;
+let idbPromise: Promise<IDBDatabase | null> | null = null;
+
+function openIdb(): Promise<IDBDatabase | null> {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') { resolve(null); return; }
+      const request = indexedDB.open(IDB_NAME, 1);
+      request.onupgradeneeded = () => { request.result.createObjectStore(IDB_STORE); };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch { resolve(null); }
+  });
+  return idbPromise;
 }
-function saveDevice(device: StoredDevice): void {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(device)); } catch { /* storage unavailable */ }
+
+function idbGet(key: string): Promise<unknown> {
+  return openIdb().then((db) => new Promise((resolve) => {
+    if (!db) { resolve(undefined); return; }
+    try {
+      const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(undefined);
+    } catch { resolve(undefined); }
+  }));
+}
+
+function idbPut(key: string, value: unknown): Promise<void> {
+  return openIdb().then((db) => new Promise((resolve) => {
+    if (!db) { resolve(); return; }
+    try {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  }));
+}
+
+async function loadDevice(): Promise<StoredDevice | null> {
+  if (cachedDevice !== undefined) return cachedDevice;
+  try {
+    let stored = await idbGet(IDB_KEY);
+    if (!stored) {
+      // One-time migration from the old localStorage key (removed immediately after copy).
+      try {
+        const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+        if (legacy) {
+          stored = JSON.parse(legacy) as StoredDevice;
+          await idbPut(IDB_KEY, stored);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
+      } catch { /* ignore */ }
+    }
+    cachedDevice = (stored as StoredDevice | undefined) ?? null;
+    return cachedDevice;
+  } catch { cachedDevice = null; return null; }
+}
+
+async function saveDevice(device: StoredDevice): Promise<void> {
+  cachedDevice = device;
+  await idbPut(IDB_KEY, device);
 }
 
 let registering: Promise<StoredDevice> | null = null;
@@ -175,7 +235,7 @@ let registering: Promise<StoredDevice> | null = null;
 export async function ensureE2eeRegistered(): Promise<StoredDevice> {
   if (registering) return registering;
   registering = (async () => {
-    let device = loadDevice();
+    let device = await loadDevice();
     if (!device) {
       const identity = await generateSigningKeyPair();
       const spk = await generateAgreementKeyPair();
@@ -194,7 +254,7 @@ export async function ensureE2eeRegistered(): Promise<StoredDevice> {
         signedPrekeyId: spkId, signedPrekeyPublic: spk.publicKey, signedPrekeyPrivate: spk.privateKey,
         oneTimePrekeys: prekeys,
       };
-      saveDevice(device);
+      await saveDevice(device);
     }
     const signature = await signDer(device.identityPrivate, enc.encode(device.signedPrekeyPublic));
     await request(`/e2ee/devices/${device.deviceId}`, {
@@ -262,7 +322,7 @@ export async function encryptForMembers(memberIds: string[], payload: E2eePayloa
 
 export async function decryptEnvelope(content: string): Promise<E2eePayload | null> {
   if (!content.startsWith('{') || !content.includes(E2EE_VERSION)) return null;
-  const device = loadDevice();
+  const device = await loadDevice();
   const userId = currentUserId();
   if (!device || !userId) return null;
   let outer: E2eeEnvelope;
@@ -308,7 +368,7 @@ export async function encryptCallKey(participantIds: string[], callKeyB64: strin
 }
 
 export async function decryptCallKey(envelopes: DeviceEnvelope[]): Promise<string | null> {
-  const device = loadDevice();
+  const device = await loadDevice();
   const userId = currentUserId();
   if (!device || !userId) return null;
   for (const env of envelopes) {

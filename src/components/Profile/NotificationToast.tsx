@@ -3,6 +3,7 @@ import { Button } from '../ui/button';
 import { Card, CardContent } from '../ui/card';
 import { User as UserIcon, X, MessageCircle, UserPlus } from '../ui/icons';
 import { User, Room, DirectMessage } from '../../utils/api';
+import { InAppNotification, showInAppNotification } from '../../utils/inAppNotify';
 
 interface ToastNotification {
   id: string;
@@ -43,15 +44,14 @@ export function NotificationToast({ onOpenChat, onOpenDM, onOpenFriendRequests, 
     setNotifications(prev => prev.filter(n => n.id !== id));
   };
 
-  // Экспортируем функцию добавления уведомлений
+  // Входящие уведомления приходят через типизированное DOM-событие (без глобального legacy-моста).
   useEffect(() => {
-    // @ts-ignore - добавляем в window для доступа из других компонентов
-    window.showNotificationToast = addNotification;
-    
-    return () => {
-      // @ts-ignore
-      delete window.showNotificationToast;
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<InAppNotification>).detail;
+      if (detail?.from) addNotification(detail);
     };
+    window.addEventListener('convert:in-app-notification', handler);
+    return () => window.removeEventListener('convert:in-app-notification', handler);
   }, []);
 
   const handleClick = (notification: ToastNotification) => {
@@ -109,9 +109,3 @@ export function NotificationToast({ onOpenChat, onOpenDM, onOpenFriendRequests, 
   );
 }
 
-// Типизация для window
-declare global {
-  interface Window {
-    showNotificationToast?: (notification: Omit<ToastNotification, 'id' | 'timestamp'>) => void;
-  }
-}

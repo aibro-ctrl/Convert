@@ -230,6 +230,13 @@ actual object PlatformBridge {
     }
 
     actual fun pushToken(): String? = null
+    actual fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String? = runCatching {
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "convert-attachments").apply { mkdirs() }
+        val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifBlank { "file" }
+        val file = java.io.File(dir, "${java.util.UUID.randomUUID()}-$safe")
+        file.writeBytes(bytes)
+        file.toURI().toString()
+    }.getOrNull()
 }
 
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
