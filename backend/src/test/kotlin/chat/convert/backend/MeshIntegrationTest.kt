@@ -578,6 +578,42 @@ class MeshIntegrationTest {
     }
 
     @Test
+    fun `admin mesh overview reports node, directory and federation counters`() = runBlocking {
+        converge()
+        val node = nodes[0]
+        val suffix = UUID.randomUUID().toString().take(8)
+        val email = "meshadmin-$suffix@example.com"
+        val username = "meshadmin_$suffix"
+        val registered = post("${node.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"$username"}""")
+        assertEquals(201, registered.statusCode(), registered.body())
+        val token = meshJson.parseToJsonElement(registered.body()).jsonObject["accessToken"]!!.jsonPrimitive.content
+        node.db.tx { c -> c.exec("update profiles set role = 'admin' where username = ?", username) }
+
+        val overview = getAuth("${node.baseUrl}/api/v1/admin/mesh", token)
+        assertEquals(200, overview.statusCode(), overview.body())
+        val body = meshJson.parseToJsonElement(overview.body()).jsonObject
+        assertEquals(node.app.mesh!!.identity.serverId, body["serverId"]!!.jsonPrimitive.content)
+        assertEquals(node.app.mesh!!.identity.fingerprint, body["fingerprint"]!!.jsonPrimitive.content)
+        assertEquals("ONLINE", body["status"]!!.jsonPrimitive.content)
+        val servers = body["servers"]!!.jsonArray
+        assertTrue(servers.size >= 3)
+        assertTrue(servers.any { it.jsonObject["self"]!!.jsonPrimitive.content.toBoolean() })
+        assertTrue(body.containsKey("outboxPending"))
+        assertTrue(body.containsKey("inboxCount"))
+        assertTrue(body.containsKey("allowlist"))
+
+        val sync = postAuth("${node.baseUrl}/api/v1/admin/mesh/sync", token, "{}")
+        assertEquals(200, sync.statusCode(), sync.body())
+        assertTrue(sync.body().contains("\"success\":true"))
+
+        // Non-admin users cannot read mesh administration data.
+        assertEquals(401, get("${node.baseUrl}/api/v1/admin/mesh").statusCode())
+
+        node.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
+        Unit
+    }
+
+    @Test
     fun `identity persists across restarts and never exposes the private key in public endpoints`() {
         val node = nodes[2]
         val file = node.identityFile

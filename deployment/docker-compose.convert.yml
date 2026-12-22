@@ -25,6 +25,9 @@ services:
       CORS_ORIGINS: https://${DOMAIN},https://www.${DOMAIN}
       FIRST_USER_ADMIN: "true"
       ADMIN_EMAILS: ${ADMIN_EMAIL}
+    volumes:
+      # Persist Convert Mesh node identity (Ed25519 key), local uploads and runtime state across recreated containers.
+      - convert_mesh_data:/app/var
     expose:
       - "8080"
     depends_on:
@@ -95,3 +98,4 @@ services:
 volumes:
   caddy_data:
   caddy_config:
+  convert_mesh_data:

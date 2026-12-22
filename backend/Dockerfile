@@ -9,7 +9,7 @@ RUN gradle -c settings.standalone.gradle.kts installDist --no-daemon --console=p
 FROM eclipse-temurin:21-jre-jammy
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home convert \
-    && mkdir -p /app /var/lib/convert/uploads && chown -R convert:convert /app /var/lib/convert
+    && mkdir -p /app/var/mesh /var/lib/convert/uploads && chown -R convert:convert /app /var/lib/convert
 WORKDIR /app
 COPY --from=build /workspace/backend/build/install/backend/ /app/
 USER convert

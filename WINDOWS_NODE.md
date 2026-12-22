@@ -1,6 +1,6 @@
 # Windows Node — установка и служба Convert Mesh
 
-> **Статус: проектирование, не реализовано.**
+> **Статус: проектирование; автоматизированный установщик серверной службы не реализован.** Клиент Convert для Windows собирается (MSI/EXE/portable ZIP) и устанавливается как GUI-приложение. Серверный узел Convert Mesh можно развернуть на Linux VPS через `deployment/install.sh` или в Linux-ВМ/WSL2 с Docker; встроенная служба `ConvertMeshNode` для Windows и `ConvertServerInstaller.exe` не созданы.
 
 ## Режимы установщика ConvertSetup.exe
 

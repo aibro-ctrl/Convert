@@ -80,7 +80,7 @@ chmod +x *.sh
 sudo ./install.sh
 ```
 
-Скрипт проверяет сервер, устанавливает Docker, генерирует секреты, разворачивает Supabase (PostgreSQL, Auth, REST, Realtime, Storage, Studio), backend, LiveKit с TURN, Caddy с HTTPS, создаёт администратора, настраивает firewall, резервное копирование и cron-обновление TURN-сертификата. Повторный запуск сохраняет данные.
+Скрипт проверяет сервер, устанавливает Docker, генерирует секреты, разворачивает Supabase (PostgreSQL, Auth, REST, Realtime, Storage, Studio), backend как узел Convert Mesh, LiveKit с TURN, Caddy с HTTPS, создаёт администратора, настраивает firewall, резервное копирование и cron-обновление TURN-сертификата. Идентичность узла Ed25519 хранится в томе `convert_mesh_data` и сохраняется при пересоздании контейнера; повторный запуск сохраняет данные. Обёртка: `installer/linux/install.sh`.
 
 Домены (A-записи на IP сервера): `chat.example.com`, `livekit.chat.example.com`, `turn.chat.example.com`, `supabase.chat.example.com`. API доступен на домене Web (`https://DOMAIN/api/v1`). Инструкция: [INSTALL.md](INSTALL.md).
 
@@ -103,7 +103,7 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 - **Файлы:** до 50 МБ, allowlist MIME, приватный bucket `convert-media`, подписанные URL, проксирование через backend, Range-запросы.
 - **Уведомления:** WebSocket-события, локальные и системные уведомления Android и Desktop, отключение чата, опциональный FCM (нужен `google-services.json`).
 - **Звонки:** аудио и видео 1:1 и групповые через LiveKit; микрофон и камера, переключение камер, выбор устройств в настройках, принять/отклонить/завершить, входящий вызов, переподключение; TURN (UDP + TLS) в составе LiveKit.
-- **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация, защищённый суперадминистратор из окружения.
+- **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация, защищённый суперадминистратор из окружения, панель «Узел и федерация» (директория, доверие, очередь федерации, синхронизация).
 - **Convert Mesh:** discovery, health, выбор сервера, failover, `/sync`, gateway-прокси (HTTP/WebSocket), федеративные конверты, разрешение `user@server`, trust anchors/allow-list, настройки «Сервер и сеть» в Web и Compose.
 
 ## Windows-сборка
@@ -126,4 +126,4 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 
 Проверено локально: тесты backend (API, RLS, звонки, `/sync`, mesh на трёх узлах, gateway-прокси HTTP/WebSocket, федеративные конверты и разрешение `user@server`, allow-list/trust anchors, каталог ключей E2EE), тесты общей Kotlin-логики (conformance, выбор сервера, failover, очередь, HTTP-транспорт), тесты Web (адаптер API, mesh, runtime), `tsc`, production-сборка Web, сборка Android APK, запуск Android на эмуляторе, desktop-сборка в упакованном runtime. Windows-установщики собираются в GitHub Actions.
 
-Не реализовано: шифрование сообщений, вложений и звонков E2EE; доставка сообщений в чаты между пользователями разных узлов и медиа-релей через gateway; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщики Linux/macOS для узла Convert Mesh; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).
+Не реализовано: шифрование сообщений, вложений и звонков E2EE; доставка сообщений в чаты между пользователями разных узлов и медиа-релей через gateway; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщик узла для macOS; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).

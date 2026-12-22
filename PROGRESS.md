@@ -288,6 +288,14 @@
 - **Тесты backend**: `signed federation envelopes are delivered idempotently and tampering is rejected` (доставка A→B, duplicate ack, подмена payload/подписи, неизвестный источник, чужой адресат, неизвестный сервер), `federated user resolution uses signed node requests and respects the home server`, `mesh allow-list and trust anchors restrict which nodes are accepted and federated`.
 - **Ограничения**: конверты пока не создают сообщения в чатах между пользователями разных узлов; медиа-релей через gateway не сделан; ответ удалённого узла при resolve не подписывается (доверие к TLS + pinned/trusted записи).
 
+## Stage 2.3: онбординг до входа, админ-панель узла, установка узла
+
+- **Web onboarding до входа**: `AuthScreen` показывает `ServerOnboarding` — статус поиска/подключения, список проверенных серверов (регион, статус, задержка), ручной выбор, автоматический режим, каталог серверов, повторная проверка. Панель доступна до входа.
+- **Compose onboarding**: экран входа получил выбор сервера из `MeshUiState` (список серверов, автоматический выбор, каталог серверов, ручной адрес API, обновление).
+- **Админ-панель узла**: backend `AdminMeshResponse`, `GET /api/v1/admin/mesh`, `POST /api/v1/admin/mesh/sync` (requireAdmin); Web `adminAPI.meshStatus/meshSync`, раздел «Узел и федерация» в настройках только для admin (метаданные узла, fingerprint, политика федерации, очередь, директория). Тест backend `admin mesh overview reports node, directory and federation counters`.
+- **Установка**: Linux-установщик — `deployment/install.sh` + обёртка `installer/linux/install.sh`; узел включён по умолчанию, идентичность хранится в томе `convert_mesh_data` (`/app/var`), в `.env.example` добавлены `MESH_SERVER_ID`, `MESH_ALLOWLIST`, `MESH_TRUST_ANCHORS`, `MESH_PUBLIC_DISCOVERY`, `MESH_MAINTENANCE`. Windows/macOS узловые установщики и `ConvertServerInstaller.exe` не реализованы; статусы в документах обновлены.
+- **Ограничения**: нет медиа-релея LiveKit через gateway, доставки сообщений в чаты между узлами, E2EE сообщений/вложений/звонков, Windows-службы и GUI VPS-установщика.
+
 ## Что не работает / не проверено (честный список)
 
 1. **Полный серверный стек на VPS** не запускался: нет Docker в среде. Возможны правки при первом реальном `install.sh` (теги образов Supabase, маршруты Envoy, здоровье сервисов).

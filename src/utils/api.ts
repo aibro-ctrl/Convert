@@ -782,6 +782,8 @@ export const callsAPI = {
 // Admin APIs
 export const adminAPI = {
   clearData: () => request('/admin/maintenance/clear-messages', jsonBody({ confirm: true })),
+  meshStatus: () => request('/admin/mesh'),
+  meshSync: () => request('/admin/mesh/sync', { method: 'POST', body: '{}' }),
   listUsers: async () => {
     const data: any = await request('/admin/users');
     return { users: (data.users || []).map(legacyUser) };

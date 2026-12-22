@@ -267,6 +267,9 @@ private fun AuthScreen(controller: AppController) {
     var showServer by remember { mutableStateOf(false) }
     var serverInput by remember { mutableStateOf(controller.serverUrl.value) }
     val loading by controller.authLoading.collectAsState()
+    val mesh by controller.mesh.collectAsState()
+    var directoryInput by remember { mutableStateOf(mesh.customDirectoryUrl.orEmpty()) }
+    LaunchedEffect(mesh.customDirectoryUrl) { directoryInput = mesh.customDirectoryUrl.orEmpty() }
     val error by controller.authError.collectAsState()
     val colors = convertColors
     val usernameRegex = remember { Regex("^[A-Za-z0-9_.-]{3,32}$") }
@@ -493,12 +496,69 @@ private fun AuthScreen(controller: AppController) {
                 modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp),
             )
             TextButton(onClick = { showServer = !showServer }) {
-                Text(if (showServer) "Скрыть адрес сервера" else "Сервер: ${controller.serverUrl.value}", color = colors.textTertiary, fontSize = 12.sp)
+                Text(if (showServer) "Скрыть выбор сервера" else "Сервер: ${mesh.gatewayName ?: controller.serverUrl.value}", color = colors.textTertiary, fontSize = 12.sp)
             }
             if (showServer) {
-                Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("https://chat.example.com") })
-                    TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                when {
+                                    mesh.connected -> "Подключение: ${mesh.gatewayName ?: "сервер"}${mesh.latencyMs?.let { " · $it мс" }.orEmpty()}"
+                                    mesh.ready -> "Сервер не выбран"
+                                    else -> "Поиск серверов…"
+                                },
+                                color = colors.textPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { controller.refreshMesh() }) { Text("Проверить", color = colors.accent, fontSize = 12.sp) }
+                        }
+                        if (mesh.servers.isEmpty()) {
+                            Text("Каталог серверов пока недоступен. Укажите каталог или адрес API вручную.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            mesh.servers.forEach { server ->
+                                val active = mesh.gatewayUrl != null && server.baseUrl.trimEnd('/') == mesh.gatewayUrl?.trimEnd('/')
+                                val canSelect = server.eligible || active
+                                Surface(
+                                    onClick = { if (canSelect) controller.selectMeshServer(server.serverId) },
+                                    enabled = canSelect,
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) colors.surfaceAlt else colors.surface,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(server.name, color = colors.textPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "${meshRegionLabel(server.region)} · ${server.status}${server.latencyMs?.let { " · $it мс" }.orEmpty()}",
+                                                color = colors.textTertiary, style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                        if (active) Text("Текущий", color = colors.accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { controller.setMeshAutoSelection(true) }, enabled = !mesh.autoSelection) {
+                                Text("Автоматический выбор", color = if (mesh.autoSelection) colors.textTertiary else colors.accent, fontSize = 12.sp)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Каталог серверов: https://node.example.com") })
+                            TextButton(onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifEmpty { null }) }) { Text("Найти", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Адрес API: https://chat.example.com") })
+                            TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
                 }
             }
         }

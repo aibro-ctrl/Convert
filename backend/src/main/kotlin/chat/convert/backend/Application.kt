@@ -1,5 +1,7 @@
 package chat.convert.backend
 
+import chat.convert.backend.api.AdminMeshResponse
+import chat.convert.backend.api.AdminMeshServer
 import chat.convert.backend.api.*
 import chat.convert.backend.auth.AuthException
 import chat.convert.backend.auth.AuthGateway
@@ -467,6 +469,8 @@ fun Application.module(app: ConvertApp) {
                 }
 
                 // ---- admin ----
+                get("/admin/mesh") { call.handleAdminMesh(app) }
+                post("/admin/mesh/sync") { call.handleAdminMeshSync(app) }
                 get("/admin/users") { call.handleAdminListUsers(app) }
                 patch("/admin/users/{id}/role") { call.handleSetRole(app) }
                 post("/admin/users/{id}/ban") { call.handleBan(app, true) }
@@ -1373,6 +1377,61 @@ private suspend fun ApplicationCall.handleE2eeBackupDelete(app: ConvertApp) {
 // ---------------------------------------------------------------------------
 // Admin
 // ---------------------------------------------------------------------------
+
+private suspend fun ApplicationCall.handleAdminMesh(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val mesh = app.mesh ?: throw ServiceException(404, "Convert Mesh отключён", "MESH_DISABLED")
+    val node = mesh.node()
+    val servers = mesh.store.list().map { entry ->
+        val record = entry.record
+        AdminMeshServer(
+            serverId = record.serverId,
+            name = record.name,
+            baseUrl = record.baseUrl,
+            region = record.region,
+            status = entry.health?.status ?: "UNKNOWN",
+            observedStatus = entry.observedStatus,
+            fingerprint = record.fingerprint,
+            latencyMs = entry.latencyMs,
+            lastSeenAt = entry.lastSeenAt,
+            lastError = entry.lastError,
+            trusted = mesh.isTrusted(record),
+            self = record.serverId == mesh.identity.serverId,
+        )
+    }.sortedWith(compareBy<AdminMeshServer> { if (it.self) 0 else 1 }.thenBy { it.name })
+    val federation = app.federation
+    val outbox = federation?.outbox(500).orEmpty()
+    val inbox = federation?.inbox(500).orEmpty()
+    respond(
+        AdminMeshResponse(
+            serverId = node.record.serverId,
+            name = node.record.name,
+            region = node.record.region,
+            version = node.record.softwareVersion,
+            fingerprint = node.record.fingerprint,
+            publicKey = node.record.publicKey,
+            status = node.health.status,
+            maintenance = app.config.meshMaintenance,
+            allowlist = app.config.meshAllowlist.toList().sorted(),
+            trustAnchorsConfigured = app.config.meshTrustAnchors.size,
+            servers = servers,
+            outboxPending = outbox.count { !it.delivered },
+            outboxDelivered = outbox.count { it.delivered },
+            outboxFailed = outbox.count { !it.delivered && it.lastError != null },
+            inboxCount = inbox.size,
+        ),
+    )
+}
+
+private suspend fun ApplicationCall.handleAdminMeshSync(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val mesh = app.mesh ?: throw ServiceException(404, "Convert Mesh отключён", "MESH_DISABLED")
+    mesh.syncOnce()
+    app.federation?.processOutboxOnce(force = true)
+    respond(buildJsonObject { put("success", true) })
+}
 
 private suspend fun ApplicationCall.handleAdminListUsers(app: ConvertApp) {
     auth(app).requireAdmin()

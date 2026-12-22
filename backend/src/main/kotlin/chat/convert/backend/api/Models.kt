@@ -297,3 +297,38 @@ data class RealtimeEvent(
     val conversationId: String? = null,
     val createdAt: String,
 )
+
+@Serializable
+data class AdminMeshServer(
+    val serverId: String,
+    val name: String,
+    val baseUrl: String,
+    val region: String,
+    val status: String,
+    val observedStatus: String,
+    val fingerprint: String,
+    val latencyMs: Int? = null,
+    val lastSeenAt: String? = null,
+    val lastError: String? = null,
+    val trusted: Boolean = true,
+    val self: Boolean = false,
+)
+
+@Serializable
+data class AdminMeshResponse(
+    val serverId: String,
+    val name: String,
+    val region: String,
+    val version: String,
+    val fingerprint: String,
+    val publicKey: String,
+    val status: String,
+    val maintenance: Boolean,
+    val allowlist: List<String>,
+    val trustAnchorsConfigured: Int,
+    val servers: List<AdminMeshServer>,
+    val outboxPending: Int,
+    val outboxDelivered: Int,
+    val outboxFailed: Int,
+    val inboxCount: Int,
+)

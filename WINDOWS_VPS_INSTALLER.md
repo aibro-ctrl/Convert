@@ -1,6 +1,6 @@
 # ConvertServerInstaller.exe — Windows VPS Installer
 
-> **Статус: проектирование, не реализовано.**
+> **Статус: проектирование; `ConvertServerInstaller.exe` не реализован.** Развёртывание VPS выполняется на самом сервере через `deployment/install.sh` (или `installer/linux/install.sh`). Графическая Windows-оболочка с SSH-развёртыванием, resume-журналом и проверкой host key не создана.
 
 ## Назначение
 

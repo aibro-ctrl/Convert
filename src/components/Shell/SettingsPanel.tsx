@@ -2,12 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
-import { getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
+import { adminAPI, getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
 import { useConnection } from '../../contexts/ConnectionContext';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
 import {
-  IconCamera, IconGlobe, IconHardDrive, IconInfo, IconKey, IconLaptop, IconMonitor, IconMoon, IconPalette, IconShield, IconSmartphone, IconSun, IconMessageSquare, IconMic, IconStar,
+  IconAlert, IconCamera, IconGlobe, IconHardDrive, IconInfo, IconKey, IconLaptop, IconMonitor, IconMoon, IconPalette, IconShield, IconSmartphone, IconSun, IconMessageSquare, IconMic, IconStar,
 } from '../ui/cv-icons';
 import { User as UserIcon, Mail, LogOut, Trash2, Check, Bell as IconBell } from '../ui/icons';
 import { formatBytes } from '../../contexts/UiPreferencesContext';
@@ -15,7 +15,7 @@ import { AchievementsPanel } from '../Profile/AchievementsPanel';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
-  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about';
+  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about' | 'meshadmin';
 
 const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -95,6 +95,20 @@ export function SettingsPanel({ initialSection = 'profile' }: { initialSection?:
             ))}
           </div>
         ))}
+        {user?.role === 'admin' && (
+          <div>
+            <div className="cv-settings__nav-group">Администрирование</div>
+            <button
+              type="button"
+              className={`cv-settings__nav-item ${section === 'meshadmin' ? 'is-active' : ''}`}
+              aria-current={section === 'meshadmin' ? 'page' : undefined}
+              onClick={() => setSection('meshadmin')}
+            >
+              <IconGlobe />
+              Узел и федерация
+            </button>
+          </div>
+        )}
       </nav>
       <div className="cv-settings__content">
         <div className="cv-settings__inner">
@@ -114,6 +128,7 @@ export function SettingsPanel({ initialSection = 'profile' }: { initialSection?:
           {section === 'network' && <NetworkSection />}
           {section === 'storage' && <StorageSection />}
           {section === 'about' && <AboutSection />}
+          {section === 'meshadmin' && user?.role === 'admin' && <AdminMeshSection />}
         </div>
       </div>
     </div>
@@ -1027,6 +1042,88 @@ function StorageSection() {
 }
 
 // ---------- About ----------
+interface AdminMeshData {
+  serverId: string; name: string; region: string; version: string; fingerprint: string; publicKey: string;
+  status: string; maintenance: boolean; allowlist: string[]; trustAnchorsConfigured: number;
+  servers: { serverId: string; name: string; baseUrl: string; region: string; status: string; observedStatus: string; fingerprint: string; latencyMs: number | null; lastSeenAt: string | null; lastError: string | null; trusted: boolean; self: boolean }[];
+  outboxPending: number; outboxDelivered: number; outboxFailed: number; inboxCount: number;
+}
+
+function AdminMeshSection() {
+  const [data, setData] = useState<AdminMeshData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      setData(await adminAPI.meshStatus());
+      setError(null);
+    } catch (err: any) {
+      setError(err?.message || 'Не удалось получить состояние узла');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const sync = async () => {
+    setBusy(true);
+    try {
+      await adminAPI.meshSync();
+      toast.success('Синхронизация и отправка очереди выполнены');
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Ошибка синхронизации');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Heading title="Узел и федерация" desc="Метаданные узла, проверенная директория и очередь федеративных конвертов. Содержимое переписок недоступно." />
+      <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+        <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void load()} disabled={loading}>Обновить</button>
+        <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void sync()} disabled={busy || loading}>{busy ? 'Синхронизация…' : 'Синхронизировать и отправить очередь'}</button>
+      </div>
+      {error && <div className="cv-auth-alert" role="alert"><IconAlert /><span>{error}</span></div>}
+      {loading && !data && <p style={{ color: 'var(--cv-text-2)' }}>Загрузка…</p>}
+      {data && (
+        <>
+          <section className="cv-settings__section">
+            <Row title="Server ID" desc="Стабильный идентификатор узла"><span className="cv-badge-soft" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.serverId}</span></Row>
+            <Row title="Узел" desc={`${data.name} · ${data.region} · v${data.version}`}><span className="cv-badge-soft">{data.status}{data.maintenance ? ' · обслуживание' : ''}</span></Row>
+            <Row title="Fingerprint (Ed25519)" desc="SHA-256 публичного ключа узла"><span className="cv-badge-soft" style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.fingerprint}</span></Row>
+            <Row title="Политика федерации" desc={`Allow-list: ${data.allowlist.length || 'открыто'} · trust anchors: ${data.trustAnchorsConfigured || 'TOFU'}`} />
+            <Row title="Очередь федерации" desc="Исходящие конверты: ожидают / доставлены / с ошибкой">
+              <span className="cv-badge-soft">{data.outboxPending} / {data.outboxDelivered} / {data.outboxFailed}</span>
+            </Row>
+            <Row title="Входящие конверты" desc="Идемпотентный inbox узла"><span className="cv-badge-soft">{data.inboxCount}</span></Row>
+          </section>
+          <section className="cv-settings__section">
+            <Heading title="Проверенная директория" desc="Узлы Convert Mesh, известные этому серверу" />
+            <div style={{ display: 'grid', gap: 8 }}>
+              {data.servers.map((server) => (
+                <div key={server.serverId} className="cv-row" style={{ alignItems: 'flex-start' }}>
+                  <div className="cv-row__main" style={{ minWidth: 0 }}>
+                    <div className="cv-row__title">{server.name}{server.self ? ' · этот узел' : ''}{!server.trusted ? ' · не доверен' : ''}</div>
+                    <div className="cv-row__desc" style={{ wordBreak: 'break-all' }}>{server.baseUrl} · {server.region}{server.latencyMs != null ? ` · ${server.latencyMs} мс` : ''}</div>
+                    <div className="cv-row__desc" style={{ wordBreak: 'break-all', fontFamily: 'monospace', fontSize: 11 }}>{server.fingerprint}</div>
+                    {server.lastError && <div className="cv-row__desc" style={{ color: 'var(--cv-danger, #e5484d)' }}>{server.lastError}</div>}
+                  </div>
+                  <div className="cv-row__control"><span className="cv-badge-soft">{server.status} / {server.observedStatus}</span></div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </>
+  );
+}
+
 function AboutSection() {
   return (
     <>

@@ -1,6 +1,6 @@
 # Linux Installer — установка узла Convert Mesh
 
-> **Статус: проектирование, не реализовано.** В `deployment/` есть отдельный одноузловой установщик стека Convert 2.0 (Supabase + LiveKit + Caddy), но он не создаёт узел Convert Mesh и не поддерживает федерацию.
+> **Статус: реализовано через `deployment/install.sh` и обёртку `installer/linux/install.sh`.** Установщик разворачивает стек Convert 2.0 (Supabase + PostgreSQL + LiveKit + TURN + Caddy + backend) в Docker Compose; backend работает как узел Convert Mesh (`MESH_ENABLED=true`), идентичность Ed25519 хранится в томе `convert_mesh_data` (`/app/var/mesh/node-identity.json`) и переживает пересоздание контейнеров. Федерация настраивается переменными `MESH_*` в `deployment/.env` (см. `.env.example`). Нативные systemd-юниты для отдельных процессов не используются: управление контейнерами выполняет Docker (`restart: unless-stopped`). Скрипты обслуживания: `deployment/{status,logs,backup,restore,update,uninstall}.sh`.
 
 ## Целевой набор скриптов (корень репозитория)
 

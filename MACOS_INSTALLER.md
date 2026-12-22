@@ -1,6 +1,6 @@
 # macOS Installer — установка узла Convert Mesh
 
-> **Статус: проектирование, не реализовано.**
+> **Статус: не реализовано как отдельный установщик.** Backend Convert требует Supabase Auth/Storage и PostgreSQL; нативное развёртывание на macOS без Docker не поддерживается. Для локального узла на Mac используйте Linux-установщик (`deployment/install.sh`) в виртуальной машине Linux (Docker Desktop/UTM) либо удалённый VPS. Приватный ключ узла Ed25519 хранится только внутри узла (`MESH_IDENTITY_FILE`, том `convert_mesh_data`). Код launchd-установщика не создан.
 
 ## Особенности платформы
 
