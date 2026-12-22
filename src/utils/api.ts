@@ -87,6 +87,10 @@ export interface User {
   privacy_read_receipts?: boolean;
   settings?: Record<string, any>;
   last_seen_at?: string;
+  home_server_id?: string;
+  server_name?: string;
+  address?: string;
+  remote?: boolean;
 }
 
 export interface Room {
@@ -221,6 +225,10 @@ function legacyUser(raw: any): User {
     privacy_read_receipts: raw.privacyReadReceipts ?? raw.privacy_read_receipts,
     settings: settings,
     last_seen_at: raw.lastSeenAt ?? raw.last_seen_at,
+    home_server_id: raw.homeServerId ?? raw.home_server_id,
+    server_name: raw.serverName ?? raw.server_name,
+    address: raw.address,
+    remote: Boolean(raw.remote ?? raw.remote === 'true'),
   };
 }
 
@@ -620,8 +628,8 @@ export const authAPI = {
 
 // Users APIs
 export const usersAPI = {
-  search: async (query: string) => {
-    const data: any = await request(`/users/search?q=${encodeURIComponent(query)}`);
+  search: async (query: string, localOnly: boolean = false) => {
+    const data: any = await request(`/users/search?q=${encodeURIComponent(query)}${localOnly ? '&localOnly=true' : ''}`);
     return { users: (data.users || []).map(legacyUser) };
   },
 

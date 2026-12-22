@@ -150,6 +150,9 @@ data class FederationUserResolution(
 )
 
 @Serializable
+data class FederationUserSearchResponse(val users: List<FederationPublicUser> = emptyList())
+
+@Serializable
 data class FederationOutboxResponse(val items: List<FederationOutboxDto>)
 @Serializable
 data class FederationInboxResponse(val items: List<FederationInboxEntryDto>)
@@ -395,6 +398,31 @@ class FederationService(
             serverRegion = record.region,
             baseUrl = record.baseUrl,
         )
+    }
+
+    /** Signed server-to-server login search on a trusted peer node. Failures are returned as an empty list. */
+    suspend fun searchUsersOn(record: ServerRecord, query: String, limit: Int = 10): List<FederationPublicUser> {
+        val q = query.trim().take(64)
+        if (q.isEmpty()) return emptyList()
+        val path = "/api/v1/federation/v1/users/search?q=${q.encodeURLParameter()}"
+        val timestamp = Instant.now().toString()
+        val nonce = UUID.randomUUID().toString()
+        val signature = MeshProtocol.b64(mesh.identity.sign(nodeRequestSigningPayload("GET", path, timestamp, nonce, ByteArray(0))))
+        return try {
+            val response = http.get("${record.baseUrl.trimEnd('/')}$path") {
+                header("X-Convert-Node", mesh.identity.serverId)
+                header("X-Convert-Timestamp", timestamp)
+                header("X-Convert-Nonce", nonce)
+                header("X-Convert-Signature", signature)
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            }
+            if (!response.status.isSuccess()) return emptyList()
+            val parsed = meshJson.decodeFromString<FederationUserSearchResponse>(response.bodyAsText())
+            parsed.users.take(limit.coerceIn(1, 30))
+        } catch (e: Exception) {
+            log.debug("Federation user search at {} failed: {}", record.serverId, e.message)
+            emptyList()
+        }
     }
 
     fun outbox(limit: Int = 200): List<FederationOutboxDto> = db.readOnly { c ->

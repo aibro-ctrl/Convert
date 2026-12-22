@@ -48,7 +48,7 @@ export function ContactsPanel({
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await usersAPI.search(q);
+        const res = await usersAPI.search(q, true);
         if (!cancelled) setHits(res.users.slice(0, 20));
       } catch {
         if (!cancelled) setHits([]);

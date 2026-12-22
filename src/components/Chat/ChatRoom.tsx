@@ -370,7 +370,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     if (!inviteQuery.trim()) return;
 
     try {
-      const data = await usersAPI.search(inviteQuery);
+      const data = await usersAPI.search(inviteQuery, true);
       setSearchResults(data.users);
     } catch (error: any) {
       console.error('Ошибка поиска:', error);

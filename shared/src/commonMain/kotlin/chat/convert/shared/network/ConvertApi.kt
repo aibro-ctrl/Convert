@@ -233,7 +233,8 @@ class ConvertApi(
     suspend fun changeEmail(newEmail: String, password: String): User = send<ChangeEmailBody, UserResponse>(HttpMethod.Post, "/auth/change-email", ChangeEmailBody(newEmail, password)).user
 
     // ---- users ----
-    suspend fun searchUsers(query: String): List<User> = get<UsersResponse>("/users/search?q=${query.encodeURLParameter()}").users
+    suspend fun searchUsers(query: String, localOnly: Boolean = false): List<User> =
+        get<UsersResponse>("/users/search?q=${query.encodeURLParameter()}${if (localOnly) "&localOnly=true" else ""}").users
     suspend fun getUser(id: String): User = get<UserResponse>("/users/$id").user
     suspend fun updateProfile(
         displayName: String? = null,

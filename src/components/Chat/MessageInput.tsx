@@ -297,7 +297,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     }
 
     try {
-      const data = await usersAPI.search(query);
+      const data = await usersAPI.search(query, true);
       // Фильтруем по query и сортируем по display_name или username
       const filtered = (data.users || []).filter((user: User) => {
         const username = user.username?.toLowerCase() || '';

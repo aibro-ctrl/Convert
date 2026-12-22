@@ -579,6 +579,51 @@ class MeshIntegrationTest {
     }
 
     @Test
+    fun `global user search finds logins on peer nodes and reports their home server`() = runBlocking {
+        converge()
+        val nodeA = nodes[0]
+        val nodeB = nodes[1]
+        val idB = nodeB.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val emailA = "globalsearch-a-$suffix@example.com"
+        val emailB = "globalsearch-b-$suffix@example.com"
+        val aliceName = "gs_alice_$suffix"
+        val bobName = "gs_bob_$suffix"
+
+        val regA = post("${nodeA.baseUrl}/api/v1/auth/register", """{"email":"$emailA","password":"password123","username":"$aliceName"}""")
+        val regB = post("${nodeB.baseUrl}/api/v1/auth/register", """{"email":"$emailB","password":"password123","username":"$bobName"}""")
+        assertEquals(201, regA.statusCode(), regA.body())
+        assertEquals(201, regB.statusCode(), regB.body())
+        val tokenA = meshJson.parseToJsonElement(regA.body()).jsonObject["accessToken"]!!.jsonPrimitive.content
+
+        // Search by exact login on node A finds Bob on node B with his server id and address.
+        val found = getAuth("${nodeA.baseUrl}/api/v1/users/search?q=$bobName", tokenA)
+        assertEquals(200, found.statusCode(), found.body())
+        val users = meshJson.parseToJsonElement(found.body()).jsonObject["users"]!!.jsonArray.map { it.jsonObject }
+        val bob = users.firstOrNull { it["username"]?.jsonPrimitive?.content == bobName }
+        assertNotNull(bob, "Bob should be found across federated nodes: ${found.body()}")
+        assertEquals(true, bob["remote"]!!.jsonPrimitive.content.toBoolean())
+        assertEquals(idB, bob["homeServerId"]!!.jsonPrimitive.content)
+        assertEquals("@$bobName@$idB", bob["address"]!!.jsonPrimitive.content)
+        assertEquals("Node b", bob["serverName"]!!.jsonPrimitive.content)
+
+        // localOnly search excludes remote nodes (used by group invites and mentions).
+        val localOnly = getAuth("${nodeA.baseUrl}/api/v1/users/search?q=$bobName&localOnly=true", tokenA)
+        assertEquals(200, localOnly.statusCode(), localOnly.body())
+        assertTrue(meshJson.parseToJsonElement(localOnly.body()).jsonObject["users"]!!.jsonArray.none {
+            it.jsonObject["username"]?.jsonPrimitive?.content == bobName
+        })
+
+        // Peer search endpoint rejects unsigned callers.
+        val unsigned = get("${nodeB.baseUrl}/api/v1/federation/v1/users/search?q=$bobName")
+        assertEquals(403, unsigned.statusCode(), unsigned.body())
+
+        nodeA.db.tx { c -> c.exec("delete from auth.users where email = ?", emailA) }
+        nodeB.db.tx { c -> c.exec("delete from auth.users where email = ?", emailB) }
+        Unit
+    }
+
+    @Test
     fun `admin mesh overview reports node, directory and federation counters`() = runBlocking {
         converge()
         val node = nodes[0]

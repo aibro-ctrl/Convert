@@ -22,6 +22,7 @@ import chat.convert.backend.mesh.FederationInboxResponse
 import chat.convert.backend.mesh.FederationOutboxResponse
 import chat.convert.backend.mesh.FederationPublicUser
 import chat.convert.backend.mesh.FederationUserResolution
+import chat.convert.backend.mesh.FederationUserSearchResponse
 import chat.convert.backend.mesh.FederationSendRequest
 import chat.convert.backend.mesh.FederationService
 import chat.convert.backend.mesh.MeshGatewayProxy
@@ -59,6 +60,9 @@ import io.ktor.utils.io.*
 import io.ktor.websocket.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
@@ -356,6 +360,24 @@ fun Application.module(app: ConvertApp) {
                     )
                     if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
                     call.respond(buildJsonObject { put("livekitUrl", app.config.livekitUrl) })
+                }
+                // Server-to-server login search: trusted nodes with a fresh Ed25519-signed request.
+                get("/api/v1/federation/v1/users/search") {
+                    val headers = call.request.headers
+                    val ok = federation.verifyNodeRequest(
+                        method = "GET",
+                        pathAndQuery = call.request.uri,
+                        nodeId = headers["X-Convert-Node"],
+                        timestamp = headers["X-Convert-Timestamp"],
+                        nonce = headers["X-Convert-Nonce"],
+                        signature = headers["X-Convert-Signature"],
+                        body = ByteArray(0),
+                    )
+                    if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
+                    val q = call.request.queryParameters["q"]?.trim().orEmpty().take(64)
+                    val users = if (q.isEmpty()) emptyList() else app.users.search(q, java.util.UUID(0L, 0L))
+                        .map { federation.federationPublicUser(it.copy(email = null)) }
+                    call.respond(FederationUserSearchResponse(users.take(20)))
                 }
                 // Server-to-server user resolution: only trusted nodes with a fresh Ed25519-signed request.
                 get("/api/v1/federation/v1/users/{username}") {
@@ -732,10 +754,47 @@ private suspend fun ApplicationCall.handleChangeEmail(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleSearchUsers(app: ConvertApp) {
     val p = auth(app)
-    val q = request.queryParameters["q"]?.trim().orEmpty()
+    val q = request.queryParameters["q"]?.trim()?.take(64).orEmpty()
     if (q.length < 1) { respond(buildJsonObject { put("users", JsonArray(emptyList())) }); return }
-    val found = app.users.search(q.take(64), p.id)
-    respond(buildJsonObject { put("users", appJson.encodeToJsonElement(found)) })
+    val localOnly = request.queryParameters["localOnly"]?.lowercase() in setOf("1", "true", "yes")
+    val homeId = app.homeServerId
+    val local = app.users.search(q, p.id).map {
+        it.copy(
+            homeServerId = homeId,
+            serverName = app.config.meshName.takeIf { _ -> homeId != null },
+            address = homeId?.let { id -> "@${it.username}@$id" },
+            remote = false,
+        )
+    }
+    val remote = if (localOnly || app.federation == null || app.mesh == null) emptyList() else coroutineScope {
+        val ownId = app.mesh.identity.serverId
+        val peers = app.mesh.store.list().map { it.record }.filter {
+            it.serverId != ownId && it.verify() && app.mesh.isTrusted(it)
+        }
+        peers.map { record ->
+            async {
+                app.federation!!.searchUsersOn(record, q).mapNotNull { u ->
+                    // Never duplicate a user already returned by this node.
+                    if (local.any { it.id == u.id }) null else UserDto(
+                        id = u.id,
+                        username = u.username,
+                        displayName = u.displayName,
+                        avatarUrl = u.avatarUrl,
+                        status = u.status,
+                        createdAt = "",
+                        privacyProfile = u.privacyProfile,
+                        homeServerId = record.serverId,
+                        serverName = record.name,
+                        address = "@${u.username}@${record.serverId}",
+                        remote = true,
+                    )
+                }
+            }
+        }.awaitAll().flatten().distinctBy { it.address ?: it.id }
+    }
+    // Local matches first, then peers in directory order; cap total results.
+    val combined = (local + remote).take(60)
+    respond(buildJsonObject { put("users", appJson.encodeToJsonElement(combined)) })
 }
 
 private suspend fun ApplicationCall.handleGetUser(app: ConvertApp) {

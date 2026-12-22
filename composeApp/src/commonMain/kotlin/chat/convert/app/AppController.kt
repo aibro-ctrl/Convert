@@ -796,6 +796,13 @@ class AppController(
     fun startDirect(user: User) {
         scope.launch {
             try {
+                val address = user.address
+                if (user.remote && !address.isNullOrBlank()) {
+                    val conv = api.createFederatedConversation(address)
+                    upsertConversation(conv)
+                    openConversation(conv)
+                    return@launch
+                }
                 val conv = api.directConversation(user.id)
                 upsertConversation(conv)
                 openConversation(conv)

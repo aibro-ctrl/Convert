@@ -29,6 +29,11 @@ data class UserDto(
     val settings: JsonObject? = null,
     val blockedUserIds: List<String> = emptyList(),
     val friendIds: List<String> = emptyList(),
+    /** Directory search metadata: home node, display server name and federated address. */
+    val homeServerId: String? = null,
+    val serverName: String? = null,
+    val address: String? = null,
+    val remote: Boolean = false,
 )
 
 @Serializable

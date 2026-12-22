@@ -530,7 +530,7 @@ export function ChatListPanel({
                     className="cv-chat-item"
                     onClick={async () => {
                       try {
-                        const res = await dmAPI.create(hit.id);
+                        const res = hit.remote && hit.address ? await roomsAPI.createFederated(hit.address) : await dmAPI.create(hit.id);
                         const room = (res.room || res) as Room;
                         onRefresh();
                         onSelect(room);
@@ -543,7 +543,7 @@ export function ChatListPanel({
                     <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} />
                     <div className="cv-chat-item__body">
                       <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
-                      <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username}</span></div>
+                      <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {hit.remote ? `сервер ${hit.server_name || hit.home_server_id || 'другого узла'}` : 'этот сервер'}</span></div>
                     </div>
                     <IconMessageSquare className="cv-mini-icon" />
                   </div>
@@ -651,7 +651,6 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
   const [loading, setLoading] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [selected, setSelected] = useState<User[]>([]);
-  const [federatedAddress, setFederatedAddress] = useState('');
   const [creating, setCreating] = useState(false);
   const seq = useRef(0);
 
@@ -663,7 +662,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
       setLoading(true);
       try {
         const res = await usersAPI.search(q);
-        if (current === seq.current) setHits(res.users.slice(0, 20));
+        if (current === seq.current) setHits(res.users.slice(0, 30));
       } catch {
         if (current === seq.current) setHits([]);
       } finally {
@@ -676,28 +675,20 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
   const startDirect = async (target: User) => {
     setCreating(true);
     try {
-      const res = await dmAPI.create(target.id);
+      const res = target.remote && target.address
+        ? await roomsAPI.createFederated(target.address)
+        : await dmAPI.create(target.id);
       onCreated((res.room || res) as Room);
     } catch (err: any) {
-      toast.error(err?.message || 'Не удалось создать диалог');
+      toast.error(err?.message || (target.remote ? 'Не удалось начать федеративный чат' : 'Не удалось создать диалог'));
     } finally {
       setCreating(false);
     }
   };
 
-  const startFederated = async () => {
-    const address = federatedAddress.trim();
-    if (!address.includes('@')) { toast.error('Укажите адрес вида username@server'); return; }
-    setCreating(true);
-    try {
-      const res = await roomsAPI.createFederated(address);
-      onCreated((res.room || res) as Room);
-    } catch (err: any) {
-      toast.error(err?.message || 'Не удалось начать федеративный чат');
-    } finally {
-      setCreating(false);
-    }
-  };
+  const serverLabel = (u: User) => u.remote
+    ? `сервер ${u.server_name || u.home_server_id || 'другого узла'}`
+    : (u.server_name ? `этот сервер · ${u.server_name}` : 'этот сервер');
 
   const createGroup = async () => {
     const name = groupName.trim();
@@ -747,31 +738,20 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
             <SearchIcon />
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Имя или @username" aria-label="Поиск пользователей" autoFocus={mode === 'direct'} />
           </div>
-          {mode === 'direct' && (
-            <div className="cv-field">
-              <label className="cv-field__label" htmlFor="cv-federated-address">Федеративный чат (пользователь другого узла)</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input id="cv-federated-address" className="cv-input" value={federatedAddress} onChange={(e) => setFederatedAddress(e.target.value)}
-                  placeholder="username@server-id" spellCheck={false} autoCapitalize="none" />
-                <button type="button" className="cv-btn cv-btn--primary" disabled={creating || !federatedAddress.trim()} onClick={() => void startFederated()}>
-                  {creating ? 'Создаём…' : 'Написать'}
-                </button>
-              </div>
-            </div>
-          )}
           <div style={{ maxHeight: 300, overflowY: 'auto', margin: '0 -8px' }}>
-            {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя пользователя, чтобы найти собеседника</div>}
-            {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли</div>}
+            {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя или @username — поиск идёт по этому и всем известным серверам</div>}
+            {query.trim().length > 0 && loading && <div className="cv-empty-inline">Ищем на серверах…</div>}
+            {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли ни на одном сервере</div>}
             {hits.map((hit) => {
               const picked = selected.some((s) => s.id === hit.id);
               return (
-                <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit])}>
+                <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : (!hit.remote && setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit]))}>
                   <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} online={hit.status === 'online'} />
                   <div className="cv-chat-item__body">
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
-                    <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username}{hit.status_text ? ` · ${hit.status_text}` : ''}</span></div>
+                    <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {serverLabel(hit)}{hit.status_text ? ` · ${hit.status_text}` : ''}</span></div>
                   </div>
-                  <span className={`cv-btn cv-btn--sm ${picked ? 'cv-btn--primary' : 'cv-btn--soft'}`}>{mode === 'group' ? (picked ? 'Добавлен' : 'Добавить') : 'Написать'}</span>
+                  <span className={`cv-btn cv-btn--sm ${picked ? 'cv-btn--primary' : 'cv-btn--soft'}`}>{mode === 'group' ? (picked ? 'Добавлен' : 'Добавить') : hit.remote ? 'Написать на сервере' : 'Написать'}</span>
                 </div>
               );
             })}

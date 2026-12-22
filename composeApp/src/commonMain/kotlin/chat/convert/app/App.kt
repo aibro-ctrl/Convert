@@ -1197,11 +1197,10 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var groupName by remember { mutableStateOf("") }
-    var federatedAddress by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searching by remember { mutableStateOf(false) }
     LaunchedEffect(query) {
-        if (query.trim().length < 2) { results = emptyList(); return@LaunchedEffect }
+        if (query.trim().length < 1) { results = emptyList(); return@LaunchedEffect }
         searching = true
         delay(300)
         results = controller.searchUsers(query.trim())
@@ -1219,22 +1218,13 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                     OutlinedTextField(groupName, { groupName = it }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (selected.isNotEmpty()) Text("Выбрано: ${selected.size}", style = MaterialTheme.typography.labelMedium)
                 }
-                if (!groupMode) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(federatedAddress, { federatedAddress = it }, label = { Text("Федеративный чат: username@server") }, singleLine = true, modifier = Modifier.weight(1f))
-                        Button(
-                            onClick = { onDismiss(); controller.startFederatedChat(federatedAddress) },
-                            enabled = federatedAddress.contains('@'),
-                        ) { Text("Написать") }
-                    }
-                }
-                OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователей (мин. 2 символа)") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(query, { query = it }, label = { Text("Имя или @username — поиск по всем серверам") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(Modifier.heightIn(max = 300.dp)) {
                     items(results, key = { it.id }) { u ->
                         Row(Modifier.fillMaxWidth().clickable {
                             if (groupMode) {
-                                selected = if (u.id in selected) selected - u.id else selected + u.id
+                                if (!u.remote) selected = if (u.id in selected) selected - u.id else selected + u.id
                             } else {
                                 onDismiss()
                                 controller.startDirect(u)
@@ -1244,7 +1234,8 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                                Text("@${u.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val where = if (u.remote) "сервер ${u.serverName ?: u.homeServerId ?: "другого узла"}" else (u.serverName?.let { "этот сервер · $it" } ?: "этот сервер")
+                                Text("@${u.username} · $where", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (groupMode) Checkbox(checked = u.id in selected, onCheckedChange = null)
                         }

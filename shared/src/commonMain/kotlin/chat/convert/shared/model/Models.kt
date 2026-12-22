@@ -24,6 +24,10 @@ data class User(
     val privacyReadReceipts: Boolean = true,
     val privacyProfile: String = "everyone",
     val settings: JsonObject? = null,
+    val homeServerId: String? = null,
+    val serverName: String? = null,
+    val address: String? = null,
+    val remote: Boolean = false,
 ) {
     val displayNameOrUsername: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
     val isOnline: Boolean get() = status == "online"
