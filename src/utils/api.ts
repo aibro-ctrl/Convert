@@ -771,7 +771,7 @@ export const usersAPI = {
     return { requests: (data.requests || []).map((u: any) => ({ ...legacyUser(u), requestKey: `${u.id}:${JSON.parse(authStorage.get('user') || 'null')?.id || ''}` })) as Array<User & { requestKey: string }> };
   },
 
-  sendFriendRequest: (userId: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, { method: 'POST' }),
+  sendFriendRequest: (userId: string, address?: string) => request(`/friends/requests/${encodeURIComponent(userId)}`, jsonBody({ address: address || undefined })),
 
   checkFriendRequest: async (userId: string) => {
     const me = JSON.parse(authStorage.get('user') || 'null');

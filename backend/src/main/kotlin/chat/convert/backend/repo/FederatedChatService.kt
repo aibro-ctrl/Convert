@@ -77,6 +77,16 @@ import java.util.UUID
     val attachments: List<AttachmentDto> = emptyList(),
 )
 
+@Serializable internal data class FriendRequestPayload(
+    val fromUserId: String, val fromUsername: String, val fromDisplayName: String? = null,
+    val fromAvatarUrl: String? = null, val fromAddress: String, val toUserId: String,
+)
+
+@Serializable internal data class FriendDecisionPayload(
+    val actorId: String, val actorUsername: String, val actorDisplayName: String? = null,
+    val actorAvatarUrl: String? = null, val actorAddress: String, val peerId: String,
+)
+
 data class FederatedConversationRow(
     val id: UUID, val threadId: UUID, val ownerUserId: UUID, val peerServerId: String, val peerUserId: String?,
     val peerUsername: String, val peerDisplayName: String?, val peerAvatarUrl: String?, val peerAddress: String,
@@ -104,6 +114,8 @@ class FederatedChatService(
     var onConversationDeleted: (suspend (UUID, String) -> Unit)? = null
     var onMessageCreated: (suspend (UUID, MessageDto) -> Unit)? = null
     var onOutboxSuggested: (() -> Unit)? = null
+    /** Called with (local user id, event type such as friend.request / friend.accepted). */
+    var onFriendUpdated: (suspend (UUID, String) -> Unit)? = null
 
     private val localServerId: String get() = mesh.identity.serverId
     private val attachmentListSerializer = ListSerializer(AttachmentDto.serializer())
@@ -522,12 +534,222 @@ class FederatedChatService(
         db.tx { c -> c.exec("update federated_conversations set deleted_at = now() where id = ? and owner_user_id = ?", conversationId, ownerId) }
     }
 
+    private fun federatedFriendDto(
+        userId: String, username: String, displayName: String?, avatarUrl: String?,
+        serverId: String, address: String, online: Boolean = false,
+    ): UserDto = UserDto(
+        id = userId, username = username, displayName = displayName, avatarUrl = avatarUrl,
+        status = if (online) "online" else "offline", createdAt = Instant.now().toString(),
+        homeServerId = serverId, address = address, remote = serverId != localServerId,
+    )
+
+    fun federatedFriends(ownerId: UUID): List<UserDto> = db.readOnly { c ->
+        c.query(
+            """select friend_user_id, friend_username, friend_display_name, friend_avatar_url, friend_server_id, friend_address
+               from federated_friendships where owner_user_id = ? and status = 'accepted' order by coalesce(friend_display_name, friend_username)""",
+            ownerId,
+        ) {
+            federatedFriendDto(
+                it.uuid("friend_user_id").toString(), it.getString("friend_username"), it.strOrNull("friend_display_name"),
+                it.strOrNull("friend_avatar_url"), it.getString("friend_server_id"), it.getString("friend_address"),
+            )
+        }
+    }
+
+    fun federatedIncomingRequests(ownerId: UUID): List<UserDto> = db.readOnly { c ->
+        c.query(
+            """select friend_user_id, friend_username, friend_display_name, friend_avatar_url, friend_server_id, friend_address
+               from federated_friendships where owner_user_id = ? and status = 'pending' and direction = 'incoming'
+               order by created_at desc""",
+            ownerId,
+        ) {
+            federatedFriendDto(
+                it.uuid("friend_user_id").toString(), it.getString("friend_username"), it.strOrNull("friend_display_name"),
+                it.strOrNull("friend_avatar_url"), it.getString("friend_server_id"), it.getString("friend_address"),
+            )
+        }
+    }
+
+    /** Sends a local or federated friend request; remote requests travel as signed `friend.request` envelopes. */
+    suspend fun sendFriendRequest(from: UserDto, targetId: UUID, targetAddress: String?): String {
+        val fromId = UUID.fromString(from.id)
+        val localTarget = users.findById(targetId, null)
+        if (localTarget != null) return users.sendFriendRequest(fromId, targetId)
+
+        val address = targetAddress?.trim().orEmpty()
+        if (address.isBlank()) throw ServiceException(400, "Укажите федеративный адрес пользователя", "ADDRESS_REQUIRED")
+        val resolved = federation.resolveUserAddress(address)
+        if (resolved.user.id != targetId.toString()) throw ServiceException(400, "Адрес не соответствует пользователю", "ADDRESS_MISMATCH")
+        if (resolved.homeServerId == localServerId) return users.sendFriendRequest(fromId, targetId)
+
+        val existing = db.readOnly { c ->
+            c.queryOne(
+                "select status, direction from federated_friendships where owner_user_id = ? and friend_user_id = ? and friend_server_id = ?",
+                fromId, targetId, resolved.homeServerId,
+            ) { it.getString("status") to it.getString("direction") }
+        }
+        if (existing?.first == "accepted") throw ServiceException(409, "Вы уже друзья", "ALREADY_FRIENDS")
+        if (existing?.first == "pending" && existing.second == "outgoing") return "$fromId:$targetId"
+
+        db.tx { c ->
+            c.exec(
+                """insert into federated_friendships
+                   (owner_user_id, friend_user_id, friend_server_id, friend_username, friend_display_name, friend_avatar_url, friend_address, direction, status)
+                   values (?, ?, ?, ?, ?, ?, ?, 'outgoing', 'pending')
+                   on conflict (owner_user_id, friend_user_id, friend_server_id) do update set
+                       friend_username = excluded.friend_username, friend_display_name = excluded.friend_display_name,
+                       friend_avatar_url = excluded.friend_avatar_url, friend_address = excluded.friend_address,
+                       direction = 'outgoing', status = 'pending', updated_at = now()""",
+                fromId, targetId, resolved.homeServerId, resolved.user.username, resolved.user.displayName,
+                resolved.user.avatarUrl, resolved.address,
+            )
+        }
+        val payload = FriendRequestPayload(
+            fromUserId = from.id, fromUsername = from.username, fromDisplayName = from.displayName,
+            fromAvatarUrl = from.avatarUrl, fromAddress = "${from.username}@$localServerId", toUserId = targetId.toString(),
+        )
+        federation.enqueue(resolved.homeServerId, "friend.request", meshJson.encodeToJsonElement(payload) as JsonObject)
+        onOutboxSuggested?.invoke()
+        return "$fromId:$targetId"
+    }
+
+    /** Handles accept/reject for a federated incoming request. Returns false when no such request exists locally. */
+    suspend fun respondToFriendRequest(ownerId: UUID, requesterId: UUID, accept: Boolean): Boolean {
+        val rowServer = db.readOnly { c ->
+            c.queryOne(
+                """select friend_server_id from federated_friendships
+                   where owner_user_id = ? and friend_user_id = ? and direction = 'incoming' and status = 'pending' limit 1""",
+                ownerId, requesterId,
+            ) { it.getString("friend_server_id") }
+        } ?: return false
+        val owner = users.findById(ownerId, ownerId) ?: throw ServiceException(404, "Пользователь не найден")
+        db.tx { c ->
+            if (accept) {
+                c.exec(
+                    "update federated_friendships set status = 'accepted', updated_at = now() where owner_user_id = ? and friend_user_id = ? and friend_server_id = ? and direction = 'incoming'",
+                    ownerId, requesterId, rowServer,
+                )
+                c.exec(
+                    "update notifications set read_at = now(), deleted_at = now() where user_id = ? and type = 'friend_request' and actor_id = ? and deleted_at is null",
+                    ownerId, requesterId,
+                )
+            } else {
+                c.exec(
+                    "delete from federated_friendships where owner_user_id = ? and friend_user_id = ? and friend_server_id = ? and direction = 'incoming'",
+                    ownerId, requesterId, rowServer,
+                )
+                c.exec(
+                    "update notifications set read_at = now(), deleted_at = now() where user_id = ? and type = 'friend_request' and actor_id = ? and deleted_at is null",
+                    ownerId, requesterId,
+                )
+            }
+        }
+        val payload = FriendDecisionPayload(
+            actorId = owner.id, actorUsername = owner.username, actorDisplayName = owner.displayName,
+            actorAvatarUrl = owner.avatarUrl, actorAddress = "${owner.username}@$localServerId", peerId = requesterId.toString(),
+        )
+        federation.enqueue(rowServer, if (accept) "friend.accept" else "friend.reject", meshJson.encodeToJsonElement(payload) as JsonObject)
+        onOutboxSuggested?.invoke()
+        onFriendUpdated?.invoke(ownerId, if (accept) "friend.accepted" else "friend.rejected")
+        return true
+    }
+
+    /** Removes a federated friend locally and notifies the other node. Returns false when no federated row exists. */
+    suspend fun removeFederatedFriend(ownerId: UUID, friendId: UUID): Boolean {
+        val rowServer = db.readOnly { c ->
+            c.queryOne(
+                "select friend_server_id from federated_friendships where owner_user_id = ? and friend_user_id = ? and status = 'accepted' limit 1",
+                ownerId, friendId,
+            ) { it.getString("friend_server_id") }
+        } ?: return false
+        val owner = users.findById(ownerId, ownerId) ?: return false
+        db.tx { c -> c.exec("delete from federated_friendships where owner_user_id = ? and friend_user_id = ? and friend_server_id = ?", ownerId, friendId, rowServer) }
+        val payload = FriendDecisionPayload(
+            actorId = owner.id, actorUsername = owner.username, actorDisplayName = owner.displayName,
+            actorAvatarUrl = owner.avatarUrl, actorAddress = "${owner.username}@$localServerId", peerId = friendId.toString(),
+        )
+        federation.enqueue(rowServer, "friend.remove", meshJson.encodeToJsonElement(payload) as JsonObject)
+        onOutboxSuggested?.invoke()
+        onFriendUpdated?.invoke(ownerId, "friend.removed")
+        return true
+    }
+
+    private suspend fun processFriendRequest(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(FriendRequestPayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val targetId = runCatching { UUID.fromString(payload.toUserId) }.getOrNull() ?: return
+        val fromId = runCatching { UUID.fromString(payload.fromUserId) }.getOrNull() ?: return
+        if (users.findById(targetId, targetId) == null) return
+        db.tx { c ->
+            c.exec(
+                """insert into federated_friendships
+                   (owner_user_id, friend_user_id, friend_server_id, friend_username, friend_display_name, friend_avatar_url, friend_address, direction, status)
+                   values (?, ?, ?, ?, ?, ?, ?, 'incoming', 'pending')
+                   on conflict (owner_user_id, friend_user_id, friend_server_id) do update set
+                       friend_username = excluded.friend_username, friend_display_name = excluded.friend_display_name,
+                       friend_avatar_url = excluded.friend_avatar_url, friend_address = excluded.friend_address, updated_at = now()""",
+                targetId, fromId, envelope.sourceServerId,
+                payload.fromUsername, payload.fromDisplayName, payload.fromAvatarUrl, payload.fromAddress,
+            )
+        }
+        onFriendUpdated?.invoke(targetId, "friend.request")
+    }
+
+    private suspend fun processFriendAccept(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(FriendDecisionPayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val localPeer = runCatching { UUID.fromString(payload.peerId) }.getOrNull() ?: return
+        val actorId = runCatching { UUID.fromString(payload.actorId) }.getOrNull() ?: return
+        if (users.findById(localPeer, localPeer) == null) return
+        db.tx { c ->
+            val updated = c.exec(
+                """update federated_friendships set status = 'accepted', friend_username = ?, friend_display_name = ?,
+                       friend_avatar_url = ?, friend_address = ?, updated_at = now()
+                   where owner_user_id = ? and friend_user_id = ? and friend_server_id = ?""",
+                payload.actorUsername, payload.actorDisplayName, payload.actorAvatarUrl, payload.actorAddress,
+                localPeer, actorId, envelope.sourceServerId,
+            )
+            if (updated == 0) {
+                c.exec(
+                    """insert into federated_friendships
+                       (owner_user_id, friend_user_id, friend_server_id, friend_username, friend_display_name, friend_avatar_url, friend_address, direction, status)
+                       values (?, ?, ?, ?, ?, ?, ?, 'outgoing', 'accepted')""",
+                    localPeer, actorId, envelope.sourceServerId, payload.actorUsername, payload.actorDisplayName,
+                    payload.actorAvatarUrl, payload.actorAddress,
+                )
+            }
+            c.exec(
+                "update notifications set read_at = now(), deleted_at = now() where user_id = ? and type = 'friend_accepted' and actor_id = ? and deleted_at is null",
+                localPeer, actorId,
+            )
+        }
+        onFriendUpdated?.invoke(localPeer, "friend.accepted")
+    }
+
+    private suspend fun processFriendReject(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(FriendDecisionPayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val localPeer = runCatching { UUID.fromString(payload.peerId) }.getOrNull() ?: return
+        val actorId = runCatching { UUID.fromString(payload.actorId) }.getOrNull() ?: return
+        db.tx { c -> c.exec("delete from federated_friendships where owner_user_id = ? and friend_user_id = ? and friend_server_id = ? and status = 'pending'", localPeer, actorId, envelope.sourceServerId) }
+        onFriendUpdated?.invoke(localPeer, "friend.rejected")
+    }
+
+    private suspend fun processFriendRemove(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(FriendDecisionPayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val localPeer = runCatching { UUID.fromString(payload.peerId) }.getOrNull() ?: return
+        val actorId = runCatching { UUID.fromString(payload.actorId) }.getOrNull() ?: return
+        db.tx { c -> c.exec("delete from federated_friendships where owner_user_id = ? and friend_user_id = ? and friend_server_id = ?", localPeer, actorId, envelope.sourceServerId) }
+        onFriendUpdated?.invoke(localPeer, "friend.removed")
+    }
+
     suspend fun process(envelope: FederationEnvelope) {
         when (envelope.kind) {
             "direct.init" -> processInit(envelope)
             "direct.message" -> processMessage(envelope)
             "group.init", "group.update" -> processGroupSync(envelope)
             "group.message" -> processGroupMessage(envelope)
+            "friend.request" -> processFriendRequest(envelope)
+            "friend.accept" -> processFriendAccept(envelope)
+            "friend.reject" -> processFriendReject(envelope)
+            "friend.remove" -> processFriendRemove(envelope)
             else -> return
         }
     }

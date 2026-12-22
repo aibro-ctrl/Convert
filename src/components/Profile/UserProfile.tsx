@@ -371,7 +371,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
   const handleAddFriend = async (friendId: string) => {
     try {
-      await usersAPI.sendFriendRequest(friendId);
+      await usersAPI.sendFriendRequest(friendId, viewedUser?.address);
       // Mark request as pending
       setPendingRequests(prev => ({ ...prev, [friendId]: true }));
       toast.success('Запрос в друзья отправлен');

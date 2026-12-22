@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Room, User, dmAPI, usersAPI } from '../../utils/api';
+import { Room, User, dmAPI, roomsAPI, usersAPI } from '../../utils/api';
 import { toast } from '../ui/sonner';
 import { CvAvatar, highlightParts } from './ui';
 import { Search as SearchIcon, UserPlus, UserMinus, Check, X as XIcon, MessageCircle } from '../ui/icons';
@@ -49,7 +49,7 @@ export function ContactsPanel({
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await usersAPI.search(q, true);
+        const res = await usersAPI.search(q);
         if (!cancelled) setHits(res.users.slice(0, 20));
       } catch {
         if (!cancelled) setHits([]);
@@ -63,10 +63,13 @@ export function ContactsPanel({
   const friendIds = useMemo(() => new Set(friends.map((f) => f.id)), [friends]);
   const requestIds = useMemo(() => new Set(requests.map((r) => r.id)), [requests]);
 
-  const write = async (userId: string) => {
+  const write = async (user: User) => {
+    const userId = user.id;
     setPending((p) => ({ ...p, [userId]: true }));
     try {
-      const res = await dmAPI.create(userId);
+      const res = user.remote && user.address
+        ? await roomsAPI.createFederated(user.address)
+        : await dmAPI.create(userId);
       onOpenRoom((res.room || res) as Room);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось открыть диалог');
@@ -75,10 +78,11 @@ export function ContactsPanel({
     }
   };
 
-  const addFriend = async (userId: string) => {
+  const addFriend = async (user: User) => {
+    const userId = user.id;
     setPending((p) => ({ ...p, [userId]: true }));
     try {
-      await usersAPI.sendFriendRequest(userId);
+      await usersAPI.sendFriendRequest(userId, user.address);
       setSentRequests((prev) => ({ ...prev, [userId]: true }));
       toast.success('Заявка отправлена. Пользователь получит уведомление и сможет её подтвердить.');
       await load();
@@ -169,14 +173,14 @@ export function ContactsPanel({
                   </div>
                   <div style={{ display: 'flex', gap: 2 }}>
                     {!isFriend && !incoming && !outgoing && (
-                      <button type="button" className="cv-icon-btn" title="Добавить в друзья" aria-label="Добавить в друзья" disabled={Boolean(pending[hit.id])} onClick={() => addFriend(hit.id)}>
+                      <button type="button" className="cv-icon-btn" title="Добавить в друзья" aria-label="Добавить в друзья" disabled={Boolean(pending[hit.id])} onClick={() => addFriend(hit)}>
                         <UserPlus className="w-4 h-4" />
                       </button>
                     )}
                     {!isFriend && outgoing && (
                       <span className="cv-badge-soft" title="Ожидает подтверждения">Заявка отправлена</span>
                     )}
-                    <button type="button" className="cv-icon-btn" title="Написать" aria-label="Написать сообщение" disabled={Boolean(pending[hit.id])} onClick={() => write(hit.id)}>
+                    <button type="button" className="cv-icon-btn" title="Написать" aria-label="Написать сообщение" disabled={Boolean(pending[hit.id])} onClick={() => write(hit)}>
                       <MessageCircle className="w-4 h-4" />
                     </button>
                   </div>
@@ -225,7 +229,7 @@ export function ContactsPanel({
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{friend.username}{friend.status_text ? ` · ${friend.status_text}` : ''}</span></div>
                   </div>
                   <div style={{ display: 'flex', gap: 2 }}>
-                    <button type="button" className="cv-icon-btn" title="Написать" aria-label={`Написать ${friend.username}`} disabled={Boolean(pending[friend.id])} onClick={() => write(friend.id)}><MessageCircle className="w-4 h-4" /></button>
+                    <button type="button" className="cv-icon-btn" title="Написать" aria-label={`Написать ${friend.username}`} disabled={Boolean(pending[friend.id])} onClick={() => write(friend)}><MessageCircle className="w-4 h-4" /></button>
                     <button type="button" className="cv-icon-btn" title="Удалить из друзей" aria-label={`Удалить ${friend.username} из друзей`} onClick={() => removeFriend(friend)}><UserMinus className="w-4 h-4" /></button>
                   </div>
                 </div>

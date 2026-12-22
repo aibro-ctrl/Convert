@@ -270,6 +270,14 @@ fun Application.module(app: ConvertApp) {
         onConversationDeleted = { userId, convId -> app.emitToUser(userId, "conversation.deleted", buildJsonObject { put("conversationId", convId) }, convId) }
         onMessageCreated = { userId, msg -> app.emitToUser(userId, "message.created", jsonPayload(msg), msg.conversationId) }
         onOutboxSuggested = { meshScope.launch { runCatching { app.federation?.processOutboxOnce(force = false) } } }
+        onFriendUpdated = { userId, type ->
+            val payload = buildJsonObject {
+                put("updated", true)
+                if (type == "friend.request") put("type", "friend_request")
+            }
+            app.emitToUser(userId, type, payload)
+            if (type == "friend.request") app.emitToUser(userId, "notification.created", payload)
+        }
     }
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
 
@@ -1050,13 +1058,16 @@ private suspend fun ApplicationCall.handleBlocked(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleFriends(app: ConvertApp) {
     val p = auth(app)
-    respond(buildJsonObject { put("friends", appJson.encodeToJsonElement(app.users.friends(p.id))) })
+    val local = app.users.friends(p.id)
+    val remote = app.federatedChat?.federatedFriends(p.id).orEmpty()
+    respond(buildJsonObject { put("friends", appJson.encodeToJsonElement(local + remote)) })
 }
 
 private suspend fun ApplicationCall.handleRemoveFriend(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
     app.users.removeFriend(p.id, id)
+    app.federatedChat?.removeFederatedFriend(p.id, id)
     respond(OkResponse())
 }
 
@@ -1070,21 +1081,40 @@ private suspend fun ApplicationCall.handleBlock(app: ConvertApp, block: Boolean)
 
 private suspend fun ApplicationCall.handleIncomingRequests(app: ConvertApp) {
     val p = auth(app)
-    respond(buildJsonObject { put("requests", appJson.encodeToJsonElement(app.users.incomingRequests(p.id))) })
+    val local = app.users.incomingRequests(p.id)
+    val remote = app.federatedChat?.federatedIncomingRequests(p.id).orEmpty()
+    respond(buildJsonObject { put("requests", appJson.encodeToJsonElement(local + remote)) })
 }
 
 private suspend fun ApplicationCall.handleSendFriendRequest(app: ConvertApp) {
     val p = auth(app)
     val target = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
-    val key = app.users.sendFriendRequest(p.id, target)
-    app.emitToUsers(listOf(target), "notification.created", buildJsonObject { put("type", "friend_request"); put("requestKey", key) })
+    val req = runCatching { receive<FriendRequestBody>() }.getOrDefault(FriendRequestBody())
+    val federated = app.federatedChat
+    val key = if (federated != null) {
+        federated.sendFriendRequest(p.user, target, req.address)
+    } else {
+        app.users.sendFriendRequest(p.id, target)
+    }
+    // A local target gets the notification immediately; a remote target gets it when the envelope arrives.
+    if (app.users.findById(target, null) != null) {
+        app.emitToUsers(listOf(target), "notification.created", buildJsonObject { put("type", "friend_request"); put("requestKey", key) })
+    }
     respond(buildJsonObject { put("success", true); put("requestKey", key) })
 }
 
 private suspend fun ApplicationCall.handleFriendRequestDecision(app: ConvertApp, accept: Boolean) {
     val p = auth(app)
     val requester = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан пользователь"))
-    if (accept) app.users.acceptFriendRequest(p.id, requester) else app.users.rejectFriendRequest(p.id, requester)
+    val localIncoming = app.users.incomingRequests(p.id).any { it.id == requester.toString() }
+    val handled: Boolean
+    if (localIncoming) {
+        if (accept) app.users.acceptFriendRequest(p.id, requester) else app.users.rejectFriendRequest(p.id, requester)
+        handled = true
+    } else {
+        handled = app.federatedChat?.respondToFriendRequest(p.id, requester, accept) ?: false
+    }
+    if (!handled) throw ServiceException(404, "Заявка не найдена")
     app.emitToUsers(listOf(requester, p.id), if (accept) "friend.accepted" else "friend.rejected", buildJsonObject { put("userId", p.id.toString()); put("otherId", requester.toString()) })
     respond(OkResponse())
 }

@@ -7,6 +7,7 @@ import { CvAvatar, CvMenu, MenuItem, formatListTime, highlightParts } from './ui
 import { IconArchive, IconBellOff, IconCheckCheck, IconInbox, IconStar, IconMessageSquare, IconSearch } from '../ui/cv-icons';
 import { MoreHorizontal, Pin, Plus, Search as SearchIcon, Trash2, Reply, Check } from '../ui/icons';
 import { previewOf } from '../../utils/messagePreview';
+import { decryptMessageContent } from '../../utils/messageEncryption';
 
 type FilterKey = 'all' | 'direct' | 'groups' | 'channels' | 'favorites' | 'archive';
 
@@ -21,10 +22,14 @@ interface ChatListPanelProps {
   onOpenArchive?: () => void;
 }
 
-function previewText(room: Room, userId: string | undefined): string {
+function previewText(room: Room, userId: string | undefined, decrypted: Record<string, string>): string {
   const last = room.last_message;
   if (!last) return room.type === 'public' && room.joined === false ? 'Публичный чат — нажмите, чтобы присоединиться' : 'Нет сообщений';
-  const text = previewOf(last);
+  const looksEncrypted = (last.content || '').includes('convert.e2ee.v1');
+  const readable = decrypted[room.id];
+  const text = readable !== undefined
+    ? previewOf({ ...last, content: readable })
+    : looksEncrypted ? 'Зашифрованное сообщение' : previewOf(last);
   if (text === 'Сообщение удалено') return text;
   const author = last.sender_id === userId ? '' : room.type === 'dm' ? '' : `${last.sender_username}: `;
   return `${author}${text}`;
@@ -61,7 +66,25 @@ export function ChatListPanel({
   const [userHits, setUserHits] = useState<User[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
   const [messageHits, setMessageHits] = useState<Array<{ room: Room; id: string; content: string; sender: string; createdAt: string }>>([]);
+  const [decryptedPreviews, setDecryptedPreviews] = useState<Record<string, string>>({});
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // E2EE envelopes are opaque on the server: decrypt the last-message preview locally for the chat list.
+  useEffect(() => {
+    let cancelled = false;
+    const encrypted = conversations.filter((room) => (room.last_message?.content || '').includes('convert.e2ee.v1'));
+    if (encrypted.length === 0) { setDecryptedPreviews({}); return; }
+    void Promise.all(encrypted.map(async (room) => {
+      try {
+        return [room.id, await decryptMessageContent(room.last_message!.content, null)] as const;
+      } catch {
+        return [room.id, ''] as const;
+      }
+    })).then((entries) => {
+      if (!cancelled) setDecryptedPreviews(Object.fromEntries(entries));
+    });
+    return () => { cancelled = true; };
+  }, [conversations]);
   const searchSeq = useRef(0);
 
   // Ctrl/Cmd+K focuses the sidebar search (global handler lives in App).
@@ -332,7 +355,7 @@ export function ChatListPanel({
     const mentions = room.unread_mentions?.[user?.id || ''] || 0;
     const ownLast = room.last_message?.sender_id === user?.id;
     const draft = room.draft?.trim();
-    const preview = draft ? draft : previewText(room, user?.id);
+    const preview = draft ? draft : previewText(room, user?.id, decryptedPreviews);
     const isGroup = room.type === 'private' && !room.is_favorites;
     const isPublic = room.type === 'public';
     const seed = room.type === 'dm' ? room.other_user_id || room.id : room.id;

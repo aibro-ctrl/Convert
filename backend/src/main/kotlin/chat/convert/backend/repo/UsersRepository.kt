@@ -76,6 +76,7 @@ class UsersRepository(
     }
 
     private val userColumns = "id, email, username, display_name, avatar_url, status_text, role, last_seen_at, banned_until, muted_until, privacy_last_seen, privacy_read_receipts, privacy_profile, settings, created_at"
+    private val userColumnsPrefixed = userColumns.split(", ").joinToString(", ") { "p.$it" }
 
     fun findById(id: UUID, viewerId: UUID? = null, conn: Connection? = null): UserDto? {
         val loader: (Connection) -> UserDto? = { c ->
@@ -169,7 +170,7 @@ class UsersRepository(
     fun search(query: String, viewerId: UUID): List<UserDto> = db.readOnly { c ->
         val pattern = "%${query.trim().replace("%", "\\%").replace("_", "\\_")}%"
         c.query(
-            """select $userColumns from profiles p
+            """select $userColumnsPrefixed from profiles p
                where p.deleted_at is null and (p.username ilike ? or coalesce(p.display_name, '') ilike ?)
                  and not exists (select 1 from blocked_users b where (b.blocker_id = ? and b.blocked_id = p.id) or (b.blocker_id = p.id and b.blocked_id = ?))
                order by (lower(p.username) = lower(?)) desc, p.username limit 30""",
@@ -212,7 +213,7 @@ class UsersRepository(
 
     fun friends(userId: UUID): List<UserDto> = db.readOnly { c ->
         c.query(
-            """select $userColumns from profiles p where p.deleted_at is null and p.id in (
+            """select $userColumnsPrefixed from profiles p where p.deleted_at is null and p.id in (
                  select addressee_id from friendships where requester_id = ? and status = 'accepted'
                  union select requester_id from friendships where addressee_id = ? and status = 'accepted'
                ) order by coalesce(p.display_name, p.username)""",
@@ -222,7 +223,7 @@ class UsersRepository(
 
     fun incomingRequests(userId: UUID): List<UserDto> = db.readOnly { c ->
         c.query(
-            """select $userColumns from profiles p join friendships f on f.requester_id = p.id
+            """select $userColumnsPrefixed from profiles p join friendships f on f.requester_id = p.id
                where f.addressee_id = ? and f.status = 'pending' and p.deleted_at is null order by f.created_at desc""",
             userId,
         ) { it.toUser(false) }
@@ -291,7 +292,7 @@ class UsersRepository(
     }
 
     fun blockedUsers(userId: UUID): List<UserDto> = db.readOnly { c ->
-        c.query("select $userColumns from profiles p join blocked_users b on b.blocked_id = p.id where b.blocker_id = ?", userId) { it.toUser(false) }
+        c.query("select $userColumnsPrefixed from profiles p join blocked_users b on b.blocked_id = p.id where b.blocker_id = ?", userId) { it.toUser(false) }
     }
 
     fun isBlocked(conn: Connection, a: UUID, b: UUID): Boolean =
