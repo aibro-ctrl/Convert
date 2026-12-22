@@ -277,7 +277,7 @@ fun Application.module(app: ConvertApp) {
             if (!call.serveWebFile(app, "")) call.respond(buildJsonObject { put("service", "convert-backend"); put("version", "2.0.0"); put("api", "/api/v1") })
         }
         get("/assets/{path...}") { call.serveWebAsset(app, call.parameters.getAll("path")?.joinToString("/").orEmpty()) }
-        get("/favicon.svg") { call.serveWebAsset(app, "favicon.svg") }
+        get("/favicon.svg") { if (!call.serveWebFile(app, "favicon.svg")) throw ServiceException(404, "Не найдено", "NOT_FOUND") }
         get("/{path...}") {
             val path = call.request.path()
             if (path.startsWith("/api/") || path == "/health" || path == "/call" || path.startsWith("/call/")) {
@@ -649,9 +649,17 @@ private suspend fun ApplicationCall.serveWebFile(app: ConvertApp, relative: Stri
     val base = java.nio.file.Paths.get(root).toAbsolutePath().normalize()
     val target = base.resolve(relative.ifEmpty { "index.html" }).normalize()
     if (!target.startsWith(base) || !java.nio.file.Files.isRegularFile(target)) return false
-    val bytes = java.nio.file.Files.readAllBytes(target)
+    var bytes = java.nio.file.Files.readAllBytes(target)
     val isIndex = target.fileName.toString() == "index.html"
     if (isIndex) response.header(HttpHeaders.CacheControl, "no-cache") else response.header(HttpHeaders.CacheControl, "public, max-age=2592000, immutable")
+    response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
+    val compressible = target.fileName.toString().substringAfterLast('.', "").lowercase() in setOf("html", "js", "mjs", "css", "svg", "json", "map")
+    if (compressible && request.headers[HttpHeaders.AcceptEncoding]?.contains("gzip", ignoreCase = true) == true) {
+        val out = java.io.ByteArrayOutputStream(bytes.size / 4 + 1024)
+        java.util.zip.GZIPOutputStream(out).use { it.write(bytes) }
+        bytes = out.toByteArray()
+        response.header(HttpHeaders.ContentEncoding, "gzip")
+    }
     respondBytes(bytes, contentTypeFor(target.toString()))
     return true
 }

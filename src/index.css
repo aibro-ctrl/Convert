@@ -3880,7 +3880,6 @@ html {
   syntax: "*";
   inherits: false
 }
-}
 
 @layer utilities {
   @keyframes message-fade-in {
