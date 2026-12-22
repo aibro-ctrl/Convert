@@ -4,6 +4,8 @@ import chat.convert.backend.repo.ServiceException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.websocket.WebSockets
+import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
@@ -16,24 +18,31 @@ import io.ktor.server.request.httpMethod
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
+import io.ktor.server.websocket.DefaultWebSocketServerSession
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.close
+import io.ktor.websocket.send
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
 
 /**
  * Regional gateway proxy. Any verified mesh node can relay `/api/v1/gateway/{homeServerId}/...`
- * to the home server's own API. The gateway only forwards HTTP bytes; it does not store sessions,
- * impersonate the home server or (in future E2EE) hold user encryption keys.
+ * (HTTP) and `/api/v1/gateway/{homeServerId}/ws` (realtime WebSocket) to the home server.
  *
- * Only server ids present in this node's signature-verified directory can be targets, so the route
- * cannot be abused as an open proxy / SSRF primitive. Request and response sizes are bounded.
+ * The gateway only forwards bytes/frames; it does not store sessions, impersonate the home server
+ * or hold user encryption keys. Only server ids present in this node's signature-verified directory
+ * can be targets, so the route cannot be abused as an open proxy / SSRF primitive.
  */
 class MeshGatewayProxy(
     private val mesh: MeshService,
     private val maxBodyBytes: Long = 60L * 1024 * 1024,
 ) {
-    private val log = org.slf4j.LoggerFactory.getLogger("MeshGatewayProxy")
+    private val log = LoggerFactory.getLogger("MeshGatewayProxy")
     private val client = HttpClient(CIO) {
         expectSuccess = false
         followRedirects = false
@@ -42,6 +51,20 @@ class MeshGatewayProxy(
             requestTimeoutMillis = 90_000
             socketTimeoutMillis = 90_000
         }
+        install(WebSockets) {
+            pingIntervalMillis = 20_000
+            maxFrameSize = 512L * 1024
+        }
+    }
+
+    /** Resolves a home server strictly through the verified, pinned directory. */
+    private fun resolveHome(homeId: String): ServerRecord {
+        val entry = mesh.store.get(homeId) ?: throw ServiceException(404, "Домашний сервер не найден в проверенной директории", "HOME_SERVER_NOT_FOUND")
+        val record = entry.record
+        if (record.serverId != homeId || !record.verify()) {
+            throw ServiceException(409, "Идентичность домашнего сервера не прошла проверку", "HOME_SERVER_UNTRUSTED")
+        }
+        return record
     }
 
     suspend fun forward(call: ApplicationCall) = withContext(Dispatchers.IO) {
@@ -51,12 +74,7 @@ class MeshGatewayProxy(
         if (segments.isEmpty() || segments.any { it == "." || it == ".." || it.length > 512 }) {
             throw ServiceException(400, "Некорректный путь запроса", "INVALID_GATEWAY_PATH")
         }
-        val entry = mesh.store.get(homeId) ?: throw ServiceException(404, "Домашний сервер не найден в проверенной директории", "HOME_SERVER_NOT_FOUND")
-        val record = entry.record
-        // Re-check the self-signature and pinned fingerprint before relaying anything.
-        if (record.serverId != homeId || record.fingerprint != entry.record.fingerprint || !record.verify()) {
-            throw ServiceException(409, "Идентичность домашнего сервера не прошла проверку", "HOME_SERVER_UNTRUSTED")
-        }
+        val record = resolveHome(homeId)
         val method = call.request.httpMethod
         val query = call.request.queryParameters.entries().joinToString("&") { (key, values) ->
             values.joinToString("&") { value -> "${key.encodeURLParameter()}=${value.encodeURLParameter()}" }
@@ -100,5 +118,59 @@ class MeshGatewayProxy(
         call.response.header("X-Convert-Home-Server", homeId)
         call.response.header("X-Convert-Gateway-Latency-Ms", ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(0).toString())
         call.respondBytes(responseBytes, status = upstream.status)
+    }
+
+    /**
+     * Relays the authenticated realtime WebSocket to the home server. Authentication stays end-to-end:
+     * the first `{"type":"auth","token":...}` frame is forwarded unchanged and only the home server
+     * validates it. Frames are streamed in both directions; no message contents are logged.
+     */
+    suspend fun forwardWebSocket(session: DefaultWebSocketServerSession, homeId: String) {
+        val record = try {
+            resolveHome(homeId)
+        } catch (e: Exception) {
+            log.debug("Gateway WebSocket to {} rejected: {}", homeId, e.message)
+            runCatching { session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "home server unavailable")) }
+            return
+        }
+        val wsBase = record.baseUrl.trimEnd('/')
+            .replaceFirst("https://", "wss://")
+            .replaceFirst("http://", "ws://")
+        val upstream = try {
+            client.webSocketSession("$wsBase/api/v1/ws")
+        } catch (e: Exception) {
+            log.debug("Gateway WebSocket to {} failed: {}", homeId, e.message)
+            runCatching { session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "home server unavailable")) }
+            return
+        }
+        try {
+            coroutineScope {
+                val clientToHome = launch {
+                    try {
+                        for (frame in session.incoming) upstream.send(frame)
+                    } catch (_: Exception) {
+                        // Connection closed by either side.
+                    } finally {
+                        runCatching { upstream.close() }
+                    }
+                }
+                val homeToClient = launch {
+                    try {
+                        for (frame in upstream.incoming) session.send(frame)
+                    } catch (_: Exception) {
+                        // Connection closed by either side.
+                    } finally {
+                        runCatching { session.close() }
+                    }
+                }
+                clientToHome.invokeOnCompletion { if (!homeToClient.isCompleted) homeToClient.cancel() }
+                homeToClient.invokeOnCompletion { if (!clientToHome.isCompleted) clientToHome.cancel() }
+                clientToHome.join()
+                homeToClient.join()
+            }
+        } finally {
+            runCatching { upstream.close() }
+            runCatching { session.close() }
+        }
     }
 }

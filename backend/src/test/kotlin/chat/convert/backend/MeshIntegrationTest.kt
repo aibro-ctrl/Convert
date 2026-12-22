@@ -33,6 +33,10 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.WebSocket
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -346,6 +350,60 @@ class MeshIntegrationTest {
         val traversal = getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/%2E%2E/%2E%2E/admin/users", token)
         assertTrue(traversal.statusCode() in setOf(400, 404), "unexpected status ${traversal.statusCode()}: ${traversal.body()}")
 
+        home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
+        Unit
+    }
+
+    @Test
+    fun `gateway relays realtime WebSocket frames to the home server`() = runBlocking {
+        converge()
+        val home = nodes[0]
+        val gateway = nodes[1]
+        val homeId = home.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val email = "wsgw-$suffix@example.com"
+        val username = "wsgw_$suffix"
+
+        val registered = post("${home.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"$username"}""")
+        assertEquals(201, registered.statusCode(), registered.body())
+        val token = meshJson.parseToJsonElement(registered.body()).jsonObject["accessToken"]!!.jsonPrimitive.content
+
+        // Connect to the gateway's WebSocket relay; authentication is validated by the home server
+        // from the forwarded first frame, not by the gateway.
+        val received = LinkedBlockingQueue<String>()
+        val partial = StringBuilder()
+        val listener = object : WebSocket.Listener {
+            override fun onOpen(webSocket: WebSocket) { webSocket.request(1) }
+            override fun onText(webSocket: WebSocket, data: CharSequence, last: Boolean): CompletionStage<*>? {
+                partial.append(data)
+                if (last) {
+                    received.offer(partial.toString())
+                    partial.setLength(0)
+                }
+                webSocket.request(1)
+                return null
+            }
+        }
+        val ws = java.net.http.HttpClient.newHttpClient()
+            .newWebSocketBuilder()
+            .buildAsync(URI("ws://127.0.0.1:${gateway.port}/api/v1/gateway/$homeId/ws"), listener)
+            .get(5, TimeUnit.SECONDS)
+        try {
+            ws.sendText("""{"type":"auth","token":"$token"}""", true).get(5, TimeUnit.SECONDS)
+            val hello = received.poll(8, TimeUnit.SECONDS)
+            assertNotNull(hello, "expected hello frame relayed through gateway")
+            assertEquals("hello", meshJson.parseToJsonElement(hello).jsonObject["type"]!!.jsonPrimitive.content)
+            ws.sendText("""{"type":"ping"}""", true).get(5, TimeUnit.SECONDS)
+            var pong = false
+            val deadline = System.currentTimeMillis() + 6000
+            while (!pong && System.currentTimeMillis() < deadline) {
+                val message = received.poll(deadline - System.currentTimeMillis(), TimeUnit.MILLISECONDS) ?: break
+                if (message.contains("\"pong\"")) pong = true
+            }
+            assertTrue(pong, "expected pong frame relayed through gateway")
+        } finally {
+            runCatching { ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(2, TimeUnit.SECONDS) }
+        }
         home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
         Unit
     }

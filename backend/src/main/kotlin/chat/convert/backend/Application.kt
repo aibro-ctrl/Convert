@@ -413,6 +413,18 @@ fun Application.module(app: ConvertApp) {
         }
 
         webSocket("/api/v1/ws") { handleWebSocket(app) }
+        val gatewayProxy = app.gatewayProxy
+        if (gatewayProxy != null) {
+            // Regional gateway realtime relay: frames (including the auth frame) go to the home server.
+            webSocket("/api/v1/gateway/{homeServerId}/ws") {
+                val homeId = call.parameters["homeServerId"]?.trim().orEmpty()
+                if (homeId.isEmpty()) {
+                    close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "home server required"))
+                } else {
+                    gatewayProxy.forwardWebSocket(this, homeId)
+                }
+            }
+        }
     }
 }
 

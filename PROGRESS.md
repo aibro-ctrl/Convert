@@ -273,6 +273,13 @@
 - **Ограничения**: WebSocket и медиа через gateway пока не проксируются (клиент подключает realtime/звонки к домашнему серверу напрямую); федеративная доставка сообщений между узлами и E2EE сообщений не реализованы. `windows-prerelease.yml` переведён в ручной запуск (`workflow_dispatch`), релизы по push не собираются.
 - **README** переписан в сухом деловом стиле, без перечисленных запрещённых оборотов; актуализированы Mesh, E2EE-каталог ключей, Windows-сборка и статус.
 
+## Convert Mesh — Stage 2.1: WebSocket-релей через gateway
+
+- **Backend**: `MeshGatewayProxy.forwardWebSocket` и маршрут `GET /api/v1/gateway/{homeServerId}/ws` (WebSocket upgrade). Кадры двунаправленно пересылаются в `/api/v1/ws` домашнего сервера; первый кадр `{"type":"auth","token":...}` идёт без изменений, сессию проверяет только домашний сервер. Неизвестный/недоступный домашний сервер закрывает соединение кодом политики/повтора. Добавлена зависимость `ktor-client-websockets`.
+- **Compose**: `RealtimeClient` при `ConvertApi.gatewayHomeId != null` подключается к `/api/v1/gateway/{homeId}/ws`; `AppController` уже переключает `gatewayHomeId` и вызывает `realtime.reconnect()` при смене gateway. Web по-прежнему обновляет чаты polling-ом и ходит REST через gateway.
+- **Тест backend**: `gateway relays realtime WebSocket frames to the home server` — регистрация на узле A, подключение к WS gateway на узле B, получение `hello` и `pong` от домашнего сервера через релей.
+- **Ограничение**: медиа LiveKit через gateway не проксируется; звонки подключаются к LiveKit домашнего сервера напрямую.
+
 ## Что не работает / не проверено (честный список)
 
 1. **Полный серверный стек на VPS** не запускался: нет Docker в среде. Возможны правки при первом реальном `install.sh` (теги образов Supabase, маршруты Envoy, здоровье сервисов).

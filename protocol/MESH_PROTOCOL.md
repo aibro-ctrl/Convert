@@ -9,7 +9,7 @@
 > Settings → «Сервер и сеть» screen (gateway/home server/region/latency, verified servers,
 > manual vs automatic selection, directory override, reset).
 >
-> **Not implemented yet:** federated message delivery between independent nodes, WebSocket/media
+> **Not implemented yet:** federated message delivery between independent nodes, media (LiveKit)
 > relay through gateways, E2EE message encryption (the public key directory exists), encrypted
 > attachments, E2EE calls, push notifications, Windows server-node installers, mesh admin UI, and
 > full first-launch onboarding for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
@@ -167,9 +167,19 @@ requests to the home server without storing the session or impersonating it.
   for `/auth/me`, `/auth/refresh`, `/sync` and message sends, so session restoration and queue flush
   work through any verified gateway that can reach the home server. Web (`apiBase()` + runtime) and
   Compose (`ConvertApi.setGatewayHomeId` + `AppController`) both implement this switch.
+- **Realtime WebSocket relay:** `GET /api/v1/gateway/{homeServerId}/ws` (WebSocket upgrade) streams
+  frames between the client and the home server's `/api/v1/ws`. The first `{"type":"auth","token":...}`
+  frame is forwarded unchanged; only the home server validates the session. Invalid/unknown home
+  server ids close the connection with policy/try-again codes. Compose `RealtimeClient` uses
+  `/api/v1/gateway/{homeId}/ws` whenever `ConvertApi.gatewayHomeId` is set, and `AppController`
+  reconnects realtime after gateway switches.
 - If the home server is unreachable, the gateway returns `502`; the client does not fabricate a
-  session on another node. Realtime WebSocket and media calls still connect to the home server
-  directly; WebSocket/media relay through gateways is a later step.
+  session on another node. LiveKit media is not relayed by the gateway yet; calls still connect to
+  the LiveKit instance advertised by the home server. Web uses polling for chat updates and REST
+  through the gateway; WebSocket relay is consumed by Compose clients.
+- Gateway limits: `/gateway/...` accepts HTTP and WebSocket only for verified directory entries;
+  frames/requests are not logged, request bodies are capped, and authentication/data remain on the
+  home server.
 
 ## 4. Directory replication and peer monitoring
 
@@ -360,7 +370,7 @@ single protected bootstrap super-administrator.
 
 1. First-launch onboarding before login (Web + Compose): choose global network/region/private
    federation/custom server, live connection status; start sync from the server-provided cursor.
-2. Extend home-server routing: WebSocket/media relay through gateways, global `user@server`
+2. Extend home-server routing: media relay through gateways (LiveKit), global `user@server`
    identity resolution, remote contacts and cross-server message delivery.
 3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only
    first-contact limitation.

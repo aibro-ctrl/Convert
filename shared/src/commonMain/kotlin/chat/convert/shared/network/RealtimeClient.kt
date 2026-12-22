@@ -3,6 +3,7 @@ package chat.convert.shared.network
 import chat.convert.shared.model.RealtimeEvent
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.webSocketSession
+import io.ktor.http.encodeURLParameter
 import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
@@ -49,9 +50,11 @@ class RealtimeClient(private val http: HttpClient, private val api: ConvertApi) 
                     continue
                 }
                 try {
+                    // When connected through a regional gateway, relay realtime frames to the home server.
+                    val gateway = api.gatewayHomeId?.let { "/gateway/${it.encodeURLParameter()}" } ?: ""
                     val url = api.baseUrl.trimEnd('/')
                         .replaceFirst("https://", "wss://")
-                        .replaceFirst("http://", "ws://") + "/api/v1/ws"
+                        .replaceFirst("http://", "ws://") + "/api/v1$gateway/ws"
                     val socket = http.webSocketSession(url)
                     activeSocket = socket
                     try {
