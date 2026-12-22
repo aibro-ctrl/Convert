@@ -129,6 +129,7 @@ export interface Room {
   other_user_last_seen?: string;
   other_user_status?: string;
   other_user?: User;
+  federated?: boolean;
   members_info?: Array<{
     user_id: string;
     username: string;
@@ -317,6 +318,7 @@ function legacyRoom(raw: any, myId: string): Room {
     draft: raw.draft ?? undefined,
     other_user_id: raw.otherUser?.id,
     other_user: raw.otherUser ? legacyUser(raw.otherUser) : undefined,
+    federated: Boolean(raw.federated),
     other_user_online: raw.otherUser?.status === 'online' || raw.otherUser?.lastSeenAt
       ? new Date(raw.otherUser?.lastSeenAt ?? 0).getTime() > Date.now() - 3 * 60 * 1000
       : undefined,

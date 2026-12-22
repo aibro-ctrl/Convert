@@ -246,7 +246,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       // Если редактируем сообщение
       if (editingMessageId) {
         // Шифруем отредактированное сообщение
-        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
+        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, Boolean(room.federated));
         await messagesAPI.edit(editingMessageId, encryptedContent);
         setEditingMessage(null);
         // Обновляем сообщения после редактирования
@@ -262,7 +262,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         encryptedContent = content;
       } else {
         // Шифруем сообщение перед отправкой в базу
-        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
+        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, Boolean(room.federated));
         console.log('SessionCrypto: Message encrypted for database');
       }
       
@@ -998,15 +998,23 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             <p className="text-warning">Вы в муте и не можете отправлять сообщения</p>
           </div>
         ) : (
-          <MessageInput
-            onSend={handleSendMessage}
-            replyingTo={replyingTo}
-            onCancelReply={() => setReplyingTo(null)}
-            disabled={!canSend}
-            roomId={room.id}
-            editingMessage={editingMessage}
-            onCancelEdit={() => setEditingMessage(null)}
-          />
+          <>
+            {room.federated && (
+              <div className="cv-card cv-card__pad" style={{ margin: '0 12px 8px', fontSize: 12, color: 'var(--cv-text-secondary, #8b93a1)' }}>
+                Федеративный чат между узлами: сквозное шифрование через границу узлов пока не поддерживается, сообщения защищены транспортом TLS.
+              </div>
+            )}
+            <MessageInput
+              onSend={handleSendMessage}
+              replyingTo={replyingTo}
+              onCancelReply={() => setReplyingTo(null)}
+              disabled={!canSend}
+              roomId={room.id}
+              allowPlaintext={Boolean(room.federated)}
+              editingMessage={editingMessage}
+              onCancelEdit={() => setEditingMessage(null)}
+            />
+          </>
         )}
       </div>
 

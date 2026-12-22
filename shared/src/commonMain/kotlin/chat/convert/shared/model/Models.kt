@@ -128,6 +128,7 @@ data class Conversation(
     val lastReadMessageId: String? = null,
     val otherUser: User? = null,
     val joined: Boolean = true,
+    val federated: Boolean = false,
 ) {
     // The server names the favorites chat "⭐ Избранное"; the star is shown as an icon, so strip it from the title.
     val title: String get() = name?.trim()?.removePrefix("⭐")?.trim()?.takeIf { it.isNotBlank() } ?: otherUser?.displayNameOrUsername ?: if (type == "direct") "Личный чат" else "Чат"

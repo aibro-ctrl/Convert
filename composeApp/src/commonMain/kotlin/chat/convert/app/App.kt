@@ -2482,6 +2482,9 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 14.dp),
                 ) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к чатам", tint = colors.textPrimary)
+                        }
                         Text("Настройки", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, modifier = Modifier.weight(1f))
                         TextButton(onClick = { openSection("profile") }) { Text("Изм.", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                     }

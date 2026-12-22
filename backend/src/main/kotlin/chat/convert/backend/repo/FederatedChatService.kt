@@ -245,7 +245,7 @@ class FederatedChatService(
             createdBy = row.ownerUserId.toString(), createdAt = row.createdAt.toString(), updatedAt = row.updatedAt.toString(),
             lastMessageAt = row.lastMessageAt.toString(), lastMessage = last, unreadCount = unread,
             members = emptyList(), memberIds = listOf(row.ownerUserId.toString(), peerId),
-            lastReadAt = row.lastReadAt?.toString(), otherUser = peer, joined = true,
+            lastReadAt = row.lastReadAt?.toString(), otherUser = peer, joined = true, federated = true,
         )
     }
 

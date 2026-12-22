@@ -97,6 +97,9 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
     <div className={`cv-settings ${mobileDetail ? 'is-mobile-detail' : ''}`}>
       <aside className="cv-settings__nav" aria-label="Разделы настроек">
         <div className="cv-settings__nav-head">
+          <button type="button" className="cv-settings__nav-back" onClick={() => onClose?.()} aria-label="Назад к чатам" title="Назад к чатам">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+          </button>
           <div className="cv-settings__nav-title">Настройки</div>
           <button type="button" className="cv-settings__edit" onClick={() => openSection('profile')}>Изм.</button>
         </div>
@@ -1167,7 +1170,7 @@ function AboutSection() {
       <div className="cv-card">
         <Row title="Версия" desc="Сборка веб-клиента"><span className="cv-badge-soft">2.0.0</span></Row>
         <Row title="Сервер" desc="Адрес API, к которому подключён клиент"><span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getApiOrigin() || window.location.origin}</span></Row>
-        <Row title="Шифрование" desc="Трафик защищён TLS, приватные чаты доступны только участникам. Сквозного шифрования (E2EE) в Convert нет — сервер видит содержимое сообщений для поиска и модерации." />
+        <Row title="Шифрование" desc="Личные и групповые чаты, вложения и звонки шифруются на устройствах (convert.e2ee.v1: ECDH P-256, HKDF-SHA256, AES-256-GCM). Схема не проходила независимый аудит. Федеративные чаты между узлами пока работают без E2EE." />
       </div>
       <div className="cv-card">
         <div className="cv-card__pad cv-field__hint">

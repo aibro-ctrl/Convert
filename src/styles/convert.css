@@ -1327,7 +1327,14 @@ html[data-wallpaper="paper"] .cv-messages {
   overflow-y: auto;
   background: var(--cv-sidebar);
 }
-.cv-settings__nav-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px 10px; }
+.cv-settings__nav-head { display: flex; align-items: center; gap: 6px; justify-content: space-between; padding: 2px 4px 10px; }
+.cv-settings__nav-back {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+  border: 1px solid var(--cv-border); background: var(--cv-surface);
+  color: var(--cv-text); cursor: pointer;
+}
+.cv-settings__nav-back:hover { background: var(--cv-hover); }
 .cv-settings__nav-title { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .cv-settings__edit { border: 0; background: transparent; color: var(--cv-accent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; padding: 4px 6px; border-radius: 8px; }
 .cv-settings__edit:hover { background: var(--cv-hover); }

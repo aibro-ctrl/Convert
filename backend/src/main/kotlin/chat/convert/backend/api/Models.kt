@@ -143,6 +143,8 @@ data class ConversationDto(
     val lastReadMessageId: String? = null,
     val otherUser: UserDto? = null,
     val joined: Boolean = true,
+    /** True for a mirrored direct chat with a user on another Mesh node (no cross-node E2EE yet). */
+    val federated: Boolean = false,
 )
 
 @Serializable

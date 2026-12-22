@@ -236,6 +236,7 @@ export async function ensureE2eeRegistered(): Promise<StoredDevice> {
   if (registering) return registering;
   registering = (async () => {
     let device = await loadDevice();
+    const createdNew = !device;
     if (!device) {
       const identity = await generateSigningKeyPair();
       const spk = await generateAgreementKeyPair();
@@ -256,16 +257,43 @@ export async function ensureE2eeRegistered(): Promise<StoredDevice> {
       };
       await saveDevice(device);
     }
-    const signature = await signDer(device.identityPrivate, enc.encode(device.signedPrekeyPublic));
-    await request(`/e2ee/devices/${device.deviceId}`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        registrationId: device.registrationId,
-        identityKey: device.identityPublic,
-        signedPrekey: { keyId: device.signedPrekeyId, publicKey: device.signedPrekeyPublic, signature },
-        oneTimePrekeys: device.oneTimePrekeys.map((p) => ({ keyId: p.keyId, publicKey: p.publicKey })),
-      }),
-    });
+    // Existing devices must not re-upload one-time prekeys the server already consumed.
+    let existing: any = null;
+    if (!createdNew) {
+      try {
+        const data: any = await request('/e2ee/devices');
+        existing = (data.devices || []).find((d: any) => d.deviceId === device!.deviceId) || null;
+      } catch { existing = null; }
+    }
+    if (createdNew || !existing) {
+      const signature = await signDer(device.identityPrivate, enc.encode(device.signedPrekeyPublic));
+      await request(`/e2ee/devices/${device.deviceId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          registrationId: device.registrationId,
+          identityKey: device.identityPublic,
+          signedPrekey: { keyId: device.signedPrekeyId, publicKey: device.signedPrekeyPublic, signature },
+          oneTimePrekeys: device.oneTimePrekeys.map((p) => ({ keyId: p.keyId, publicKey: p.publicKey })),
+        }),
+      });
+    } else {
+      const remaining = Number(existing.oneTimePrekeyCount ?? 0);
+      if (remaining <= 5) {
+        let maxId = device.oneTimePrekeys.reduce((m, p) => Math.max(m, p.keyId), 0);
+        const fresh: StoredDevice['oneTimePrekeys'] = [];
+        for (let i = 0; i < PREKEY_COUNT; i++) {
+          maxId += 1;
+          const pair = await generateAgreementKeyPair();
+          fresh.push({ keyId: maxId, publicKey: pair.publicKey, privateKey: pair.privateKey });
+        }
+        device.oneTimePrekeys = [...device.oneTimePrekeys, ...fresh];
+        await saveDevice(device);
+        await request(`/e2ee/devices/${device.deviceId}/prekeys`, {
+          method: 'POST',
+          body: JSON.stringify({ oneTimePrekeys: fresh.map((p) => ({ keyId: p.keyId, publicKey: p.publicKey })) }),
+        });
+      }
+    }
     return device;
   })();
   try { return await registering; } finally { registering = null; }
@@ -407,15 +435,21 @@ export async function canEncryptConversation(memberIds: string[]): Promise<boole
  * message envelope, so the server never sees the key. Falls back to a plain upload when any
  * participant lacks E2EE keys.
  */
-export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null): Promise<{ url: string; encrypted: boolean }> {
+export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null, allowPlaintext: boolean = false): Promise<{ url: string; encrypted: boolean }> {
   const { storageAPI } = await import('./api');
-  if (memberIds && memberIds.length > 0 && await canEncryptConversation(memberIds)) {
-    const plain = new Uint8Array(await file.arrayBuffer());
-    const encResult = await encryptAttachmentBytes(plain);
-    const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
-    const uploaded = await storageAPI.uploadFile(encryptedFile);
-    const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
-    return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
+  if (memberIds && memberIds.length > 0) {
+    if (!(await canEncryptConversation(memberIds))) {
+      if (!allowPlaintext) throw new Error('Не удалось зашифровать вложение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.');
+    } else {
+      const plain = new Uint8Array(await file.arrayBuffer());
+      const encResult = await encryptAttachmentBytes(plain);
+      const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
+      const uploaded = await storageAPI.uploadFile(encryptedFile);
+      const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
+      return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
+    }
+  } else if (!allowPlaintext) {
+    throw new Error('Не удалось определить участников чата для шифрования вложения.');
   }
   const uploaded = await storageAPI.uploadFile(file);
   return { url: uploaded.url, encrypted: false };
@@ -457,7 +491,8 @@ export async function encryptForConversation(roomId: string, payload: E2eePayloa
   return encryptForMembers(members, payload);
 }
 
-export async function uploadForConversation(file: File, roomId?: string | null): Promise<{ url: string; encrypted: boolean }> {
+export async function uploadForConversation(file: File, roomId?: string | null, allowPlaintext: boolean = false): Promise<{ url: string; encrypted: boolean }> {
   const members = roomId ? await getConversationMemberIds(roomId) : null;
-  return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null);
+  if (!roomId) throw new Error('Не удалось определить чат для шифрования вложения.');
+  return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null, allowPlaintext);
 }

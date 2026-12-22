@@ -606,7 +606,12 @@ class AppController(
     }
 
     private suspend fun decryptMessageLocal(message: Message): Message {
-        val payload = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull() ?: return message
+        val decrypted = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull()
+        if (decrypted == null) {
+            val looksLikeEnvelope = message.content.trimStart().startsWith("{") && message.content.contains("convert.e2ee.v1")
+            return if (looksLikeEnvelope) message.copy(content = "Сообщение зашифровано: ключ этого устройства недоступен") else message
+        }
+        val payload = decrypted
         val attachments = if (payload.attachments.isEmpty()) message.attachments else message.attachments.map { att ->
             val ref = payload.attachments.firstOrNull { it.id == att.id }
             if (ref == null) att else {
@@ -627,10 +632,12 @@ class AppController(
     }
 
     private suspend fun encryptForConversation(conversation: Conversation, content: String, type: String): String {
-        if (conversation.type == "public") return content
+        // Public channels and federated direct chats (no cross-node key exchange yet) keep compatible mode.
+        if (conversation.type == "public" || conversation.federated || type == "poll") return content
         val members = conversation.memberIds.ifEmpty { conversation.members.map { it.userId } }
-        if (members.isEmpty()) return content
-        return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull() ?: content
+        if (members.isEmpty()) throw IllegalStateException("Не удалось определить участников чата для шифрования")
+        return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
+            ?: throw IllegalStateException("Не удалось зашифровать сообщение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.")
     }
 
     suspend fun refreshMessages(conversationId: String, silent: Boolean = false) {
@@ -712,7 +719,12 @@ class AppController(
                     else -> "file"
                 }
                 val members = conv.memberIds.ifEmpty { conv.members.map { it.userId } }
-                val useE2ee = conv.type != "public" && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
+                val requireE2ee = conv.type != "public" && !conv.federated
+                val useE2ee = requireE2ee && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
+                if (requireE2ee && !useE2ee) {
+                    emitError("Не удалось зашифровать вложение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.")
+                    return@launch
+                }
                 val message: Message
                 if (useE2ee) {
                     // Attachment bytes are encrypted with a random AES-256-GCM key; the key/iv travel

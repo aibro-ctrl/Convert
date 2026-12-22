@@ -194,6 +194,7 @@ class E2eeClient(
     /** Creates or loads the local device keys and publishes public material to the home server. */
     suspend fun ensureRegistered(): StoredE2eeDevice {
         var device = loadDevice()
+        val createdNew = device == null
         if (device == null) {
             val (identityPub, identityPriv) = E2eeCrypto.generateSigningKeyPair()
             val (spkPub, spkPriv) = E2eeCrypto.generateAgreementKeyPair()
@@ -207,14 +208,28 @@ class E2eeClient(
             device = StoredE2eeDevice(deviceId, registrationId, identityPub, identityPriv, spkId, spkPub, spkPriv, prekeys)
             saveDevice(device)
         }
-        val signature = E2eeCrypto.sign(device.identityPrivate, device.signedPrekeyPublic.encodeToByteArray())
-        val body = E2eeRegisterBody(
-            registrationId = device.registrationId,
-            identityKey = device.identityPublic,
-            signedPrekey = E2eeSignedPrekey(device.signedPrekeyId, device.signedPrekeyPublic, signature),
-            oneTimePrekeys = device.oneTimePrekeys.map { E2eeOneTimePrekey(it.keyId, it.publicKey) },
-        )
-        api.registerE2eeDevice(device.deviceId, body)
+        // Existing devices must not re-upload one-time prekeys the server already consumed.
+        val existing = if (createdNew) null else runCatching { api.e2eeDevices().firstOrNull { it.deviceId == device!!.deviceId } }.getOrNull()
+        if (createdNew || existing == null) {
+            val signature = E2eeCrypto.sign(device.identityPrivate, device.signedPrekeyPublic.encodeToByteArray())
+            val body = E2eeRegisterBody(
+                registrationId = device.registrationId,
+                identityKey = device.identityPublic,
+                signedPrekey = E2eeSignedPrekey(device.signedPrekeyId, device.signedPrekeyPublic, signature),
+                oneTimePrekeys = device.oneTimePrekeys.map { E2eeOneTimePrekey(it.keyId, it.publicKey) },
+            )
+            api.registerE2eeDevice(device.deviceId, body)
+        } else if (existing.oneTimePrekeyCount <= 5) {
+            var maxId = device.oneTimePrekeys.maxOfOrNull { it.keyId } ?: 0
+            val fresh = (1..E2eeProtocol.PREKEY_COUNT).map {
+                maxId += 1
+                val (pub, priv) = E2eeCrypto.generateAgreementKeyPair()
+                StoredPrekey(maxId, pub, priv)
+            }
+            device = device.copy(oneTimePrekeys = device.oneTimePrekeys + fresh)
+            saveDevice(device)
+            api.addE2eePrekeys(device.deviceId, fresh.map { E2eeOneTimePrekey(it.keyId, it.publicKey) })
+        }
         return device
     }
 

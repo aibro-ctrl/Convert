@@ -49,20 +49,30 @@ function isMediaUrl(content: string): boolean {
  * @param sessionCryptoContext - Контекст сессионного шифрования
  * @returns Зашифрованный контент для сохранения в базу
  */
+export class E2eeUnavailableError extends Error {
+  constructor(message = 'Не удалось зашифровать сообщение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.') {
+    super(message);
+    this.name = 'E2eeUnavailableError';
+  }
+}
+
 export async function encryptMessageContent(
   content: string,
   _sessionCryptoContext: SessionCryptoContextType | null,
   roomId?: string | null,
-  type: string = 'text'
+  type: string = 'text',
+  allowPlaintext: boolean = false
 ): Promise<string> {
-  // Polls are parsed by the server, and media URLs already contain encrypted attachment bytes.
-  if (!roomId || type === 'poll') return content;
+  // Polls are parsed by the server. Federated direct chats don't have cross-node key exchange yet.
+  if (!roomId || type === 'poll' || allowPlaintext) return content;
   try {
     const envelope = await encryptForConversation(roomId, { kind: 'message', text: content, type });
-    return envelope || content;
+    if (!envelope) throw new E2eeUnavailableError();
+    return envelope;
   } catch (error) {
-    console.warn('E2EE: unable to encrypt message for all members, sending without client envelope', error);
-    return content;
+    if (error instanceof E2eeUnavailableError) throw error;
+    console.warn('E2EE: unable to encrypt message for all members', error);
+    throw new E2eeUnavailableError();
   }
 }
 
@@ -79,6 +89,7 @@ export async function decryptMessageContent(
   message?: Message
 ): Promise<string> {
   // New client-side envelope encryption (per-device ECDH/HKDF/AES-GCM envelopes).
+  const looksLikeEnvelope = encryptedContent.trimStart().startsWith('{') && encryptedContent.includes('convert.e2ee.v1');
   try {
     const payload = await decryptEnvelope(encryptedContent);
     if (payload) {
@@ -86,6 +97,7 @@ export async function decryptMessageContent(
       return await resolveEncryptedMediaUrls(text);
     }
   } catch { /* fall through to legacy handling */ }
+  if (looksLikeEnvelope) return '[Сообщение зашифровано: ключ этого устройства недоступен]';
 
   // Если это URL медиа-файла, возвращаем как есть (не расшифровываем)
   if (isMediaUrl(encryptedContent)) {
