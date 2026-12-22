@@ -86,14 +86,14 @@ function TextField({
   );
 }
 
-/** Pre-login onboarding: choose federation/region/server and see live discovery state. */
+/** Optional server switcher, collapsed by default so ordinary users just see the login form. */
 function ServerOnboarding() {
   const { mesh, reconnect, updateMeshPreferences } = useConnection();
   const [open, setOpen] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const [directory, setDirectory] = useState(mesh.prefs.customDirectoryUrl || '');
   const [busy, setBusy] = useState(false);
   useEffect(() => { setDirectory(mesh.prefs.customDirectoryUrl || ''); }, [mesh.prefs.customDirectoryUrl]);
-  useEffect(() => { if (mesh.ready && !mesh.connected && !mesh.prefs.customDirectoryUrl) setOpen(true); }, [mesh.ready, mesh.connected, mesh.prefs.customDirectoryUrl]);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -101,54 +101,53 @@ function ServerOnboarding() {
   };
 
   const gateway = mesh.gateway;
-  const title = gateway ? `${gateway.name}${gateway.region ? ` · ${gateway.region}` : ''}` : (mesh.ready ? 'Сервер не выбран' : 'Поиск серверов…');
+  const currentName = gateway?.name || (mesh.connected ? 'основной сервер' : 'подключение автоматически');
 
   return (
-    <div style={{ marginBottom: 16, borderRadius: 16, border: '1px solid var(--cv-border)', background: 'var(--cv-surface-2)', padding: '10px 12px' }}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'var(--cv-text)', fontSize: 13, textAlign: 'left' }}>
-        <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 99, background: mesh.connected ? 'var(--cv-success, #22c55e)' : (mesh.ready ? 'var(--cv-warning, #f59e0b)' : 'var(--cv-text-3, #888)') }} />
-        <span style={{ flex: 1, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-        <span style={{ color: 'var(--cv-text-2)', fontSize: 12 }}>{open ? 'Скрыть' : 'Сменить'}</span>
+    <div className="cv-auth-server">
+      <button type="button" className="cv-auth-server__toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+        {open ? 'Скрыть выбор сервера' : 'Сменить сервер'}
       </button>
       {open && (
-        <div style={{ marginTop: 10, display: 'grid', gap: 8 }}>
-          <div style={{ fontSize: 12, color: 'var(--cv-text-2)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-            <span>{gateway ? `Задержка: ${mesh.latencyMs != null ? `${mesh.latencyMs} мс` : '—'}` : 'Выберите сеть, регион или укажите каталог серверов'}</span>
-            <button type="button" className="cv-auth-link" disabled={busy} onClick={() => void run(reconnect)}>Проверить снова</button>
-          </div>
+        <div className="cv-auth-server__panel">
+          <div className="cv-auth-server__current">Сейчас: {currentName}</div>
           {mesh.servers.length > 0 ? (
-            <div style={{ display: 'grid', gap: 4, maxHeight: 190, overflowY: 'auto' }}>
+            <div className="cv-auth-server__list">
               {mesh.servers.map((server) => {
                 const active = gateway?.serverId === server.serverId;
                 return (
                   <button key={server.serverId} type="button" disabled={busy || (!server.eligible && !active)}
-                    onClick={() => void run(() => updateMeshPreferences({ autoSelection: false, manualServerId: server.serverId }))}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', padding: '7px 9px', borderRadius: 10, cursor: 'pointer',
-                      border: active ? '1px solid var(--cv-accent, #713bff)' : '1px solid transparent', background: active ? 'var(--cv-surface)' : 'transparent',
-                      color: 'var(--cv-text)', opacity: server.eligible || active ? 1 : 0.55 }}>
+                    className={`cv-auth-server__item ${active ? 'is-active' : ''}`}
+                    onClick={() => void run(() => updateMeshPreferences({ autoSelection: false, manualServerId: server.serverId }))}>
                     <span style={{ flex: 1, minWidth: 0 }}>
-                      <span style={{ display: 'block', fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{server.name}</span>
-                      <span style={{ display: 'block', fontSize: 11, color: 'var(--cv-text-2)' }}>{server.region || '—'} · {server.status}{server.latencyMs != null ? ` · ${server.latencyMs} мс` : ''}</span>
+                      <span className="cv-auth-server__name">{server.name}</span>
+                      <span className="cv-auth-server__meta">{server.region || 'сервер Convert'}</span>
                     </span>
-                    {active && <span className="cv-badge-soft" style={{ fontSize: 11 }}>Текущий</span>}
+                    {active && <span className="cv-badge-soft">Текущий</span>}
                   </button>
                 );
               })}
             </div>
           ) : (
-            <div style={{ fontSize: 12, color: 'var(--cv-text-2)' }}>Каталог серверов пока недоступен.</div>
+            <div className="cv-auth-server__hint">Другие серверы сейчас не найдены — вход работает через основной сервер.</div>
           )}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button type="button" className={`cv-btn cv-btn--sm ${mesh.prefs.autoSelection ? 'cv-btn--primary' : 'cv-btn--ghost'}`} disabled={busy}
-              onClick={() => void run(() => updateMeshPreferences({ autoSelection: true, manualServerId: null }))}>Автоматический выбор</button>
+              onClick={() => void run(() => updateMeshPreferences({ autoSelection: true, manualServerId: null }))}>Выбирать автоматически</button>
+            <button type="button" className="cv-btn cv-btn--sm cv-btn--ghost" disabled={busy} onClick={() => void run(reconnect)}>Обновить список</button>
+            <button type="button" className="cv-auth-server__more" onClick={() => setAdvanced((v) => !v)}>{advanced ? 'Свернуть' : 'Дополнительно'}</button>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <input className="cv-input" aria-label="Каталог серверов" placeholder="https://node.example.com" value={directory} onChange={(e) => setDirectory(e.target.value)}
-              style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '7px 9px' }} spellCheck={false} />
-            <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={busy}
-              onClick={() => void run(() => updateMeshPreferences({ customDirectoryUrl: directory.trim() || null }))}>Найти</button>
-          </div>
+          {advanced && (
+            <div className="cv-auth-server__advanced">
+              <label className="cv-field__label" htmlFor="cv-server-url">Адрес сервера</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input id="cv-server-url" className="cv-input" placeholder="https://chat.example.com" value={directory} onChange={(e) => setDirectory(e.target.value)}
+                  style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '7px 9px' }} spellCheck={false} />
+                <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={busy}
+                  onClick={() => void run(() => updateMeshPreferences({ customDirectoryUrl: directory.trim() || null }))}>Подключить</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -374,8 +373,6 @@ export function AuthScreen() {
         <div className="cv-auth-card">
           <div className="cv-auth-card__mobile-logo"><ConvertLogoMark size={44} /><span>Convert <em>Messenger</em></span></div>
 
-          <ServerOnboarding />
-
           {(mode === 'login' || mode === 'register') && (
             <div className="cv-auth-tabs" role="tablist" aria-label="Вход или регистрация">
               <span className={`cv-auth-tabs__thumb ${mode === 'register' ? 'is-right' : ''}`} aria-hidden="true" />
@@ -562,6 +559,7 @@ export function AuthScreen() {
           </div>
 
           <div className="cv-auth-secure"><IconShieldCheck /> Пароль передаётся только по защищённому соединению и не хранится в браузере</div>
+          <ServerOnboarding />
         </div>
       </main>
 
@@ -580,8 +578,8 @@ export function AuthScreen() {
                 </>
               ) : (
                 <>
-                  <p className="cv-auth-legal">Мы храним ваш email, имя пользователя, отображаемое имя, аватар и историю сообщений на сервере Convert. Пароль хранится только в виде необратимого хеша в Supabase Auth.</p>
-                  <p className="cv-auth-legal">Сквозное шифрование (E2EE) не используется: содержимое сообщений доступно серверу для поиска и модерации. Трафик защищён TLS. Вы можете изменить профиль, удалить чаты и запросить удаление аккаунта у администратора.</p>
+                  <p className="cv-auth-legal">Мы храним ваш email, имя пользователя, отображаемое имя, аватар и историю сообщений на сервере Convert. Пароль хранится только в виде необратимого хеша.</p>
+                  <p className="cv-auth-legal">Личные и групповые чаты, вложения и звонки шифруются на устройствах (E2EE). Схема не проходила независимый аудит; публичные каналы, опросы и федеративные чаты между узлами защищены только TLS. Вы можете изменить профиль, удалить чаты и запросить удаление аккаунта у администратора.</p>
                 </>
               )}
             </div>

@@ -265,6 +265,7 @@ private fun AuthScreen(controller: AppController) {
     var recoverSent by remember { mutableStateOf(false) }
     var usernameState by remember { mutableStateOf("idle") }
     var showServer by remember { mutableStateOf(false) }
+    var showServerAdvanced by remember { mutableStateOf(false) }
     var serverInput by remember { mutableStateOf(controller.serverUrl.value) }
     val loading by controller.authLoading.collectAsState()
     val mesh by controller.mesh.collectAsState()
@@ -496,7 +497,7 @@ private fun AuthScreen(controller: AppController) {
                 modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp),
             )
             TextButton(onClick = { showServer = !showServer }) {
-                Text(if (showServer) "Скрыть выбор сервера" else "Сервер: ${mesh.gatewayName ?: controller.serverUrl.value}", color = colors.textTertiary, fontSize = 12.sp)
+                Text(if (showServer) "Скрыть выбор сервера" else "Сменить сервер", color = colors.textTertiary, fontSize = 12.sp)
             }
             if (showServer) {
                 Surface(
@@ -509,17 +510,17 @@ private fun AuthScreen(controller: AppController) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 when {
-                                    mesh.connected -> "Подключение: ${mesh.gatewayName ?: "сервер"}${mesh.latencyMs?.let { " · $it мс" }.orEmpty()}"
-                                    mesh.ready -> "Сервер не выбран"
-                                    else -> "Поиск серверов…"
+                                    mesh.connected -> "Сейчас: ${mesh.gatewayName ?: "основной сервер"}"
+                                    mesh.ready -> "Сейчас: подключение автоматически"
+                                    else -> "Подключение…"
                                 },
                                 color = colors.textPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { controller.refreshMesh() }) { Text("Проверить", color = colors.accent, fontSize = 12.sp) }
+                            TextButton(onClick = { controller.refreshMesh() }) { Text("Обновить", color = colors.accent, fontSize = 12.sp) }
                         }
                         if (mesh.servers.isEmpty()) {
-                            Text("Каталог серверов пока недоступен. Укажите каталог или адрес API вручную.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                            Text("Другие серверы сейчас не найдены — вход работает через основной сервер.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
                         } else {
                             mesh.servers.forEach { server ->
                                 val active = mesh.gatewayUrl != null && server.baseUrl.trimEnd('/') == mesh.gatewayUrl?.trimEnd('/')
@@ -547,16 +548,21 @@ private fun AuthScreen(controller: AppController) {
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { controller.setMeshAutoSelection(true) }, enabled = !mesh.autoSelection) {
-                                Text("Автоматический выбор", color = if (mesh.autoSelection) colors.textTertiary else colors.accent, fontSize = 12.sp)
+                                Text("Выбирать автоматически", color = if (mesh.autoSelection) colors.textTertiary else colors.accent, fontSize = 12.sp)
+                            }
+                            TextButton(onClick = { showServerAdvanced = !showServerAdvanced }) {
+                                Text(if (showServerAdvanced) "Свернуть" else "Дополнительно", color = colors.textTertiary, fontSize = 12.sp)
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Каталог серверов: https://node.example.com") })
-                            TextButton(onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifEmpty { null }) }) { Text("Найти", color = colors.accent, fontWeight = FontWeight.SemiBold) }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Адрес API: https://chat.example.com") })
-                            TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                        if (showServerAdvanced) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Адрес сервера: https://chat.example.com") })
+                                TextButton(onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifEmpty { null }) }) { Text("Подключить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Прямой адрес: https://chat.example.com") })
+                                TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
+                            }
                         }
                     }
                 }
