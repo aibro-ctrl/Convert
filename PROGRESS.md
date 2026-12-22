@@ -280,6 +280,14 @@
 - **Тест backend**: `gateway relays realtime WebSocket frames to the home server` — регистрация на узле A, подключение к WS gateway на узле B, получение `hello` и `pong` от домашнего сервера через релей.
 - **Ограничение**: медиа LiveKit через gateway не проксируется; звонки подключаются к LiveKit домашнего сервера напрямую.
 
+## Convert Mesh — Stage 2.2: федеративные конверты, разрешение `user@server`, trust policy
+
+- **Federation v1**: миграция `V20261225000200__federation_envelopes.sql` (`federation_outbox`, `federation_inbox`), `FederationService`. Конверт подписывается Ed25519 по каноническому JSON payload (сортировка ключей рекурсивно), содержит source/destination/kind/timestamp/nonce. Получатель проверяет источник по проверенной директории, подпись, адресата, тип, размер (<=256 KiB), свежесть (7 дней / +5 минут), nonce; `envelope_id` — PK inbox, повтор возвращает `duplicate:true`. Outbox отправляет по HTTP с exponential backoff (2..300 с, до 8 попыток), admin endpoints `/api/v1/federation/v1/{envelopes,outbox,outbox/flush,inbox}`. Фоновый цикл каждые 5 с.
+- **Node-signed requests**: заголовки `X-Convert-Node/Timestamp/Nonce/Signature`, домен `convert-mesh-node-request-v1`, кэш nonce 10 минут. `GET /api/v1/federation/v1/users/{username}` отдаёт минимальный публичный профиль только доверенному узлу. `GET /api/v1/users/resolve?address=username@serverId` (auth) разрешает локальный или удалённый адрес через подписанный запрос к домашнему серверу.
+- **Trust policy**: `MESH_TRUST_ANCHORS` (fingerprint/ключ) и `MESH_ALLOWLIST` (server id). Применяются в `validateRegistration`, `fetchDirectoryFrom`, `probePeer`, `directory`, `MeshGatewayProxy.resolveHome`, `FederationService` (источник/назначение). Коды `SERVER_NOT_ALLOWED`, `SERVER_UNTRUSTED`. Пустые значения сохраняют TOFU.
+- **Тесты backend**: `signed federation envelopes are delivered idempotently and tampering is rejected` (доставка A→B, duplicate ack, подмена payload/подписи, неизвестный источник, чужой адресат, неизвестный сервер), `federated user resolution uses signed node requests and respects the home server`, `mesh allow-list and trust anchors restrict which nodes are accepted and federated`.
+- **Ограничения**: конверты пока не создают сообщения в чатах между пользователями разных узлов; медиа-релей через gateway не сделан; ответ удалённого узла при resolve не подписывается (доверие к TLS + pinned/trusted записи).
+
 ## Что не работает / не проверено (честный список)
 
 1. **Полный серверный стек на VPS** не запускался: нет Docker в среде. Возможны правки при первом реальном `install.sh` (теги образов Supabase, маршруты Envoy, здоровье сервисов).

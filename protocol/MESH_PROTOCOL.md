@@ -1,6 +1,6 @@
 # Convert Mesh Protocol v1 — Stage 1 (Discovery & Routing Core)
 
-> **Status: Stage 1 + 1.5 + home-server gateway proxy implemented and tested.** Stage 1 delivers node
+> **Status: Stage 1 + 1.5 + gateway proxy (HTTP/WebSocket) + federation v1 (signed envelopes, outbox/inbox, user@server resolution) + trust anchors/allow-list implemented and tested.** Stage 1 delivers node
 > identity, signed directory records, multi-signal health, directory replication, client-side
 > discovery/verification/selection with hysteresis, durable offline queue and failover logic for
 > Kotlin (shared) and Web (TypeScript). Stage 1.5 adds the durable event log and
@@ -9,7 +9,7 @@
 > Settings → «Сервер и сеть» screen (gateway/home server/region/latency, verified servers,
 > manual vs automatic selection, directory override, reset).
 >
-> **Not implemented yet:** federated message delivery between independent nodes, media (LiveKit)
+> **Not implemented yet:** cross-server message routing/relay into conversations, media (LiveKit)
 > relay through gateways, E2EE message encryption (the public key directory exists), encrypted
 > attachments, E2EE calls, push notifications, Windows server-node installers, mesh admin UI, and
 > full first-launch onboarding for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
@@ -327,6 +327,35 @@ read/write, plus IndexedDB/localStorage adapters possible later):
   `retryFailed(nowMs)` makes it sendable again;
 - `pendingCount()` counts all non-terminal entries, including `FAILED`.
 
+## 5.1 Federation v1 and trust policy
+
+- **Signed envelopes (`POST /api/v1/federation/v1/envelope`):** a node sends a JSON envelope
+  `{envelopeId, sourceServerId, destinationServerId, kind, payload, createdAt, nonce, signature}`.
+  `signature` is Ed25519 over a line-based payload containing `convert-mesh-envelope-v1`, ids,
+  kind, SHA-256 of canonical JSON payload (object keys sorted recursively), timestamp and nonce.
+  The receiver requires the source to be in its verified pinned directory, verifies signature,
+  destination, kind (`[a-z][a-z0-9_.-]{0,63}`), payload size (<= 256 KiB), timestamp freshness
+  (not older than 7 days, not more than 5 minutes in the future) and nonce length. `envelope_id` is
+  a primary key in `federation_inbox`, so retries return `{accepted:true, duplicate:true}`; stored
+  payloads are opaque bytes/JSON.
+- **Durable outbox:** `POST /api/v1/federation/v1/envelopes` (admin) queues an envelope for a
+  verified trusted destination; a background loop (5 s) sends due envelopes with exponential
+  backoff (2 s .. 300 s, max 8). Admin endpoints: `GET /outbox`, `POST /outbox/flush`,
+  `GET /inbox` under `/api/v1/federation/v1`. Unknown/untrusted destinations are rejected before
+  any network request (`FEDERATION_UNKNOWN_SERVER`, `FEDERATION_UNTRUSTED_SERVER`).
+- **Node-signed requests and `user@server` resolution:** server-to-server requests carry
+  `X-Convert-Node`, `X-Convert-Timestamp`, `X-Convert-Nonce`, `X-Convert-Signature`; signature is
+  Ed25519 over `convert-mesh-node-request-v1` + method + path/query + timestamp + nonce + body
+  SHA-256. `GET /api/v1/federation/v1/users/{username}` requires a valid signed request from a
+  trusted node (nonce cache 10 minutes) and returns minimal public profile + `homeServerId`.
+  Authenticated clients call `GET /api/v1/users/resolve?address=username@serverId`; the local node
+  answers own addresses locally or relays a signed request to the trusted home server.
+- **Trust anchors and allow-list:** `MESH_TRUST_ANCHORS` (comma-separated SHA-256 fingerprints or
+  base64 Ed25519 public keys) and `MESH_ALLOWLIST` (comma-separated server ids). When set, only
+  matching nodes are accepted by `/mesh/register`, replicated into the directory, probed, used as
+  gateway targets or federation sources/destinations (`SERVER_NOT_ALLOWED`, `SERVER_UNTRUSTED`).
+  The node always trusts itself. Empty values keep TOFU-only behavior.
+
 ## 6. Configuration
 
 | Env var | Default | Meaning |
@@ -348,6 +377,8 @@ read/write, plus IndexedDB/localStorage adapters possible later):
 | `MESH_HEALTH_TIMEOUT_SECONDS` | `3` | Per-probe timeout |
 | `MESH_FAILURE_THRESHOLD` | `2` | Consecutive failures before a status change |
 | `MESH_RECOVERY_THRESHOLD` | `2` | Consecutive successes before recovering |
+| `MESH_ALLOWLIST` | empty | Comma-separated server ids allowed to join/federate |
+| `MESH_TRUST_ANCHORS` | empty | Comma-separated pinned fingerprints or base64 public keys |
 
 Unrelated to mesh: `SUPERADMIN_USERNAME` (deployment environment only, never committed) configures a
 single protected bootstrap super-administrator.
@@ -370,10 +401,7 @@ single protected bootstrap super-administrator.
 
 1. First-launch onboarding before login (Web + Compose): choose global network/region/private
    federation/custom server, live connection status; start sync from the server-provided cursor.
-2. Extend home-server routing: media relay through gateways (LiveKit), global `user@server`
-   identity resolution, remote contacts and cross-server message delivery.
-3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only
-   first-contact limitation.
-4. Federation envelope delivery between nodes (retry, replay protection, ack, durable server queue),
-   NAT relay.
+2. Extend home-server routing: media relay through gateways (LiveKit), remote contacts UI and
+   cross-server message delivery on top of federation envelopes.
+3. Signed directory snapshots and registration policy/reputation beyond static allow-list/anchors.
 5. Only then: E2EE (Signal/MLS), encrypted attachments, E2EE media, installers and admin panel.

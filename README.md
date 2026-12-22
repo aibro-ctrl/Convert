@@ -16,11 +16,14 @@ Convert — мессенджер с личными и групповыми ча�
 - эндпоинты `/api/v1/mesh/{node,health,directory,register}`;
 - репликация каталога между узлами, health-пробы, статусы `ONLINE`, `DEGRADED`, `OVERLOADED`, `OFFLINE`, `MAINTENANCE`, `UNVERIFIED`;
 - журнал событий и `GET /api/v1/sync?cursor=...` для восстановления пропущенных событий;
-- gateway-прокси `/api/v1/gateway/{homeServerId}/...`: аккаунт принадлежит домашнему серверу, региональный узел пересылает запросы к нему и не хранит сессию;
+- gateway-прокси `/api/v1/gateway/{homeServerId}/...` (HTTP и WebSocket): аккаунт принадлежит домашнему серверу, региональный узел пересылает запросы к нему и не хранит сессию;
+- федеративные конверты `/api/v1/federation/v1/*`: Ed25519-подписи, канонический JSON, идемпотентный inbox, durable outbox с повторными попытками;
+- разрешение адресов `username@serverId` через подписанные межузловые запросы (`/api/v1/users/resolve`);
+- trust anchors (`MESH_TRUST_ANCHORS`) и allow-list (`MESH_ALLOWLIST`) для закрытых федераций;
 - выбор сервера по задержке, здоровью и нагрузке, гистерезис, failover, очередь исходящих сообщений;
 - Web-runtime, Compose-runtime (Android/Desktop), экран «Настройки → Сервер и сеть».
 
-Контракт: [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md). Федеративная доставка сообщений между независимыми узлами, межузловая аутентификация без прокси и E2EE переписок не завершены.
+Контракт: [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md). Маршрутизация сообщений между пользователями разных узлов, медиа-релей через gateway и E2EE переписок не завершены.
 
 ## Компоненты
 
@@ -101,7 +104,7 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 - **Уведомления:** WebSocket-события, локальные и системные уведомления Android и Desktop, отключение чата, опциональный FCM (нужен `google-services.json`).
 - **Звонки:** аудио и видео 1:1 и групповые через LiveKit; микрофон и камера, переключение камер, выбор устройств в настройках, принять/отклонить/завершить, входящий вызов, переподключение; TURN (UDP + TLS) в составе LiveKit.
 - **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация, защищённый суперадминистратор из окружения.
-- **Convert Mesh:** discovery, health, выбор сервера, failover, `/sync`, gateway-прокси, настройки «Сервер и сеть» в Web и Compose.
+- **Convert Mesh:** discovery, health, выбор сервера, failover, `/sync`, gateway-прокси (HTTP/WebSocket), федеративные конверты, разрешение `user@server`, trust anchors/allow-list, настройки «Сервер и сеть» в Web и Compose.
 
 ## Windows-сборка
 
@@ -121,6 +124,6 @@ sudo ./uninstall.sh       # удаление контейнеров, данны�
 
 ## Статус и ограничения
 
-Проверено локально: тесты backend (API, RLS, звонки, `/sync`, mesh на трёх узлах, gateway-прокси, каталог ключей E2EE), тесты общей Kotlin-логики (conformance, выбор сервера, failover, очередь, HTTP-транспорт), тесты Web (адаптер API, mesh, runtime), `tsc`, production-сборка Web, сборка Android APK, запуск Android на эмуляторе, desktop-сборка в упакованном runtime. Windows-установщики собираются в GitHub Actions.
+Проверено локально: тесты backend (API, RLS, звонки, `/sync`, mesh на трёх узлах, gateway-прокси HTTP/WebSocket, федеративные конверты и разрешение `user@server`, allow-list/trust anchors, каталог ключей E2EE), тесты общей Kotlin-логики (conformance, выбор сервера, failover, очередь, HTTP-транспорт), тесты Web (адаптер API, mesh, runtime), `tsc`, production-сборка Web, сборка Android APK, запуск Android на эмуляторе, desktop-сборка в упакованном runtime. Windows-установщики собираются в GitHub Actions.
 
-Не реализовано: шифрование сообщений, вложений и звонков E2EE; федеративная доставка сообщений между независимыми узлами; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщики Linux/macOS для узла Convert Mesh; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).
+Не реализовано: шифрование сообщений, вложений и звонков E2EE; доставка сообщений в чаты между пользователями разных узлов и медиа-релей через gateway; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщики Linux/macOS для узла Convert Mesh; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).

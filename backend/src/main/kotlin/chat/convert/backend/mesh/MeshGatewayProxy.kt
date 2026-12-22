@@ -64,6 +64,9 @@ class MeshGatewayProxy(
         if (record.serverId != homeId || !record.verify()) {
             throw ServiceException(409, "Идентичность домашнего сервера не прошла проверку", "HOME_SERVER_UNTRUSTED")
         }
+        if (!mesh.isTrusted(record)) {
+            throw ServiceException(403, "Домашний сервер не входит в доверенную федерацию", "HOME_SERVER_UNTRUSTED")
+        }
         return record
     }
 

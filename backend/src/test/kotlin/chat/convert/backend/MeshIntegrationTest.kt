@@ -2,6 +2,8 @@ package chat.convert.backend
 
 import chat.convert.backend.db.Db
 import chat.convert.backend.db.exec
+import chat.convert.backend.mesh.FederationAck
+import chat.convert.backend.mesh.FederationEnvelope
 import chat.convert.backend.mesh.HealthReport
 import chat.convert.backend.mesh.MeshCrypto
 import chat.convert.backend.mesh.MeshDirectoryResponse
@@ -21,9 +23,11 @@ import io.ktor.server.netty.Netty
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -404,6 +408,171 @@ class MeshIntegrationTest {
         } finally {
             runCatching { ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(2, TimeUnit.SECONDS) }
         }
+        home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
+        Unit
+    }
+
+    @Test
+    fun `signed federation envelopes are delivered idempotently and tampering is rejected`() = runBlocking {
+        converge()
+        val source = nodes[0]
+        val target = nodes[1]
+        val sourceId = source.app.mesh!!.identity.serverId
+        val targetId = target.app.mesh!!.identity.serverId
+        val sourceFederation = source.app.federation!!
+        val targetFederation = target.app.federation!!
+
+        val payload = buildJsonObject {
+            put("conversationId", "conv-1")
+            put("ciphertext", "opaque-bytes")
+        }
+        val queued = sourceFederation.enqueue(targetId, "message.route", payload)
+        assertEquals(targetId, queued.destinationServerId)
+        assertTrue(!queued.delivered)
+        assertEquals(0, queued.attempts)
+
+        // Delivery goes over real HTTP to the target's federation endpoint with the sender's Ed25519 signature.
+        val delivered = sourceFederation.processOutboxOnce(force = true)
+        assertEquals(1, delivered)
+        val outboxItem = sourceFederation.outbox().first { it.envelopeId == queued.envelopeId }
+        assertTrue(outboxItem.delivered)
+        assertNotNull(outboxItem.deliveredAt)
+
+        val inboxEntry = targetFederation.inbox().first { it.envelope.envelopeId == queued.envelopeId }
+        assertEquals(sourceId, inboxEntry.envelope.sourceServerId)
+        assertEquals(targetId, inboxEntry.envelope.destinationServerId)
+        assertEquals("message.route", inboxEntry.envelope.kind)
+        assertEquals(payload, inboxEntry.envelope.payload)
+        assertTrue(inboxEntry.envelope.signature.isNotBlank())
+
+        // Retrying the exact same envelope is acknowledged as a duplicate and does not double-store it.
+        val replay = post("${target.baseUrl}/api/v1/federation/v1/envelope", meshJson.encodeToString(inboxEntry.envelope))
+        assertEquals(200, replay.statusCode(), replay.body())
+        val ack = meshJson.decodeFromString<FederationAck>(replay.body())
+        assertTrue(ack.accepted && ack.duplicate)
+
+        // Tampered payload or signature invalidates Ed25519 verification at the receiver.
+        val tampered = inboxEntry.envelope.copy(payload = buildJsonObject { put("conversationId", "conv-1"); put("ciphertext", "evil") })
+        val tamperedResp = post("${target.baseUrl}/api/v1/federation/v1/envelope", meshJson.encodeToString(tampered))
+        assertEquals(403, tamperedResp.statusCode(), tamperedResp.body())
+        assertTrue(tamperedResp.body().contains("INVALID_ENVELOPE_SIGNATURE"))
+
+        val badSig = inboxEntry.envelope.copy(signature = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(64)))
+        val badSigResp = post("${target.baseUrl}/api/v1/federation/v1/envelope", meshJson.encodeToString(badSig))
+        assertEquals(403, badSigResp.statusCode(), badSigResp.body())
+        assertTrue(badSigResp.body().contains("INVALID_ENVELOPE_SIGNATURE"))
+
+        // Unknown sources and envelopes addressed to another node are rejected.
+        val foreign = inboxEntry.envelope.copy(envelopeId = UUID.randomUUID().toString(), sourceServerId = "unknown-node")
+        val foreignResp = post("${target.baseUrl}/api/v1/federation/v1/envelope", meshJson.encodeToString(foreign))
+        assertEquals(403, foreignResp.statusCode(), foreignResp.body())
+        assertTrue(foreignResp.body().contains("FEDERATION_UNKNOWN_SOURCE"))
+
+        val wrongDestination = inboxEntry.envelope.copy(envelopeId = UUID.randomUUID().toString(), destinationServerId = sourceId)
+        val wrongResp = post("${target.baseUrl}/api/v1/federation/v1/envelope", meshJson.encodeToString(wrongDestination))
+        assertEquals(409, wrongResp.statusCode(), wrongResp.body())
+        assertTrue(wrongResp.body().contains("FEDERATION_WRONG_DESTINATION"))
+
+        // Sending to an id that is not in the verified directory is refused by the outbox (no SSRF by id).
+        val rejected = runCatching { sourceFederation.enqueue("no-such-node", "message.route", payload) }.exceptionOrNull()
+        assertTrue(rejected is chat.convert.backend.repo.ServiceException)
+        assertEquals(404, rejected.status)
+
+        target.db.tx { c -> c.exec("delete from federation_inbox where envelope_id = ?", queued.envelopeId) }
+        source.db.tx { c -> c.exec("delete from federation_outbox where envelope_id = ?", queued.envelopeId) }
+        Unit
+    }
+
+    @Test
+    fun `mesh allow-list and trust anchors restrict which nodes are accepted and federated`() = runBlocking {
+        converge()
+        val a = nodes[0]
+        val aId = a.app.mesh!!.identity.serverId
+        val aRecord = a.app.mesh!!.buildOwnRecord()
+        val aHealth = a.app.mesh!!.signedHealth(force = true)
+        val registration = meshJson.encodeToString(MeshRegistration(record = aRecord, health = aHealth))
+        val extra = mutableListOf<Node>()
+        try {
+            val allowed = startNode("allowlisted", emptyList()) { it.copy(meshAllowlist = setOf(aId), meshPublicDiscovery = false) }.also { extra += it }
+            val denied = startNode("denied", emptyList()) { it.copy(meshAllowlist = setOf("some-other-node"), meshPublicDiscovery = false) }.also { extra += it }
+            val anchored = startNode("anchored", emptyList()) { it.copy(meshTrustAnchors = setOf(aRecord.fingerprint), meshPublicDiscovery = false) }.also { extra += it }
+            val untrusted = startNode("untrusted", emptyList()) { it.copy(meshTrustAnchors = setOf("00".repeat(32)), meshPublicDiscovery = false) }.also { extra += it }
+
+            fun registerAt(node: Node): Pair<Int, MeshRegistrationResponse> {
+                val resp = post("${node.baseUrl}/api/v1/mesh/register", registration)
+                return resp.statusCode() to meshJson.decodeFromString(resp.body())
+            }
+
+            val okAllowed = registerAt(allowed)
+            assertEquals(200, okAllowed.first, okAllowed.second.toString())
+            assertTrue(okAllowed.second.accepted)
+
+            val okAnchored = registerAt(anchored)
+            assertEquals(200, okAnchored.first, okAnchored.second.toString())
+            assertTrue(okAnchored.second.accepted)
+
+            val rejectedByList = registerAt(denied)
+            assertEquals(409, rejectedByList.first)
+            assertEquals("SERVER_NOT_ALLOWED", rejectedByList.second.code)
+            assertTrue(directory(denied).entries.none { it.record.serverId == aId })
+
+            val rejectedByAnchor = registerAt(untrusted)
+            assertEquals(409, rejectedByAnchor.first)
+            assertEquals("SERVER_UNTRUSTED", rejectedByAnchor.second.code)
+            assertTrue(directory(untrusted).entries.none { it.record.serverId == aId })
+
+            // Untrusted nodes never become gateway or federation targets.
+            val proxyResp = getAuth("${untrusted.baseUrl}/api/v1/gateway/$aId/auth/me", "token")
+            assertEquals(404, proxyResp.statusCode(), proxyResp.body())
+            val fedResp = post("${untrusted.baseUrl}/api/v1/federation/v1/envelope", "{}")
+            assertTrue(fedResp.statusCode() in setOf(400, 403), "unexpected status ${fedResp.statusCode()}")
+        } finally {
+            extra.forEach { node ->
+                nodes.remove(node)
+                node.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `federated user resolution uses signed node requests and respects the home server`() = runBlocking {
+        converge()
+        val home = nodes[0]
+        val remote = nodes[1]
+        val homeId = home.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val email = "resolve-$suffix@example.com"
+        val username = "res_$suffix"
+
+        val registered = post("${home.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"$username"}""")
+        assertEquals(201, registered.statusCode(), registered.body())
+
+        // Another verified node resolves username@homeServerId through a signed server-to-server request.
+        val resolved = remote.app.federation!!.resolveUserAddress("$username@$homeId")
+        assertEquals("@$username@$homeId", resolved.address)
+        assertEquals(homeId, resolved.homeServerId)
+        assertEquals(username, resolved.user.username)
+        assertEquals("Node a", resolved.serverName)
+        assertEquals(home.baseUrl, resolved.baseUrl)
+
+        // A local address on the same node is answered locally without a network hop.
+        val local = home.app.federation!!.resolveUserAddress("$username@$homeId")
+        assertEquals(username, local.user.username)
+
+        // Public node endpoint rejects unsigned / unauthenticated requests; no profile leaks.
+        val unsigned = get("${home.baseUrl}/api/v1/federation/v1/users/$username")
+        assertEquals(403, unsigned.statusCode(), unsigned.body())
+        assertTrue(unsigned.body().contains("FEDERATION_AUTH_FAILED"))
+        assertTrue(!unsigned.body().contains(email))
+
+        // Unknown users and malformed addresses return explicit errors.
+        val unknown = runCatching { remote.app.federation!!.resolveUserAddress("missing_$suffix@$homeId") }.exceptionOrNull()
+        assertTrue(unknown is chat.convert.backend.repo.ServiceException && unknown.status == 404)
+        val malformed = runCatching { remote.app.federation!!.resolveUserAddress("no-at-sign") }.exceptionOrNull()
+        assertTrue(malformed is chat.convert.backend.repo.ServiceException && malformed.status == 400)
+        val unknownServer = runCatching { remote.app.federation!!.resolveUserAddress("$username@no-such-node") }.exceptionOrNull()
+        assertTrue(unknownServer is chat.convert.backend.repo.ServiceException && unknownServer.status == 404)
+
         home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
         Unit
     }

@@ -41,6 +41,10 @@ data class AppConfig(
     val meshHealthTimeoutSeconds: Long = 3,
     val meshFailureThreshold: Int = 2,
     val meshRecoveryThreshold: Int = 2,
+    /** When non-empty, only these server ids may join/be used by this node (private federation allow-list). */
+    val meshAllowlist: Set<String> = emptySet(),
+    /** When non-empty, only these pinned fingerprints (SHA-256 hex) or base64 public keys are trusted. */
+    val meshTrustAnchors: Set<String> = emptySet(),
     /**
      * Optional bootstrap super-administrator username supplied only by the deployment environment.
      * The value is never committed to the repository; when set, that account is enforced as admin
@@ -89,6 +93,8 @@ data class AppConfig(
                 meshHealthTimeoutSeconds = value("MESH_HEALTH_TIMEOUT_SECONDS", "3").toLong().coerceAtLeast(1),
                 meshFailureThreshold = value("MESH_FAILURE_THRESHOLD", "2").toInt().coerceAtLeast(1),
                 meshRecoveryThreshold = value("MESH_RECOVERY_THRESHOLD", "2").toInt().coerceAtLeast(1),
+                meshAllowlist = value("MESH_ALLOWLIST").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                meshTrustAnchors = value("MESH_TRUST_ANCHORS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
                 superadminUsername = value("SUPERADMIN_USERNAME").trim().lowercase().takeIf { it.isNotBlank() },
             )
         }

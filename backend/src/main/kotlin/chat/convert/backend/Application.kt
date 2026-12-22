@@ -12,6 +12,14 @@ import chat.convert.backend.db.exec
 import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.uuid
+import chat.convert.backend.mesh.FederationAck
+import chat.convert.backend.mesh.FederationEnvelope
+import chat.convert.backend.mesh.FederationInboxResponse
+import chat.convert.backend.mesh.FederationOutboxResponse
+import chat.convert.backend.mesh.FederationPublicUser
+import chat.convert.backend.mesh.FederationUserResolution
+import chat.convert.backend.mesh.FederationSendRequest
+import chat.convert.backend.mesh.FederationService
 import chat.convert.backend.mesh.MeshGatewayProxy
 import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
@@ -80,6 +88,21 @@ class ConvertApp(
     val homeServerId: String? get() = mesh?.identity?.serverId
     /** Reverse proxy that lets any verified node act as a regional gateway to a user's home server. */
     val gatewayProxy: MeshGatewayProxy? = mesh?.let { MeshGatewayProxy(it, config.maxUploadBytes + 8L * 1024 * 1024) }
+    /** Federation v1 signed envelope transport (outbox with retries, idempotent inbox). */
+    val federation: FederationService? = mesh?.let { service ->
+        FederationService(service, db) { username ->
+            users.findByUsername(username)?.let { u ->
+                FederationPublicUser(
+                    id = u.id,
+                    username = u.username,
+                    displayName = u.displayName.takeIf { u.privacyProfile == "everyone" && !it.isNullOrBlank() },
+                    avatarUrl = u.avatarUrl.takeIf { u.privacyProfile == "everyone" },
+                    status = u.status,
+                    privacyProfile = u.privacyProfile,
+                )
+            }
+        }
+    }
 
     suspend fun ApplicationCall.requirePrincipal(): Principal {
         val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
@@ -211,6 +234,7 @@ fun Application.module(app: ConvertApp) {
 
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     app.mesh?.start(meshScope)
+    app.federation?.start(meshScope)
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
 
     routing {
@@ -281,6 +305,39 @@ fun Application.module(app: ConvertApp) {
                     handle { proxy.forward(call) }
                 }
             }
+            val federation = app.federation
+            if (federation != null) {
+                // Public federation endpoint: authentication is the envelope's Ed25519 signature + pinned source.
+                post("/api/v1/federation/v1/envelope") {
+                    call.respond(federation.receive(call.receive<FederationEnvelope>()))
+                }
+                // Server-to-server user resolution: only trusted nodes with a fresh Ed25519-signed request.
+                get("/api/v1/federation/v1/users/{username}") {
+                    val headers = call.request.headers
+                    val ok = federation.verifyNodeRequest(
+                        method = "GET",
+                        pathAndQuery = call.request.uri,
+                        nodeId = headers["X-Convert-Node"],
+                        timestamp = headers["X-Convert-Timestamp"],
+                        nonce = headers["X-Convert-Nonce"],
+                        signature = headers["X-Convert-Signature"],
+                        body = ByteArray(0),
+                    )
+                    if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
+                    val username = chat.convert.backend.repo.UsersRepository.sanitizeUsername(call.parameters["username"].orEmpty())
+                    val user = app.users.findByUsername(username) ?: throw ServiceException(404, "Пользователь не найден", "USER_NOT_FOUND")
+                    val publicUser = FederationPublicUser(
+                        id = user.id,
+                        username = user.username,
+                        displayName = user.displayName.takeIf { user.privacyProfile == "everyone" && !it.isNullOrBlank() },
+                        avatarUrl = user.avatarUrl.takeIf { user.privacyProfile == "everyone" },
+                        status = user.status,
+                        privacyProfile = user.privacyProfile,
+                    )
+                    val homeId = app.homeServerId ?: throw ServiceException(404, "Федерация отключена", "FEDERATION_DISABLED")
+                    call.respond(FederationUserResolution("@$username@$homeId", homeId, publicUser))
+                }
+            }
         }
 
         route("/api/v1") {
@@ -305,6 +362,7 @@ fun Application.module(app: ConvertApp) {
                 get("/sync") { call.handleSync(app) }
                 // ---- users ----
                 get("/users/search") { call.handleSearchUsers(app) }
+                get("/users/resolve") { call.handleResolveUser(app) }
                 get("/users/me") { call.handleMe(app) }
                 patch("/users/me") { call.handleUpdateProfile(app) }
                 get("/users/me/blocked") { call.handleBlocked(app) }
@@ -386,6 +444,14 @@ fun Application.module(app: ConvertApp) {
                 post("/calls/{id}/end") { call.handleEndCall(app) }
                 post("/calls/{id}/leave") { call.handleLeaveCall(app) }
                 post("/calls/{id}/token") { call.handleCallToken(app) }
+
+                // ---- Federation v1 outbox/inbox administration ----
+                route("/federation/v1") {
+                    post("/envelopes") { call.handleFederationSend(app) }
+                    get("/outbox") { call.handleFederationOutbox(app) }
+                    post("/outbox/flush") { call.handleFederationFlush(app) }
+                    get("/inbox") { call.handleFederationInbox(app) }
+                }
 
                 // ---- E2EE key directory (public keys; private keys never reach the server) ----
                 route("/e2ee") {
@@ -1198,6 +1264,48 @@ private suspend fun ApplicationCall.handleCallToken(app: ConvertApp) {
     val recipients = call.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
     app.emitToUsers(recipients, "call.updated", jsonPayload(call), call.conversationId)
     respond(tokenFor(app, call, p))
+}
+
+// ---------------------------------------------------------------------------
+// Federation v1
+// ---------------------------------------------------------------------------
+
+private fun ApplicationCall.federationOrThrow(app: ConvertApp): FederationService =
+    app.federation ?: throw ServiceException(404, "Федерация отключена", "FEDERATION_DISABLED")
+
+private suspend fun ApplicationCall.handleFederationSend(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val federation = federationOrThrow(app)
+    val req = receive<FederationSendRequest>()
+    val item = federation.enqueue(req.destinationServerId, req.kind, req.payload)
+    respond(HttpStatusCode.Created, item)
+}
+
+private suspend fun ApplicationCall.handleFederationOutbox(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    respond(FederationOutboxResponse(federationOrThrow(app).outbox()))
+}
+
+private suspend fun ApplicationCall.handleFederationFlush(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    val processed = federationOrThrow(app).processOutboxOnce(force = true)
+    respond(buildJsonObject { put("delivered", processed) })
+}
+
+private suspend fun ApplicationCall.handleResolveUser(app: ConvertApp) {
+    auth(app)
+    val federation = federationOrThrow(app)
+    val address = request.queryParameters["address"] ?: throw ServiceException(400, "Укажите адрес пользователя", "ADDRESS_REQUIRED")
+    respond(federation.resolveUserAddress(address))
+}
+
+private suspend fun ApplicationCall.handleFederationInbox(app: ConvertApp) {
+    val p = auth(app)
+    p.requireAdmin()
+    respond(FederationInboxResponse(federationOrThrow(app).inbox()))
 }
 
 // ---------------------------------------------------------------------------

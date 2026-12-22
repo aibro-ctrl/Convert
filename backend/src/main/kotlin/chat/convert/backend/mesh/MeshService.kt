@@ -68,6 +68,20 @@ class MeshService(
         log.info("Mesh node {} ({}) baseUrl={} region={} discovery={}", identity.serverId, identity.fingerprint, ownBaseUrl, config.meshRegion, config.meshPublicDiscovery)
     }
 
+    /**
+     * Trust policy for federation: the node itself is always trusted; when configured, a peer must be
+     * listed in MESH_ALLOWLIST (by server id) and/or match a pinned MESH_TRUST_ANCHORS fingerprint or key.
+     */
+    fun isTrusted(record: ServerRecord): Boolean {
+        if (record.serverId == identity.serverId) return true
+        if (config.meshAllowlist.isNotEmpty() && record.serverId !in config.meshAllowlist) return false
+        if (config.meshTrustAnchors.isNotEmpty()) {
+            val fingerprint = record.fingerprint.lowercase()
+            if (fingerprint !in config.meshTrustAnchors && record.publicKey !in config.meshTrustAnchors) return false
+        }
+        return true
+    }
+
     fun buildOwnRecord(now: Instant = Instant.now()): ServerRecord = identity.signRecord(
         ServerRecord(
             serverId = identity.serverId,
@@ -103,7 +117,7 @@ class MeshService(
         refreshSelf()
         val issued = Instant.now().toString()
         val entries = store.list()
-            .filter { it.record.serverId == identity.serverId || it.record.publicDiscovery }
+            .filter { it.record.serverId == identity.serverId || (it.record.publicDiscovery && isTrusted(it.record)) }
             .sortedWith(compareBy<MeshDirectoryEntry> { if (it.record.serverId == identity.serverId) 0 else 1 }.thenBy { it.record.serverId })
         return MeshDirectoryResponse(issuedAt = issued, entries = entries)
     }
@@ -122,6 +136,12 @@ class MeshService(
         }
         if (record.serverId == identity.serverId) {
             return MeshRegistrationResponse(false, record.serverId, "SERVER_ID_CONFLICT", "A peer may not register this node's own server id")
+        }
+        if (config.meshAllowlist.isNotEmpty() && record.serverId !in config.meshAllowlist) {
+            return MeshRegistrationResponse(false, record.serverId, "SERVER_NOT_ALLOWED", "Server id is not in this node's federation allow-list")
+        }
+        if (config.meshTrustAnchors.isNotEmpty() && record.fingerprint.lowercase() !in config.meshTrustAnchors && record.publicKey !in config.meshTrustAnchors) {
+            return MeshRegistrationResponse(false, record.serverId, "SERVER_UNTRUSTED", "Server key does not match a configured trust anchor")
         }
         val now = Instant.now()
         val recordAge = runCatching { Duration.between(Instant.parse(record.updatedAt), now).abs() }.getOrNull()
@@ -176,7 +196,7 @@ class MeshService(
             if (config.meshPublicDiscovery) registerAt(url, record, report)
         }
 
-        val peers = store.list().map { it.record }.filter { it.serverId != identity.serverId && it.baseUrl != ownUrl && it.baseUrl !in bootstraps }
+        val peers = store.list().map { it.record }.filter { it.serverId != identity.serverId && it.baseUrl != ownUrl && it.baseUrl !in bootstraps && isTrusted(it) }
         for (peer in peers) {
             val reachable = probePeer(peer)
             if (reachable) {
@@ -210,6 +230,7 @@ class MeshService(
     )
 
     private suspend fun probePeer(peer: ServerRecord): Boolean {
+        if (!isTrusted(peer)) return false
         val started = TimeSource.Monotonic.markNow()
         return try {
             val response = http.get("${peer.baseUrl}/api/v1/mesh/health")
@@ -261,6 +282,10 @@ class MeshService(
             for (entry in directory.entries) {
                 val record = entry.record
                 if (record.serverId == identity.serverId) continue
+                if (!isTrusted(record)) {
+                    log.debug("Ignoring mesh record for {}: not in allow-list or trust anchors", record.serverId)
+                    continue
+                }
                 if (!record.verify()) {
                     log.warn("Ignoring mesh record from {} with invalid signature (serverId={})", baseUrl, record.serverId)
                     continue

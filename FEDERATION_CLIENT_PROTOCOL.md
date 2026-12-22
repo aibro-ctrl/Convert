@@ -1,6 +1,6 @@
 # Federation Client Protocol v1 (черновик контракта)
 
-> **Статус: Stage 1 реализован для discovery/selection/queue/failover; остальное — проект.** Точные форматы подписей, JSON-модели, эндпоинты и алгоритм выбора описаны в `protocol/MESH_PROTOCOL.md`. Код: `shared/.../mesh/` (Kotlin) и `src/services/mesh/` (TypeScript), общие conformance-фикстуры `protocol/fixtures/`. Сетевой `/sync`-эндпоинт, федеративная доставка и E2EE ещё не реализованы; приведённые ниже поля — целевой контракт.
+> **Статус: Stage 1 + федеративные конверты + разрешение `user@server` реализованы; доставка сообщений в чаты и медиа-релей — проект.** Точные форматы подписей, JSON-модели, эндпоинты и алгоритм выбора описаны в `protocol/MESH_PROTOCOL.md`. Код: `shared/.../mesh/` (Kotlin) и `src/services/mesh/` (TypeScript), общие conformance-фикстуры `protocol/fixtures/`. Сетевой `/sync`-эндпоинт, федеративная доставка и E2EE ещё не реализованы; приведённые ниже поля — целевой контракт.
 
 ## Версионирование
 
