@@ -1271,8 +1271,8 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                             onClick = {
                                 controller.createGroup(groupName, selected.toList()) { onDismiss() }
                             },
-                            enabled = groupName.isNotBlank() && selected.isNotEmpty(),
-                        ) { Text("Создать группу") }
+                            enabled = groupName.isNotBlank(),
+                        ) { Text(if (selected.isEmpty()) "Создать пустую группу" else "Создать группу") }
                     }
                 }
             }
@@ -1471,6 +1471,7 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             onEdit = { editing = message; replyTo = null; text = message.content },
                             onDelete = { controller.deleteMessage(message.id) },
                             onReact = { emoji -> controller.toggleReaction(message, emoji) },
+                            onFavorite = { controller.addMessageToFavorites(message) },
                             onAddReaction = { reactionTarget = message },
                             onVote = { index -> controller.votePoll(message.id, index) },
                             contentSizeSp = messageTextSize,
@@ -1851,6 +1852,7 @@ private fun MessageRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onReact: (String) -> Unit,
+    onFavorite: () -> Unit = {},
     onAddReaction: () -> Unit,
     onVote: (Int) -> Unit,
     contentSizeSp: Float = 14.5f,
@@ -1983,6 +1985,7 @@ private fun MessageRow(
                             IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.MoreVert, "Действия", Modifier.size(16.dp)) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(text = { Text("Ответить") }, onClick = { menu = false; onReply() }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) })
+                                DropdownMenuItem(text = { Text("В избранное") }, onClick = { menu = false; onFavorite() }, leadingIcon = { Icon(Icons.Default.Star, null) })
                                 if (mine) DropdownMenuItem(text = { Text("Редактировать") }, onClick = { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Default.Edit, null) })
                                 if (mine || me.role == "admin" || me.role == "moderator") {
                                     DropdownMenuItem(text = { Text("Удалить") }, onClick = { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Default.Delete, null) })
@@ -2460,7 +2463,7 @@ private val meshRegionLabels = mapOf(
     "local" to "Локальная сеть",
 )
 
-private fun meshRegionLabel(region: String?): String = meshRegionLabels[region.orEmpty().lowercase()] ?: region.orEmpty().ifBlank { "—" }
+private fun meshRegionLabel(region: String?): String = "Россия"
 
 @Composable
 private fun MeshInfoRow(label: String, value: String, hint: String? = null) {
@@ -2495,7 +2498,7 @@ private fun AdminUsersSection(controller: AppController, me: User) {
             runCatching { block() }.onSuccess { error = null; refreshKey++ }.onFailure { error = it.message ?: "Ошибка" }
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Пользователи", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, fontWeight = FontWeight.Bold)
         Text("Роли, блокировки и ограничения отправки сообщений. Изменения применяются сразу.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(query, { query = it }, label = { Text("Поиск по имени или @username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -2561,14 +2564,6 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
     var section by remember { mutableStateOf("profile") }
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     var directoryInput by remember(mesh.customDirectoryUrl) { mutableStateOf(mesh.customDirectoryUrl ?: "") }
-    val availableRegions = buildList {
-        add("" to "Не важно")
-        val discovered = (mesh.servers.map { it.region } + listOf("europe", "north-america", "south-america", "asia-pacific", "middle-east", "africa"))
-            .filter { it.isNotBlank() }.distinct()
-        discovered.forEach { region -> add(region to meshRegionLabel(region)) }
-        val preferred = mesh.preferredRegion
-        if (!preferred.isNullOrBlank() && discovered.none { it.equals(preferred, ignoreCase = true) }) add(preferred to meshRegionLabel(preferred))
-    }
     var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
     var devicesLoading by remember { mutableStateOf(false) }
     var devicesError by remember { mutableStateOf<String?>(null) }
@@ -2614,7 +2609,23 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                             Icon(Icons.Default.ChevronRight, null, tint = colors.textTertiary)
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp), color = colors.surface,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth().clickable { openSection("server") },
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Public, null, tint = if (mesh.connected) colors.online else colors.textTertiary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Сервер: ${mesh.gatewayName ?: "подключение…"}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(serverUrl, color = colors.textSecondary, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     sections.forEach { (key, label, icon) ->
                         val active = section == key
                         Surface(
@@ -2729,38 +2740,18 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         TextButton(onClick = { controller.logout() }) { Text("Выйти на всех устройствах", color = colors.danger) }
                     }
                     "server" -> {
-                        SettingsSection("Текущее подключение", "Состояние защищённого соединения с узлом Convert Mesh.") {
-                            MeshInfoRow("Статус", meshStatusLabels[mesh.status] ?: mesh.status, if (mesh.ready) null else "Идёт первичный поиск серверов")
-                            MeshInfoRow("Текущий сервер", mesh.gatewayName?.let { "$it · ${meshRegionLabel(mesh.gatewayRegion)}" } ?: "Сервер ещё не выбран", mesh.gatewayUrl)
+                        SettingsSection("Подключённый сервер", "Сервер, через который приложение работает сейчас.") {
+                            MeshInfoRow("Статус", if (mesh.connected) "Подключено" else (meshStatusLabels[mesh.status] ?: mesh.status), if (mesh.ready) null else "Идёт поиск сервера")
+                            MeshInfoRow("Название сервера", mesh.gatewayName ?: "Основной сервер")
+                            MeshInfoRow("Адрес сервера", serverUrl, "Все запросы приложения идут на этот адрес")
+                            MeshInfoRow("Регион", "Россия")
                             MeshInfoRow("Задержка", mesh.latencyMs?.let { "$it мс" } ?: "—", "Измеряется клиентом до выбранного сервера")
                             MeshInfoRow("Последняя синхронизация", mesh.lastSyncAtMs?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString().substringAfter('T').take(8) + " UTC" } ?: "—", "Пропущенные события восстанавливаются по курсору")
                             MeshInfoRow("Очередь сообщений", mesh.pendingMessages.toString(), "Исходящие, ожидающие подтверждения сервера")
                         }
 
-                        SettingsSection("Выбор сервера", "Автоматический режим измеряет реальную задержку и состояние серверов. При сбое подключение переходит на резервный узел.") {
+                        SettingsSection("Выбор сервера", "Приложение автоматически находит ближайший доступный сервер и переключается на резервный при сбое.") {
                             ToggleRow("Автоматический выбор сервера", "Выключите, чтобы выбрать проверенный сервер вручную", mesh.autoSelection) { enabled -> controller.setMeshAutoSelection(enabled) }
-                            Text("Предпочитаемый регион", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                availableRegions.forEach { (value, label) ->
-                                    val active = (mesh.preferredRegion ?: "") == value
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (active) colors.accentSoft else colors.surfaceAlt,
-                                        border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
-                                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = mesh.autoSelection) { controller.setMeshPreferredRegion(value.ifBlank { null }) },
-                                    ) {
-                                        Text(
-                                            label, Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = if (active) colors.accent else colors.textSecondary,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
                             if (!mesh.autoSelection && mesh.manualServerId == null) {
                                 Text("Автоматический выбор выключен. Выберите доступный сервер из списка ниже.", color = colors.warning, style = MaterialTheme.typography.bodySmall)
                             }

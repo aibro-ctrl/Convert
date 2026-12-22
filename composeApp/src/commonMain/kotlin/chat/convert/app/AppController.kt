@@ -614,7 +614,12 @@ class AppController(
     suspend fun refreshConversations(silent: Boolean = false) {
         if (!silent) { _syncing.value = true; _conversationsLoading.value = true }
         try {
-            val list = api.conversations().map { decryptConversationPreview(it) }
+            val fetched = api.conversations().toMutableList()
+            // Every account has a personal "Избранное" chat even before the first saved message.
+            if (fetched.none { it.isFavorites }) {
+                runCatching { api.favorites() }.getOrNull()?.let { fav -> fetched.add(0, fav) }
+            }
+            val list = fetched.map { decryptConversationPreview(it) }
             _conversations.value = list
             cache.cacheConversations(list)
             _activeConversation.value?.let { active ->
@@ -793,6 +798,22 @@ class AppController(
                 upsertMessage(message)
                 upsertConversation(conv.copy(lastMessage = message, lastMessageAt = message.createdAt))
                 onDone()
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
+    fun addMessageToFavorites(message: Message) {
+        scope.launch {
+            try {
+                val plain = decryptMessageLocal(message)
+                val fav = api.favorites()
+                val type = if (plain.type == "poll") "text" else plain.type
+                val wire = encryptForConversation(fav, plain.content, type)
+                api.sendMessage(fav.id, randomUuid(), wire, type)
+                emitInfo("Сообщение добавлено в избранное")
+                refreshConversations(silent = true)
             } catch (e: Exception) {
                 emitError(friendlyError(e))
             }
