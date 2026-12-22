@@ -125,6 +125,44 @@ class HttpMeshTransportTest {
     }
 
     @Test
+    fun `routes auth, sync and send through the gateway prefix for a remote home server`() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            paths.add(path)
+            when {
+                path.endsWith("/auth/me") -> respond("""{"user":{"id":"u1"}}""", HttpStatusCode.OK, jsonHeaders)
+                path.endsWith("/sync") -> respond("""{"events":[],"nextCursor":"7","hasMore":false}""", HttpStatusCode.OK, jsonHeaders)
+                path.endsWith("/conversations/conv-1/messages") -> respond("""{"id":"m1"}""", HttpStatusCode.Created, jsonHeaders)
+                else -> respond("""{"error":"unexpected"}""", HttpStatusCode.NotFound, jsonHeaders)
+            }
+        }
+        val client = HttpClient(engine) { configureConvertClient() }
+        val transport = HttpMeshTransport(
+            http = client,
+            getAccessToken = { "token-1" },
+            getHomeServerId = { "home-1" },
+        )
+        val gateway = record.copy(serverId = "gateway-1")
+        assertTrue(transport.authenticate(gateway))
+        assertEquals("7", transport.sync(gateway, "5").cursor)
+        val message = QueuedOutgoingMessage(clientMessageId = "c1", conversationId = "conv-1", payload = "hi", createdAtMs = 0)
+        assertEquals(DeliveryState.SENT_HOME, transport.send(gateway, message).state)
+        assertEquals(
+            listOf(
+                "/api/v1/gateway/home-1/auth/me",
+                "/api/v1/gateway/home-1/sync",
+                "/api/v1/gateway/home-1/conversations/conv-1/messages",
+            ),
+            paths,
+        )
+        // When the selected node is the home server itself, calls go directly to its own /api/v1.
+        paths.clear()
+        assertTrue(transport.authenticate(record.copy(serverId = "home-1")))
+        assertEquals(listOf("/api/v1/auth/me"), paths)
+    }
+
+    @Test
     fun `anonymous and refresh-less clients cannot authenticate`() = runTest {
         var calls = 0
         val engine = MockEngine {

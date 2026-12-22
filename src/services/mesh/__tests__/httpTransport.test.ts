@@ -144,6 +144,40 @@ describe('HttpMeshTransport', () => {
     expect(bodies[0]).toEqual({ clientId: 'client-1', content: 'hello', type: 'text' });
   });
 
+  it('relays authentication, sync and sends through the gateway prefix for a remote home server', async () => {
+    const urls: string[] = [];
+    const fetchImpl = (async (input: any) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.includes('/gateway/home-1/auth/me') || url.endsWith('/api/v1/auth/me')) return json(200, { user: { id: 'u1' } });
+      if (url.includes('/sync')) return json(200, { events: [], nextCursor: '7', hasMore: false });
+      if (url.includes('/conversations/conv-1/messages')) return json(201, { id: 'm1' });
+      return json(404, { error: `unexpected ${url}` });
+    }) as typeof fetch;
+    const transport = new HttpMeshTransport({
+      fetchImpl,
+      getAccessToken: () => 'token-1',
+      getHomeServerId: () => 'home-1',
+    });
+    const remoteGateway = { ...record, serverId: 'gateway-1' };
+    expect(await transport.authenticate(remoteGateway)).toBe(true);
+    expect((await transport.sync(remoteGateway, '5')).cursor).toBe('7');
+    const message = {
+      clientMessageId: 'c1', conversationId: 'conv-1', payload: 'hi', createdAtMs: 0, updatedAtMs: 0,
+      attempts: 1, nextAttemptAtMs: 0, state: 'SENDING' as const, serverMessageId: null, lastError: null,
+    };
+    expect((await transport.send(remoteGateway, message)).state).toBe('SENT_HOME');
+    expect(urls).toEqual([
+      'https://node.example/api/v1/gateway/home-1/auth/me',
+      'https://node.example/api/v1/gateway/home-1/sync?cursor=5&limit=200',
+      'https://node.example/api/v1/gateway/home-1/conversations/conv-1/messages',
+    ]);
+    // When the selected node itself is the home server, requests go directly to /api/v1.
+    urls.length = 0;
+    expect(await transport.authenticate({ ...record, serverId: 'home-1' })).toBe(true);
+    expect(urls[0]).toBe('https://node.example/api/v1/auth/me');
+  });
+
   it('works end-to-end with MeshConnectionManager, the durable queue and a scripted HTTP backend', async () => {
     const store = new InMemoryOutgoingQueueStore();
     const queue = new OfflineMessageQueue(store, { baseBackoffMs: 10, jitter: () => 0 });

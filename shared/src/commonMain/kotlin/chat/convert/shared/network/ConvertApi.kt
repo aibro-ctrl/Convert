@@ -79,6 +79,12 @@ class ConvertApi(
         private set
     var userId: String? = sessionStore.load()?.userId
         private set
+    /** Authoritative server that owns the current account (returned by the home server on auth). */
+    var homeServerId: String? = sessionStore.load()?.homeServerId
+        private set
+    /** When set, API calls go through `/api/v1/gateway/{homeServerId}/...` on [baseUrl]. */
+    var gatewayHomeId: String? = null
+        private set
     var onSessionChanged: ((StoredSession?) -> Unit)? = null
     private var refreshMutex: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()
 
@@ -98,10 +104,17 @@ class ConvertApi(
         baseUrl = normalizeBaseUrl(url)
     }
 
+    /** Switches API calls to gateway-proxy mode for a remote home server, or back to direct mode with null. */
+    fun setGatewayHomeId(homeServerId: String?) {
+        gatewayHomeId = homeServerId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     fun restoreSession(): StoredSession? = sessionStore.load()?.also {
         accessToken = it.accessToken.takeIf { t -> t.isNotBlank() }
         refreshToken = it.refreshToken
         userId = it.userId
+        homeServerId = it.homeServerId
+        gatewayHomeId = null
         if (it.baseUrl.isNotBlank()) baseUrl = normalizeBaseUrl(it.baseUrl)
     }
 
@@ -109,6 +122,8 @@ class ConvertApi(
         accessToken = null
         refreshToken = null
         userId = null
+        homeServerId = null
+        gatewayHomeId = null
         sessionStore.clear()
         onSessionChanged?.invoke(null)
     }
@@ -117,12 +132,16 @@ class ConvertApi(
         accessToken = response.accessToken
         refreshToken = response.refreshToken
         userId = response.user.id
-        val stored = StoredSession(baseUrl, response.accessToken, response.refreshToken, response.user.id, response.user.username)
+        if (!response.homeServerId.isNullOrBlank()) homeServerId = response.homeServerId
+        val stored = StoredSession(baseUrl, response.accessToken, response.refreshToken, response.user.id, response.user.username, homeServerId)
         sessionStore.save(stored)
         onSessionChanged?.invoke(stored)
     }
 
-    private fun apiUrl(path: String): String = baseUrl.trimEnd('/') + "/api/v1" + path
+    private fun apiUrl(path: String): String {
+        val gateway = gatewayHomeId?.let { "/gateway/${it.encodeURLParameter()}" } ?: ""
+        return baseUrl.trimEnd('/') + "/api/v1" + gateway + path
+    }
 
     private suspend fun parseError(response: HttpResponse): ApiException {
         val text = runCatching { response.bodyAsText() }.getOrDefault("")
@@ -192,7 +211,14 @@ class ConvertApi(
         return auth
     }
 
-    suspend fun me(): User = get<UserResponse>("/auth/me").user
+    suspend fun me(): User {
+        val response: UserResponse = get("/auth/me")
+        if (!response.homeServerId.isNullOrBlank() && response.homeServerId != homeServerId) {
+            homeServerId = response.homeServerId
+            sessionStore.load()?.let { sessionStore.save(it.copy(homeServerId = response.homeServerId)) }
+        }
+        return response.user
+    }
     suspend fun logout() {
         runCatching { post<SimpleResponse>("/auth/logout") }
         clearSession()
@@ -378,7 +404,7 @@ class ConvertApi(
     suspend fun adminDeleteUser(userId: String): SimpleResponse = delete("/admin/users/$userId")
     suspend fun adminClearMessages(conversationId: String? = null): JsonObject = send(HttpMethod.Post, "/admin/maintenance/clear-messages", ClearBody(conversationId, true))
 
-    suspend fun health(): HealthResponse = http.get(baseUrl.trimEnd('/') + "/api/v1/health").body()
+    suspend fun health(): HealthResponse = http.get(apiUrl("/health")).body()
 
     companion object {
         fun normalizeBaseUrl(url: String): String {

@@ -38,6 +38,7 @@ data class AuthResponse(
     val refreshToken: String? = null,
     val expiresIn: Long? = null,
     val emailConfirmationRequired: Boolean = false,
+    val homeServerId: String? = null,
 )
 
 @Serializable
@@ -239,7 +240,7 @@ data class SimpleResponse(val success: Boolean = true, val message: String? = nu
 @Serializable
 data class UsersResponse(val users: List<User> = emptyList())
 @Serializable
-data class UserResponse(val user: User)
+data class UserResponse(val user: User, val homeServerId: String? = null)
 @Serializable
 data class ConversationsResponse(val conversations: List<Conversation> = emptyList())
 @Serializable

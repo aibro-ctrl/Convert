@@ -39,10 +39,10 @@ describe('MeshRuntime (browser wiring)', () => {
         await new Promise((resolveDelay) => setTimeout(resolveDelay, latency[serverId]));
         return json(200, entry.health);
       }
-      if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/auth/me') || /\/api\/v1\/gateway\/[^/]+\/auth\/me$/.test(url)) {
         return (init?.headers as Record<string, string>)?.Authorization === 'Bearer token-1' ? json(200, { user: { id: 'u1' } }) : json(401, { error: 'expired' });
       }
-      if (url.includes('/api/v1/sync')) return json(200, { events: [], nextCursor: '10', hasMore: false });
+      if (url.includes('/sync')) return json(200, { events: [], nextCursor: '10', hasMore: false });
       if (method === 'POST' && url.endsWith('/api/v1/conversations/conv-1/messages')) {
         expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer token-1');
         const body = JSON.parse(String(init?.body));
@@ -95,6 +95,21 @@ describe('MeshRuntime (browser wiring)', () => {
     expect(reset.connected).toBe(true);
     expect(reset.gateway?.serverId).toBe('srv-us');
     expect(memory.get('convert_mesh_pins_v1')).toContain('srv-us');
+  });
+
+  it('routes API traffic through the selected gateway when the account home server is another node', async () => {
+    memory.set('home_server_id', 'home-remote');
+    const runtimeModule = await import('../runtime');
+    const apiModule = await import('../../../utils/api');
+    const runtime = new runtimeModule.MeshRuntime();
+    const snapshot = await runtime.connect();
+    expect(snapshot.connected).toBe(true);
+    expect(snapshot.gateway?.serverId).toBe('srv-us');
+    expect(apiModule.getApiOrigin()).toBe('https://us.mesh.example');
+    const calls = (fetch as any).mock.calls.map((call: any[]) => String(call[0]));
+    expect(calls).toContain('https://us.mesh.example/api/v1/gateway/home-remote/auth/me');
+    expect(calls.some((url: string) => url.startsWith('https://us.mesh.example/api/v1/gateway/home-remote/sync'))).toBe(true);
+    expect(calls).not.toContain('https://us.mesh.example/api/v1/auth/me');
   });
 
   it('keeps queued outgoing messages across a directory outage and delivers them once on recovery', async () => {

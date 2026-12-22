@@ -218,6 +218,7 @@ class AppController(
             getAccessToken = { api.currentAccessToken() },
             getRefreshToken = { api.currentRefreshToken() },
             onTokensRefreshed = { access, refresh -> api.applyRefreshedTokens(access, refresh) },
+            getHomeServerId = { api.homeServerId },
         )
         val custom = meshPrefs.customDirectoryUrl?.takeIf { it.isNotBlank() }
         val directories: List<String> = if (custom != null) listOf(custom as String) else listOf(api.baseUrl.trimEnd('/'))
@@ -295,10 +296,13 @@ class AppController(
         if (meshManager.status == MeshConnectionStatus.CONNECTED && record != null) {
             val baseChanged = api.baseUrl.trimEnd('/') != record.baseUrl.trimEnd('/')
             val gatewayChanged = previous != null && previous.serverId != record.serverId
-            if (baseChanged || gatewayChanged) {
-                api.updateBaseUrl(record.baseUrl)
-                _serverUrl.value = record.baseUrl
-                if (gatewayChanged && _auth.value is AuthState.LoggedIn) realtime.reconnect()
+            // Regional gateway mode: the selected node relays API calls to the account's home server.
+            // When the selected node IS the home server, calls go directly to its own /api/v1.
+            api.updateBaseUrl(record.baseUrl)
+            api.setGatewayHomeId(api.homeServerId?.takeIf { it != record.serverId })
+            _serverUrl.value = record.baseUrl
+            if ((baseChanged || gatewayChanged) && _auth.value is AuthState.LoggedIn) {
+                if (gatewayChanged) realtime.reconnect()
             }
             if (gatewayChanged) {
                 val newEvents = meshManager.events().drop(eventCountBefore)

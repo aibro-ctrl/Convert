@@ -1,6 +1,6 @@
 // Browser runtime that wires the platform-neutral mesh engines to the real backend and storage.
 // One instance lives for the lifetime of the tab (see ConnectionProvider).
-import { authStorage, getApiOrigin, setRuntimeApiOrigin } from '../../utils/api';
+import { authStorage, getApiOrigin, getHomeServerId as readHomeServerId, setRuntimeApiOrigin, setRuntimeGatewayHomeId } from '../../utils/api';
 import {
   HttpMeshTransport,
   InMemoryMeshPinnedServerStore,
@@ -190,6 +190,7 @@ export class MeshRuntime {
     this.transport = new HttpMeshTransport({
       getAccessToken: () => authStorage.get('access_token'),
       getRefreshToken: () => authStorage.get('refresh_token'),
+      getHomeServerId: () => readHomeServerId(),
       onTokensRefreshed: ({ accessToken, refreshToken }) => {
         authStorage.set('access_token', accessToken);
         if (refreshToken) authStorage.set('refresh_token', refreshToken);
@@ -291,8 +292,13 @@ export class MeshRuntime {
     try {
       await operation();
       if (this.manager.status === 'CONNECTED' && this.manager.currentRecord) {
-        setRuntimeApiOrigin(this.manager.currentRecord.baseUrl);
-        this.lastConnectedGatewayId = this.manager.currentRecord.serverId;
+        const record = this.manager.currentRecord;
+        const home = readHomeServerId();
+        setRuntimeApiOrigin(record.baseUrl);
+        // Remote gateway mode: only when the selected node is not the home server. The gateway relays
+        // requests to the home server, which keeps authenticating the original bearer session.
+        setRuntimeGatewayHomeId(home && home !== record.serverId ? home : null);
+        this.lastConnectedGatewayId = record.serverId;
       }
     } catch {
       // The manager normally converts network failures into statuses; this is a last-resort guard.

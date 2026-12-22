@@ -1,6 +1,7 @@
 package chat.convert.backend
 
 import chat.convert.backend.db.Db
+import chat.convert.backend.db.exec
 import chat.convert.backend.mesh.HealthReport
 import chat.convert.backend.mesh.MeshCrypto
 import chat.convert.backend.mesh.MeshDirectoryResponse
@@ -20,6 +21,9 @@ import io.ktor.server.netty.Netty
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -120,7 +124,13 @@ class MeshIntegrationTest {
                 )
             )
             val db = Db.connect(config)
-            val app = ConvertApp(config, db, FakeAuthGateway(), LocalFileStorage(uploadDir))
+            val auth = FakeAuthGateway().apply {
+                onUserCreated = { id, email ->
+                    db.tx { c -> c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, email) }
+                }
+                onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
+            }
+            val app = ConvertApp(config, db, auth, LocalFileStorage(uploadDir))
             val server = embeddedServer(Netty, port = port, host = "127.0.0.1") { module(app) }.start(wait = false)
             // Wait for the HTTP listener before returning.
             val deadline = System.currentTimeMillis() + 15_000
@@ -134,8 +144,19 @@ class MeshIntegrationTest {
 
         private fun get(url: String): HttpResponse<String> = http.send(HttpRequest.newBuilder(URI(url)).GET().timeout(java.time.Duration.ofSeconds(5)).build(), HttpResponse.BodyHandlers.ofString())
 
+        private fun getAuth(url: String, token: String): HttpResponse<String> = http.send(
+            HttpRequest.newBuilder(URI(url)).header("Authorization", "Bearer $token").timeout(java.time.Duration.ofSeconds(8)).GET().build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+
         private fun post(url: String, body: String): HttpResponse<String> = http.send(
-            HttpRequest.newBuilder(URI(url)).header("Content-Type", "application/json").timeout(java.time.Duration.ofSeconds(5)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+            HttpRequest.newBuilder(URI(url)).header("Content-Type", "application/json").timeout(java.time.Duration.ofSeconds(8)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+
+        private fun postAuth(url: String, token: String, body: String): HttpResponse<String> = http.send(
+            HttpRequest.newBuilder(URI(url)).header("Content-Type", "application/json").header("Authorization", "Bearer $token")
+                .timeout(java.time.Duration.ofSeconds(8)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
             HttpResponse.BodyHandlers.ofString(),
         )
 
@@ -266,6 +287,67 @@ class MeshIntegrationTest {
         val entry = directory(a).entries.first { it.record.serverId == record.serverId }
         assertEquals(record.fingerprint, entry.record.fingerprint)
         assertEquals("Node b", entry.record.name)
+    }
+
+    @Test
+    fun `gateway proxies auth and API calls to the verified home server without moving account ownership`() = runBlocking {
+        converge()
+        val home = nodes[0]
+        val gateway = nodes[1]
+        val homeId = home.app.mesh!!.identity.serverId
+        val gatewayId = gateway.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val email = "gw-$suffix@example.com"
+        val username = "gw_$suffix"
+
+        // Registration happens directly on the home server; the response names the authoritative home server.
+        val registered = post("${home.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"$username"}""")
+        assertEquals(201, registered.statusCode(), registered.body())
+        val regJson = meshJson.parseToJsonElement(registered.body()).jsonObject
+        val token = regJson["accessToken"]!!.jsonPrimitive.content
+        assertTrue(token.isNotBlank())
+        assertEquals(homeId, regJson["homeServerId"]!!.jsonPrimitive.content)
+
+        // Login through the regional gateway is authenticated by the home server.
+        val viaGatewayLogin = post("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/login", """{"identifier":"$username","password":"password123"}""")
+        assertEquals(200, viaGatewayLogin.statusCode(), viaGatewayLogin.body())
+        val loginJson = meshJson.parseToJsonElement(viaGatewayLogin.body()).jsonObject
+        assertEquals(homeId, loginJson["homeServerId"]!!.jsonPrimitive.content)
+        val gatewayToken = loginJson["accessToken"]!!.jsonPrimitive.content
+        assertEquals(gatewayId, viaGatewayLogin.headers().firstValue("X-Convert-Gateway").orElse(""))
+        assertEquals(homeId, viaGatewayLogin.headers().firstValue("X-Convert-Home-Server").orElse(""))
+
+        // Authenticated reads are relayed to the home server; the home server validates the bearer token.
+        val me = getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/me", gatewayToken)
+        assertEquals(200, me.statusCode(), me.body())
+        assertEquals(username, meshJson.parseToJsonElement(me.body()).jsonObject["user"]!!.jsonObject["username"]!!.jsonPrimitive.content)
+        assertEquals(homeId, meshJson.parseToJsonElement(me.body()).jsonObject["homeServerId"]!!.jsonPrimitive.content)
+
+        // Writes through the gateway land on the home server's database, not on the gateway.
+        val created = postAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/conversations", token, """{"type":"group","name":"Via gateway"}""")
+        assertEquals(201, created.statusCode(), created.body())
+        val conversationId = meshJson.parseToJsonElement(created.body()).jsonObject["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val directList = getAuth("${home.baseUrl}/api/v1/conversations", token)
+        assertEquals(200, directList.statusCode(), directList.body())
+        val directIds = meshJson.parseToJsonElement(directList.body()).jsonObject["conversations"]!!.jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+        assertTrue(conversationId in directIds, "conversation created through the gateway must be owned by the home server")
+        val gatewayList = getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/conversations", token)
+        assertEquals(200, gatewayList.statusCode(), gatewayList.body())
+
+        // Home server rejections are relayed unchanged (401 from the home server, not from the gateway).
+        assertEquals(401, get("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/me").statusCode())
+        assertEquals(401, getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/me", "invalid-token").statusCode())
+
+        // Unknown or unverified home server ids are never used as proxy targets.
+        val unknown = getAuth("${gateway.baseUrl}/api/v1/gateway/no-such-server/auth/me", token)
+        assertEquals(404, unknown.statusCode(), unknown.body())
+        assertTrue(unknown.body().contains("HOME_SERVER_NOT_FOUND"))
+        // Path traversal is rejected before any upstream request.
+        val traversal = getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/%2E%2E/%2E%2E/admin/users", token)
+        assertTrue(traversal.statusCode() in setOf(400, 404), "unexpected status ${traversal.statusCode()}: ${traversal.body()}")
+
+        home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
+        Unit
     }
 
     @Test

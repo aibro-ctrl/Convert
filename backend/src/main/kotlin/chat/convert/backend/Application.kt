@@ -12,6 +12,7 @@ import chat.convert.backend.db.exec
 import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.uuid
+import chat.convert.backend.mesh.MeshGatewayProxy
 import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
 import chat.convert.backend.realtime.RealtimeHub
@@ -75,6 +76,10 @@ class ConvertApp(
     val livekit = LiveKitTokenService(config)
     /** Stage 1 mesh node (identity, signed directory, health). Null when MESH_ENABLED=false. */
     val mesh: MeshService? = if (config.meshEnabled) MeshService(config, db, auth, storage, hub) else null
+    /** Stable home-server id returned in auth responses (null when mesh is disabled). */
+    val homeServerId: String? get() = mesh?.identity?.serverId
+    /** Reverse proxy that lets any verified node act as a regional gateway to a user's home server. */
+    val gatewayProxy: MeshGatewayProxy? = mesh?.let { MeshGatewayProxy(it, config.maxUploadBytes + 8L * 1024 * 1024) }
 
     suspend fun ApplicationCall.requirePrincipal(): Principal {
         val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
@@ -267,6 +272,14 @@ fun Application.module(app: ConvertApp) {
                 val registration = call.receive<MeshRegistration>()
                 val result = mesh.validateRegistration(registration)
                 call.respond(if (result.accepted) HttpStatusCode.OK else HttpStatusCode.Conflict, result)
+            }
+            val proxy = app.gatewayProxy
+            if (proxy != null) {
+                // Regional gateway: forwards the request to the verified home server's own API.
+                // Authentication and data stay on the home server; the gateway only relays bytes.
+                route("/api/v1/gateway/{homeServerId}/{path...}") {
+                    handle { proxy.forward(call) }
+                }
             }
         }
 
@@ -470,9 +483,9 @@ private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
     }
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, username, req.displayName ?: username, app.config.firstUserAdmin) }
     if (session.confirmationRequired) {
-        respond(HttpStatusCode.Created, AuthResponse(user = user.copy(email = email), accessToken = "", refreshToken = null, emailConfirmationRequired = true))
+        respond(HttpStatusCode.Created, AuthResponse(user = user.copy(email = email), accessToken = "", refreshToken = null, emailConfirmationRequired = true, homeServerId = app.homeServerId))
     } else {
-        respond(HttpStatusCode.Created, AuthResponse(user = user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+        respond(HttpStatusCode.Created, AuthResponse(user = user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn, homeServerId = app.homeServerId))
     }
 }
 
@@ -497,7 +510,7 @@ private suspend fun ApplicationCall.handleLogin(app: ConvertApp) {
     val session = app.auth.signIn(email, req.password)
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, null, null, app.config.firstUserAdmin) }
     app.users.touch(session.user.id)
-    respond(AuthResponse(user = app.users.findById(session.user.id, session.user.id) ?: user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+    respond(AuthResponse(user = app.users.findById(session.user.id, session.user.id) ?: user, accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn, homeServerId = app.homeServerId))
 }
 
 private suspend fun ApplicationCall.handleRefresh(app: ConvertApp) {
@@ -505,13 +518,16 @@ private suspend fun ApplicationCall.handleRefresh(app: ConvertApp) {
     val token = req.token() ?: throw ServiceException(400, "Refresh token не предоставлен")
     val session = try { app.auth.refresh(token) } catch (e: AuthException) { throw ServiceException(401, "Сессия истекла, войдите снова", "REFRESH_FAILED") }
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email, null, null, app.config.firstUserAdmin) }
-    respond(AuthResponse(user = user.copy(email = session.user.email.ifBlank { user.email }), accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn))
+    respond(AuthResponse(user = user.copy(email = session.user.email.ifBlank { user.email }), accessToken = session.accessToken, refreshToken = session.refreshToken, expiresIn = session.expiresIn, homeServerId = app.homeServerId))
 }
 
 private suspend fun ApplicationCall.handleMe(app: ConvertApp) {
     val p = auth(app)
     app.users.touch(p.id)
-    respond(buildJsonObject { put("user", appJson.encodeToJsonElement(UserDto.serializer(), app.users.findById(p.id, p.id)!!)) })
+    respond(buildJsonObject {
+        put("user", appJson.encodeToJsonElement(UserDto.serializer(), app.users.findById(p.id, p.id)!!))
+        put("homeServerId", app.homeServerId)
+    })
 }
 
 private suspend fun ApplicationCall.handleLogout(app: ConvertApp) {

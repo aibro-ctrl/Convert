@@ -18,6 +18,8 @@ export interface HttpMeshTransportOptions {
   fetchImpl?: typeof fetch;
   getAccessToken?: () => string | null;
   getRefreshToken?: () => string | null;
+  /** Stable id of the account's home server; requests are relayed through `/gateway/{id}` on remote nodes. */
+  getHomeServerId?: () => string | null;
   onTokensRefreshed?: (tokens: { accessToken: string; refreshToken: string | null }) => void;
   timeoutMs?: number;
   /** Optional override for message delivery (attachments, encrypted payload envelopes, etc.). */
@@ -40,6 +42,7 @@ export class HttpMeshTransport implements MeshGatewayTransport {
   private readonly fetchImpl: typeof fetch;
   private readonly getAccessToken: () => string | null;
   private readonly getRefreshToken: () => string | null;
+  private readonly getHomeServerId: () => string | null;
   private readonly onTokensRefreshed?: (tokens: { accessToken: string; refreshToken: string | null }) => void;
   private readonly timeoutMs: number;
   private readonly sendMessage?: (record: MeshServerRecord, message: QueuedOutgoingMessage) => Promise<DeliveryAck>;
@@ -49,6 +52,7 @@ export class HttpMeshTransport implements MeshGatewayTransport {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.getAccessToken = options.getAccessToken ?? (() => null);
     this.getRefreshToken = options.getRefreshToken ?? (() => null);
+    this.getHomeServerId = options.getHomeServerId ?? (() => null);
     this.onTokensRefreshed = options.onTokensRefreshed;
     this.timeoutMs = options.timeoutMs ?? 5000;
     this.sendMessage = options.sendMessage;
@@ -81,6 +85,12 @@ export class HttpMeshTransport implements MeshGatewayTransport {
     return payload as T;
   }
 
+  /** Gateway proxy path when the selected node is not the account's home server. */
+  private pathFor(record: MeshServerRecord, path: string): string {
+    const home = this.getHomeServerId()?.trim();
+    return home && home !== record.serverId ? `/gateway/${encodeURIComponent(home)}${path}` : path;
+  }
+
   private authHeaders(): Record<string, string> {
     const token = this.getAccessToken();
     return token ? { Authorization: `Bearer ${token}` } : {};
@@ -92,7 +102,7 @@ export class HttpMeshTransport implements MeshGatewayTransport {
     if (!refresh) return null;
     this.refreshInFlight = (async () => {
       try {
-        const response = await this.rawFetch(`${meshApiRoot(record.baseUrl)}/auth/refresh`, {
+        const response = await this.rawFetch(`${meshApiRoot(record.baseUrl)}${this.pathFor(record, '/auth/refresh')}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ refreshToken: refresh, refresh_token: refresh }),
@@ -122,11 +132,12 @@ export class HttpMeshTransport implements MeshGatewayTransport {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     });
+    const routed = this.pathFor(record, path);
     let token = this.getAccessToken();
-    let response = await this.rawFetch(`${base}${path}`, build(token));
+    let response = await this.rawFetch(`${base}${routed}`, build(token));
     if (response.status === 401) {
       token = await this.refreshToken(record);
-      if (token) response = await this.rawFetch(`${base}${path}`, build(token));
+      if (token) response = await this.rawFetch(`${base}${routed}`, build(token));
     }
     return response;
   }

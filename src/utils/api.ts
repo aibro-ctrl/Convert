@@ -18,6 +18,7 @@ export const API_ORIGIN = (
 // The default build-time origin. At runtime the mesh connection manager may switch the active
 // gateway; all REST calls then go to the verified selected server instead of a hardcoded URL.
 let runtimeApiOrigin = API_ORIGIN;
+let runtimeGatewayHomeId: string | null = null;
 
 export function getApiOrigin(): string {
   return runtimeApiOrigin;
@@ -27,8 +28,22 @@ export function setRuntimeApiOrigin(origin: string | null | undefined): void {
   runtimeApiOrigin = (origin || API_ORIGIN).replace(/\/+$/, '');
 }
 
+/** Gateway-proxy mode: when the selected node is not the account's home server. */
+export function setRuntimeGatewayHomeId(homeServerId: string | null | undefined): void {
+  runtimeGatewayHomeId = homeServerId?.trim() || null;
+}
+
+export function getHomeServerId(): string | null {
+  return authStorage.get('home_server_id');
+}
+
+function rememberHomeServer(homeServerId: unknown): void {
+  if (typeof homeServerId === 'string' && homeServerId.trim()) authStorage.set('home_server_id', homeServerId.trim());
+}
+
 function apiBase(): string {
-  return `${runtimeApiOrigin}/api/v1`;
+  const gateway = runtimeGatewayHomeId ? `/gateway/${encodeURIComponent(runtimeGatewayHomeId)}` : '';
+  return `${runtimeApiOrigin}/api/v1${gateway}`;
 }
 
 export interface User {
@@ -403,7 +418,7 @@ export const authStorage = {
       localStorage.setItem('convert-remember', remember ? '1' : '0');
       const target = remember ? localStorage : sessionStorage;
       const other = remember ? sessionStorage : localStorage;
-      ['access_token', 'refresh_token', 'user'].forEach((key) => {
+      ['access_token', 'refresh_token', 'user', 'home_server_id'].forEach((key) => {
         const value = other.getItem(key) ?? target.getItem(key);
         other.removeItem(key);
         if (value !== null) target.setItem(key, value);
@@ -427,7 +442,7 @@ export const authStorage = {
     try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key); } catch { /* ignore */ }
   },
   clearSession() {
-    ['access_token', 'refresh_token', 'user'].forEach((key) => this.remove(key));
+    ['access_token', 'refresh_token', 'user', 'home_server_id'].forEach((key) => this.remove(key));
   },
 };
 
@@ -449,6 +464,7 @@ async function refreshAccessToken(): Promise<boolean> {
       if (!data.accessToken) return false;
       authStorage.set('access_token', data.accessToken);
       if (data.refreshToken) authStorage.set('refresh_token', data.refreshToken);
+      rememberHomeServer(data.homeServerId);
       return true;
     } catch {
       return false;
@@ -539,10 +555,12 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
 export const authAPI = {
   signup: async (email: string, password: string, username: string, displayName?: string) => {
     const data: any = await request('/auth/register', jsonBody({ email, password, username, displayName: displayName?.trim() || undefined }), false);
+    rememberHomeServer(data.homeServerId);
     return {
       user: legacyUser(data.user),
       access_token: data.accessToken,
       refresh_token: data.refreshToken,
+      home_server_id: data.homeServerId,
       email_confirmation_required: Boolean(data.emailConfirmationRequired),
       error: undefined as string | undefined,
     };
@@ -551,7 +569,8 @@ export const authAPI = {
   signin: async (identifier: string, password: string) => {
     // The backend accepts an email or a username in `identifier`; `email` is kept for older clients.
     const data: any = await request('/auth/login', jsonBody({ identifier, email: identifier, password }), false);
-    return { user: legacyUser(data.user), access_token: data.accessToken, refresh_token: data.refreshToken };
+    rememberHomeServer(data.homeServerId);
+    return { user: legacyUser(data.user), access_token: data.accessToken, refresh_token: data.refreshToken, home_server_id: data.homeServerId };
   },
 
   checkUsername: async (username: string): Promise<{ available: boolean; valid: boolean }> => {
@@ -561,7 +580,8 @@ export const authAPI = {
 
   getMe: async () => {
     const data: any = await request('/auth/me');
-    return { user: legacyUser(data.user) };
+    rememberHomeServer(data.homeServerId);
+    return { user: legacyUser(data.user), home_server_id: data.homeServerId };
   },
 
   signout: async () => {
@@ -576,7 +596,8 @@ export const authAPI = {
 
   refreshToken: async (refresh_token: string) => {
     const data: any = await request('/auth/refresh', jsonBody({ refreshToken: refresh_token, refresh_token }), false);
-    return { access_token: data.accessToken, refresh_token: data.refreshToken };
+    rememberHomeServer(data.homeServerId);
+    return { access_token: data.accessToken, refresh_token: data.refreshToken, home_server_id: data.homeServerId };
   },
 
   recover: (email: string) => request('/auth/recover', jsonBody({ email }), false),

@@ -107,6 +107,47 @@ class ConvertApiTest {
     }
 
     @Test
+    fun homeServerIdIsPersistedAndGatewayModePrefixesApiCalls() = runTest {
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            paths.add(path)
+            when (path) {
+                "/api/v1/auth/me" -> respond(
+                    """{"user":{"id":"u1","email":"a@example.com","username":"alice","createdAt":"2026-01-01T00:00:00Z"},"homeServerId":"home-1"}""",
+                    HttpStatusCode.OK, jsonHeaders(),
+                )
+                "/api/v1/gateway/home-1/auth/me" -> respond(
+                    """{"user":{"id":"u1","email":"a@example.com","username":"alice","createdAt":"2026-01-01T00:00:00Z"},"homeServerId":"home-1"}""",
+                    HttpStatusCode.OK, jsonHeaders(),
+                )
+                else -> respond("""{"error":"unexpected"}""", HttpStatusCode.BadRequest, jsonHeaders())
+            }
+        }
+        val store = InMemorySessionStore(chat.convert.shared.storage.StoredSession(baseUrl = "https://home.example", accessToken = "jwt", userId = "u1"))
+        val api = ConvertApi(HttpClient(engine) { install(ContentNegotiation) { json(convertJson) }; expectSuccess = false }, "https://home.example", store)
+        api.restoreSession()
+        assertNull(api.homeServerId)
+        // Direct call to the home server returns and persists the authoritative home server id.
+        api.me()
+        assertEquals("home-1", api.homeServerId)
+        assertEquals("home-1", store.load()?.homeServerId)
+
+        // Gateway mode: baseUrl is the selected gateway, all API calls are relayed with the home server id.
+        api.updateBaseUrl("https://gateway.example")
+        api.setGatewayHomeId("home-1")
+        api.me()
+        assertEquals("/api/v1/gateway/home-1/auth/me", paths.last())
+        assertEquals("home-1", api.homeServerId)
+
+        // Back to direct mode.
+        api.updateBaseUrl("https://home.example")
+        api.setGatewayHomeId(null)
+        api.me()
+        assertEquals("/api/v1/auth/me", paths.last())
+    }
+
+    @Test
     fun errorsAreExposedWithStatusAndCode() = runTest {
         val engine = MockEngine { respond("""{"error":"Нет доступа к чату","code":"FORBIDDEN"}""", HttpStatusCode.Forbidden, jsonHeaders()) }
         val api = ConvertApi(HttpClient(engine) { install(ContentNegotiation) { json(convertJson) }; expectSuccess = false }, "https://api.example.test", InMemorySessionStore())

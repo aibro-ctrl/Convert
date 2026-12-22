@@ -38,6 +38,8 @@ data class AuthResponse(
     val refreshToken: String? = null,
     val expiresIn: Long? = null,
     val emailConfirmationRequired: Boolean = false,
+    /** Stable server id that owns the account; clients route through gateways using this id. */
+    val homeServerId: String? = null,
 )
 
 @Serializable

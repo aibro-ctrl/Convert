@@ -49,8 +49,14 @@ class HttpMeshTransport(
     private val getAccessToken: () -> String? = { null },
     private val getRefreshToken: () -> String? = { null },
     private val onTokensRefreshed: (accessToken: String, refreshToken: String?) -> Unit = { _, _ -> },
+    private val getHomeServerId: () -> String? = { null },
     private val sendMessage: (suspend (MeshServerRecord, QueuedOutgoingMessage) -> DeliveryAck)? = null,
 ) : MeshGatewayTransport {
+    /** Routes through `/gateway/{homeServerId}` when the selected node is not the account's home server. */
+    private fun pathFor(record: MeshServerRecord, path: String): String {
+        val home = getHomeServerId()?.trim().orEmpty()
+        return if (home.isNotEmpty() && home != record.serverId) "/gateway/${home.encodeURLParameter()}$path" else path
+    }
 
     private suspend fun withToken(url: String, token: String?): HttpResponse = http.get(url) {
         if (!token.isNullOrBlank()) header(HttpHeaders.Authorization, "Bearer $token")
@@ -80,7 +86,7 @@ class HttpMeshTransport(
     private suspend fun refresh(record: MeshServerRecord): String? {
         val refreshToken = getRefreshToken()?.takeIf { it.isNotBlank() } ?: return null
         val response = runCatching {
-            http.post("${meshApiRoot(record.baseUrl)}/auth/refresh") {
+            http.post("${meshApiRoot(record.baseUrl)}${pathFor(record, "/auth/refresh")}") {
                 contentType(ContentType.Application.Json)
                 setBody(convertJson.encodeToString(RefreshRequest.serializer(), RefreshRequest(refreshToken, refreshToken)))
             }
@@ -99,11 +105,12 @@ class HttpMeshTransport(
         token: String?,
         call: suspend (String, String?) -> HttpResponse,
     ): HttpResponse {
+        val routed = pathFor(record, path)
         var active = token
-        var response = call("${meshApiRoot(record.baseUrl)}$path", active)
+        var response = call("${meshApiRoot(record.baseUrl)}$routed", active)
         if (response.status == HttpStatusCode.Unauthorized) {
             active = refresh(record)
-            if (active != null) response = call("${meshApiRoot(record.baseUrl)}$path", active)
+            if (active != null) response = call("${meshApiRoot(record.baseUrl)}$routed", active)
         }
         return response
     }
