@@ -157,6 +157,12 @@ data class FederationUserResolution(
 data class FederationUserSearchResponse(val users: List<FederationPublicUser> = emptyList())
 
 @Serializable
+data class FederationAccountResolution(
+    val homeServerId: String,
+    val user: FederationPublicUser,
+)
+
+@Serializable
 data class FederationOutboxResponse(val items: List<FederationOutboxDto>)
 @Serializable
 data class FederationInboxResponse(val items: List<FederationInboxEntryDto>)
@@ -407,6 +413,39 @@ class FederationService(
             serverRegion = record.region,
             baseUrl = record.baseUrl,
         )
+    }
+
+    /**
+     * Finds which trusted federation node owns an account by exact email or username.
+     * Only the identifier is sent over a signed server-to-server request; passwords never leave the
+     * entry node until the owning home server has been identified.
+     */
+    suspend fun findRemoteAccount(identifier: String): Pair<ServerRecord, FederationAccountResolution>? = coroutineScope {
+        val value = identifier.trim().take(254)
+        if (value.isEmpty()) return@coroutineScope null
+        val peers = mesh.store.list().map { it.record }.filter {
+            it.serverId != mesh.identity.serverId && it.verify() && mesh.isTrusted(it)
+        }
+        peers.map { record ->
+            async(Dispatchers.IO) {
+                runCatching {
+                    val path = "/api/v1/federation/v1/accounts/lookup?identifier=${value.encodeURLParameter()}"
+                    val timestamp = Instant.now().toString()
+                    val nonce = UUID.randomUUID().toString()
+                    val signature = MeshProtocol.b64(mesh.identity.sign(nodeRequestSigningPayload("GET", path, timestamp, nonce, ByteArray(0))))
+                    val response = http.get("${record.baseUrl.trimEnd('/')}$path") {
+                        header("X-Convert-Node", mesh.identity.serverId)
+                        header("X-Convert-Timestamp", timestamp)
+                        header("X-Convert-Nonce", nonce)
+                        header("X-Convert-Signature", signature)
+                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    }
+                    if (!response.status.isSuccess()) return@runCatching null
+                    val parsed = meshJson.decodeFromString<FederationAccountResolution>(response.bodyAsText())
+                    if (parsed.homeServerId != record.serverId) null else record to parsed
+                }.onFailure { error -> log.debug("Federation account lookup at {} failed: {}", record.serverId, error.message) }.getOrNull()
+            }
+        }.awaitAll().firstOrNull { it != null }
     }
 
     /** Signed server-to-server login search on a trusted peer node. Failures are returned as an empty list. */

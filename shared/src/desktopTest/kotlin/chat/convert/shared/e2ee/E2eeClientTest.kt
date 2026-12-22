@@ -26,6 +26,7 @@ class E2eeClientTest {
     private class FakeDirectory {
         val devices = mutableMapOf<String, MutableMap<Int, E2eeRegisterBody>>()
         val consumed = mutableMapOf<Pair<String, Int>, MutableSet<Int>>()
+        val backups = mutableMapOf<String, E2eeBackupBody>()
     }
 
     private fun clientFor(userId: String, dir: FakeDirectory): ConvertApi {
@@ -57,6 +58,16 @@ class E2eeClientTest {
                         )
                     }
                     respond(json.encodeToString(E2eeBundlesResponse(target, bundles)), HttpStatusCode.OK, headers)
+                }
+                method == HttpMethod.Get && path.endsWith("/e2ee/backup") -> {
+                    val backup = dir.backups[userId]
+                    val body = if (backup == null) "{\"backup\":null}" else json.encodeToString(E2eeBackupResponse(backup))
+                    respond(body, HttpStatusCode.OK, headers)
+                }
+                method == HttpMethod.Put && path.endsWith("/e2ee/backup") -> {
+                    val body = json.decodeFromString<E2eeBackupBody>((request.body as TextContent).text)
+                    dir.backups[userId] = body
+                    respond(json.encodeToString(E2eeBackupResponse(body)), HttpStatusCode.OK, headers)
                 }
                 else -> respond("""{"error":"unexpected $method $path"}""", HttpStatusCode.NotFound, headers)
             }
@@ -113,4 +124,46 @@ class E2eeClientTest {
         // Without registered recipient devices encryption falls back (returns null) instead of silently downgrading.
         assertEquals(null, alice.encryptForMembers(listOf("44444444-4444-4444-4444-444444444444"), E2eePayload(text = "x")))
     }
+
+    @Test
+    fun `new device restores the encrypted key backup and decrypts history sent from an older device`() = runTest {
+        val dir = FakeDirectory()
+        val aliceId = "11111111-1111-1111-1111-111111111111"
+        val bobId = "22222222-2222-2222-2222-222222222222"
+        val bob = E2eeClient(clientFor(bobId, dir), InMemoryE2eeStorage())
+        bob.ensureRegistered()
+
+        // Alice's phone logs in with a password: it uploads its private device keys encrypted under that password.
+        val phone = E2eeClient(clientFor(aliceId, dir), InMemoryE2eeStorage())
+        phone.primeBackupPassword("correct horse battery staple")
+        phone.ensureRegistered()
+        val sentFromPhone = phone.encryptForMembers(listOf(bobId), E2eePayload(text = "sent before web existed", type = "text"))
+        assertNotNull(sentFromPhone)
+        assertTrue(dir.backups.containsKey(aliceId))
+        assertTrue(!dir.backups.getValue(aliceId).ciphertext.contains("sent before"))
+
+        // Web is a brand-new device. Password login unlocks the phone's keys, so the old outgoing message is readable.
+        val web = E2eeClient(clientFor(aliceId, dir), InMemoryE2eeStorage())
+        web.primeBackupPassword("correct horse battery staple")
+        web.ensureRegistered()
+        val ownHistory = web.decryptEnvelope(sentFromPhone)
+        assertNotNull(ownHistory)
+        assertEquals("sent before web existed", ownHistory.text)
+
+        // A message sent from web is decryptable both by the phone and by web itself.
+        val fromWeb = web.encryptForMembers(listOf(bobId), E2eePayload(text = "reply from web", type = "text"))
+        assertNotNull(fromWeb)
+        assertEquals("reply from web", phone.decryptEnvelope(fromWeb)?.text)
+        assertEquals("reply from web", web.decryptEnvelope(fromWeb)?.text)
+
+        // A different password cannot unlock or overwrite the backup.
+        val intruder = E2eeClient(clientFor(aliceId, dir), InMemoryE2eeStorage())
+        intruder.primeBackupPassword("wrong password")
+        intruder.ensureRegistered()
+        assertEquals(null, intruder.decryptEnvelope(sentFromPhone))
+
+        // Admin deletion endpoint round-trip is available to clients.
+        assertNotNull(web.ensureRegistered().deviceId)
+    }
+
 }

@@ -19,6 +19,7 @@ import chat.convert.backend.db.exec
 import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.uuid
+import chat.convert.backend.mesh.FederationAccountResolution
 import chat.convert.backend.mesh.FederationAck
 import chat.convert.backend.mesh.FederationEnvelope
 import chat.convert.backend.mesh.FederationInboxResponse
@@ -404,6 +405,25 @@ fun Application.module(app: ConvertApp) {
                         ?: throw ServiceException(400, "Некорректный пользователь")
                     call.respond(app.e2ee.bundlesFor(target))
                 }
+                // Server-to-server exact account lookup: tells a peer which trusted home node owns an email/username.
+                // Only the identifier is exchanged; credentials are verified by the owning home server.
+                get("/api/v1/federation/v1/accounts/lookup") {
+                    val headers = call.request.headers
+                    val ok = federation.verifyNodeRequest(
+                        method = "GET",
+                        pathAndQuery = call.request.uri,
+                        nodeId = headers["X-Convert-Node"],
+                        timestamp = headers["X-Convert-Timestamp"],
+                        nonce = headers["X-Convert-Nonce"],
+                        signature = headers["X-Convert-Signature"],
+                        body = ByteArray(0),
+                    )
+                    if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
+                    val identifier = call.request.queryParameters["identifier"]?.trim()?.take(254).orEmpty()
+                    val user = app.users.findByLogin(identifier) ?: throw ServiceException(404, "Аккаунт не найден", "ACCOUNT_NOT_FOUND")
+                    val homeId = app.homeServerId ?: throw ServiceException(404, "Федерация отключена", "FEDERATION_DISABLED")
+                    call.respond(FederationAccountResolution(homeId, federation.federationPublicUser(user)))
+                }
                 // Server-to-server login search: trusted nodes with a fresh Ed25519-signed request.
                 get("/api/v1/federation/v1/users/search") {
                     val headers = call.request.headers
@@ -469,6 +489,7 @@ fun Application.module(app: ConvertApp) {
                 post("/logout") { call.handleLogout(app) }
                 post("/activity") { call.handleActivity(app) }
                 post("/change-password") { call.handleChangePassword(app) }
+                post("/verify-password") { call.handleVerifyPassword(app) }
                 post("/change-email") { call.handleChangeEmail(app) }
                 get("/totp/status") { call.handleTotpStatus(app) }
                 post("/totp/setup") { call.handleTotpSetup(app) }
@@ -730,6 +751,14 @@ private suspend fun ApplicationCall.handleRegister(app: ConvertApp) {
     if (!Regex("^[A-Za-z0-9_.-]{3,32}$").matches(username)) throw ServiceException(400, "Имя пользователя: 3–32 символа, латиница, цифры, _ . -")
     req.displayName?.let { if (it.length > 80) throw ServiceException(400, "Слишком длинное отображаемое имя") }
     app.registrationGuard.verify(clientIp(), req.challenge, req.nonce)
+    if (app.db.readOnly { c -> app.users.usernameExists(c, username) || app.users.emailExists(c, email) }) {
+        throw ServiceException(409, "Пользователь с таким email или именем уже существует", "ALREADY_EXISTS")
+    }
+    // One account works on every federation node: do not create a duplicate on a node that does not own it.
+    val remote = app.federation?.findRemoteAccount(email) ?: app.federation?.findRemoteAccount(username)
+    if (remote != null) {
+        throw ServiceException(409, "Аккаунт с таким email или именем уже существует на другом сервере. Войдите в него.", "ACCOUNT_EXISTS_OTHER_SERVER")
+    }
     val session = try {
         app.auth.signUp(email, req.password, buildJsonObject { put("username", username); put("display_name", req.displayName ?: username) })
     } catch (e: AuthException) {
@@ -758,12 +787,20 @@ private suspend fun ApplicationCall.handleLogin(app: ConvertApp) {
     val req = receive<LoginRequest>()
     val identifier = (req.identifier ?: req.email).trim()
     if (identifier.isBlank() || req.password.isBlank()) throw ServiceException(400, "Укажите email или имя пользователя и пароль")
-    // Login accepts either an email or a username; usernames are resolved to the account email on the server.
-    val email = if (identifier.contains('@')) {
-        identifier.lowercase()
+    // Resolve email or username locally first. If this node does not own the account, discover the
+    // owning home server through the signed federation directory and relay the login request there.
+    val localEmail = app.users.findEmailByIdentifier(identifier)
+    val email: String
+    if (localEmail != null) {
+        email = localEmail
     } else {
-        app.db.readOnly { c -> app.users.findEmailByUsername(c, identifier) }
+        val remote = app.federation?.findRemoteAccount(identifier)
             ?: throw ServiceException(401, "Неверный email, имя пользователя или пароль", "INVALID_CREDENTIALS")
+        val proxy = app.gatewayProxy ?: throw ServiceException(502, "Федеративный вход недоступен", "FEDERATION_DISABLED")
+        val body = appJson.encodeToString(LoginRequest.serializer(), req).toByteArray(Charsets.UTF_8)
+        val (status, bytes) = proxy.relayJsonPost(remote.first.serverId, "auth/login", body)
+        respondText(bytes.decodeToString(), ContentType.Application.Json, HttpStatusCode.fromValue(status))
+        return
     }
     val session = app.auth.signIn(email, req.password)
     val user = app.db.tx { c -> app.users.findOrCreateForAuth(c, session.user.id, session.user.email.ifBlank { email }, null, null, app.config.firstUserAdmin) }
@@ -903,6 +940,19 @@ private suspend fun ApplicationCall.handleResetPassword(app: ConvertApp) {
     if (req.accessToken.isBlank()) throw ServiceException(400, "Отсутствует токен восстановления")
     try { app.auth.updatePassword(req.accessToken, req.newPassword) } catch (e: AuthException) { throw ServiceException(400, "Ссылка восстановления недействительна или истекла", "RESET_FAILED") }
     respond(OkResponse())
+}
+
+// Used by an already signed-in device to confirm the account password before enabling the encrypted
+// cross-device E2EE key backup. The temporary auth session is revoked immediately.
+private suspend fun ApplicationCall.handleVerifyPassword(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<VerifyPasswordRequest>()
+    if (req.password.isBlank()) throw ServiceException(400, "Введите пароль", "PASSWORD_REQUIRED")
+    val email = app.db.readOnly { c -> app.users.findRawById(p.id, c, includeEmail = true)?.email }.orEmpty()
+    if (email.isBlank()) throw ServiceException(400, "Аккаунт не найден", "ACCOUNT_NOT_FOUND")
+    val session = app.auth.signIn(email, req.password)
+    runCatching { app.auth.signOut(session.accessToken) }
+    respond(buildJsonObject { put("valid", true) })
 }
 
 private suspend fun ApplicationCall.handleChangePassword(app: ConvertApp) {

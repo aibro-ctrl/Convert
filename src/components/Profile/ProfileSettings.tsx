@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { changeKeyBackupPassword } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { usersAPI } from '../../utils/api';
@@ -54,6 +55,7 @@ export function ProfileSettings() {
 
     try {
       await usersAPI.changePassword(oldPassword, newPassword);
+      void changeKeyBackupPassword(newPassword);
       toast.success('Пароль успешно изменен');
       setOldPassword('');
       setNewPassword('');

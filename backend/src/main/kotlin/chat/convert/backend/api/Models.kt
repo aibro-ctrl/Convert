@@ -246,6 +246,7 @@ data class HealthDto(val status: String = "ok", val version: String = "2.0.0", v
 @Serializable data class RecoverRequest(val email: String)
 @Serializable data class ResetPasswordRequest(val accessToken: String, val newPassword: String)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
+@Serializable data class VerifyPasswordRequest(val password: String = "")
 @Serializable data class ChangeEmailRequest(val newEmail: String, val password: String)
 @Serializable data class UpdateProfileRequest(
     val displayName: String? = null,

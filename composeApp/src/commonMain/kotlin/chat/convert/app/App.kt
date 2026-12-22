@@ -125,11 +125,13 @@ private fun AppContent(controller: AppController) {
                 MainScreen(controller, state.user)
                 val activeCall by controller.activeCall.collectAsState()
                 val incoming by controller.incomingCalls.collectAsState()
+                val backupPrompt by controller.keyBackupPrompt.collectAsState()
                 val call = activeCall
                 if (call != null) {
                     ActiveCallOverlay(controller, call)
                 } else {
                     incoming.firstOrNull()?.let { IncomingCallDialog(controller, it) }
+                    if (backupPrompt) KeyBackupPasswordDialog(controller)
                 }
             }
         }
@@ -3151,6 +3153,51 @@ private fun SettingSwitch(title: String, checked: Boolean, onChange: (Boolean) -
         Text(title, Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
     }
+}
+
+@Composable
+private fun KeyBackupPasswordDialog(controller: AppController) {
+    var password by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!busy) controller.dismissKeyBackupPrompt() },
+        title = { Text("История на новых устройствах", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Подтвердите пароль аккаунта, чтобы зашифровать ключи этого устройства и открывать свои сообщения в веб-версии и на других устройствах. Пароль не сохраняется и нужен только для шифрования резервной копии.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it; error = null },
+                    label = { Text("Пароль") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && password.isNotBlank(),
+                onClick = {
+                    busy = true
+                    controller.enableKeyBackup(password) { err ->
+                        busy = false
+                        error = err
+                        if (err == null) password = ""
+                    }
+                },
+            ) { Text(if (busy) "Сохранение…" else "Включить") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = { controller.dismissKeyBackupPrompt() }) { Text("Позже") }
+        },
+    )
 }
 
 @Composable

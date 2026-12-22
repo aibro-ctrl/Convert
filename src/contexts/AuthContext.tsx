@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User, authAPI, authStorage } from '../utils/api';
 import { useConnection } from './ConnectionContext';
+import { primeKeyBackupPassword, clearKeyBackupPassword } from '../utils/e2ee';
 
 interface SignUpResult {
   emailConfirmationRequired: boolean;
@@ -93,10 +94,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signin = useCallback(async (identifier: string, password: string, remember = true, totpCode?: string) => {
     const data = await authAPI.signin(identifier.trim(), password, totpCode);
     if (!data.access_token) throw new Error('Не удалось войти. Попробуйте ещё раз.');
+    // Ephemeral in-memory password unlocks/writes the encrypted E2EE device-key backup for this session.
+    primeKeyBackupPassword(password);
     authStorage.setRemembered(remember);
     persistSession(data.access_token, data.refresh_token, data.user);
+    // Re-select the mesh route before the UI starts requests: the account may live on another
+    // federation node, in which case traffic must use /gateway/<homeServerId> from the first call.
+    await reconnectMesh();
     setUser(data.user);
-    void reconnectMesh();
   }, [reconnectMesh]);
 
   const completeQrLogin = useCallback((session: { user: User; access_token: string; refresh_token?: string | null }, remember = true) => {
@@ -111,6 +116,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (data.email_confirmation_required || !data.access_token) {
       return { emailConfirmationRequired: true, user: data.user };
     }
+    primeKeyBackupPassword(password);
     authStorage.setRemembered(remember);
     persistSession(data.access_token, data.refresh_token, data.user);
     setUser(data.user);
@@ -122,6 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Revoke the GoTrue session in the background; local state is cleared immediately.
     authAPI.signout().catch(() => undefined);
     authStorage.clearSession();
+    clearKeyBackupPassword();
     try { sessionStorage.removeItem('session_encryption_key'); } catch { /* ignore */ }
     setUser(null);
     void reconnectMesh();

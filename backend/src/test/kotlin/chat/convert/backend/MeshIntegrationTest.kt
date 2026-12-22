@@ -3,6 +3,7 @@ package chat.convert.backend
 import chat.convert.backend.db.Db
 import chat.convert.backend.db.exec
 import chat.convert.backend.db.query
+import chat.convert.backend.db.queryOne
 import chat.convert.backend.mesh.FederationAck
 import chat.convert.backend.mesh.FederationEnvelope
 import chat.convert.backend.mesh.HealthReport
@@ -356,6 +357,49 @@ class MeshIntegrationTest {
         // Path traversal is rejected before any upstream request.
         val traversal = getAuth("${gateway.baseUrl}/api/v1/gateway/$homeId/auth/%2E%2E/%2E%2E/admin/users", token)
         assertTrue(traversal.statusCode() in setOf(400, 404), "unexpected status ${traversal.statusCode()}: ${traversal.body()}")
+
+        home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
+        Unit
+    }
+
+    @Test
+    fun `account login works through any federation node and resolves the owning home server`() = runBlocking {
+        converge()
+        val home = nodes[0]
+        val other = nodes[1]
+        val homeId = home.app.mesh!!.identity.serverId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val email = "single-$suffix@example.com"
+        val username = "single_$suffix"
+
+        val registered = post("${home.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"$username"}""")
+        assertEquals(201, registered.statusCode(), registered.body())
+
+        // A user who only knows the nearest node signs in there by username; the node discovers the home server.
+        val viaOther = post("${other.baseUrl}/api/v1/auth/login", """{"identifier":"$username","password":"password123"}""")
+        assertEquals(200, viaOther.statusCode(), viaOther.body())
+        val loginJson = meshJson.parseToJsonElement(viaOther.body()).jsonObject
+        assertEquals(homeId, loginJson["homeServerId"]!!.jsonPrimitive.content)
+        val token = loginJson["accessToken"]!!.jsonPrimitive.content
+        assertTrue(token.isNotBlank())
+
+        // The returned session belongs to the home node and works through the regional gateway.
+        val me = getAuth("${other.baseUrl}/api/v1/gateway/$homeId/auth/me", token)
+        assertEquals(200, me.statusCode(), me.body())
+        assertEquals(username, meshJson.parseToJsonElement(me.body()).jsonObject["user"]!!.jsonObject["username"]!!.jsonPrimitive.content)
+
+        // Email login works through a third node too, while a wrong password is rejected by the home server.
+        val viaThird = post("${nodes[2].baseUrl}/api/v1/auth/login", """{"identifier":"$email","password":"password123"}""")
+        assertEquals(200, viaThird.statusCode(), viaThird.body())
+        val wrong = post("${other.baseUrl}/api/v1/auth/login", """{"identifier":"$username","password":"wrong-password"}""")
+        assertTrue(wrong.statusCode() in 400..401, "unexpected status ${wrong.statusCode()}: ${wrong.body()}")
+
+        // Registering the same account on another node must not create a duplicate.
+        val duplicate = post("${other.baseUrl}/api/v1/auth/register", """{"email":"$email","password":"password123","username":"${username}_dup"}""")
+        assertEquals(409, duplicate.statusCode(), duplicate.body())
+        assertTrue(duplicate.body().contains("ACCOUNT_EXISTS_OTHER_SERVER"), duplicate.body())
+        assertTrue(home.db.readOnly { c -> c.queryOne("select count(*) as c from profiles where lower(email) = lower(?)", email) { it.getLong("c") } } == 1L)
+        assertTrue(other.db.readOnly { c -> c.queryOne("select count(*) as c from profiles where lower(email) = lower(?)", email) { it.getLong("c") } } == 0L)
 
         home.db.tx { c -> c.exec("delete from auth.users where email = ?", email) }
         Unit

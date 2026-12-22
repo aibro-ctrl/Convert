@@ -194,6 +194,24 @@ class MeshGatewayProxy(
         return record
     }
 
+    /** Relays a trusted server-side JSON POST (for example login) to a verified home server. */
+    suspend fun relayJsonPost(homeId: String, path: String, body: ByteArray): Pair<Int, ByteArray> = withContext(Dispatchers.IO) {
+        val record = resolveHome(homeId)
+        val target = "${record.baseUrl.trimEnd('/')}/api/v1/${path.trimStart('/')}"
+        val response = try {
+            client.request(target) {
+                method = HttpMethod.Post
+                header(HttpHeaders.ContentType, "application/json")
+                header(HttpHeaders.Accept, "application/json")
+                setBody(body)
+            }
+        } catch (e: Exception) {
+            log.debug("Gateway POST to {} ({}) failed: {}", homeId, target, e.message)
+            throw ServiceException(502, "Домашний сервер недоступен", "GATEWAY_UNAVAILABLE")
+        }
+        response.status.value to response.readBytes()
+    }
+
     suspend fun forward(call: ApplicationCall) = withContext(Dispatchers.IO) {
         val homeId = call.parameters["homeServerId"]?.trim().orEmpty()
         if (homeId.isEmpty()) throw ServiceException(400, "Не указан домашний сервер", "HOME_SERVER_REQUIRED")

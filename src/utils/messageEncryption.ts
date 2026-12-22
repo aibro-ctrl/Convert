@@ -97,7 +97,10 @@ export async function decryptMessageContent(
       return await resolveEncryptedMediaUrls(text);
     }
   } catch { /* fall through to legacy handling */ }
-  if (looksLikeEnvelope) return '[Сообщение зашифровано: ключ этого устройства недоступен]';
+  if (looksLikeEnvelope) {
+    if (!globalThis.crypto?.subtle) return '[Откройте сайт по HTTPS, чтобы расшифровать сообщение]';
+    return '[Сообщение зашифровано: ключ этого устройства недоступен]';
+  }
 
   // Если это URL медиа-файла, возвращаем как есть (не расшифровываем)
   if (isMediaUrl(encryptedContent)) {

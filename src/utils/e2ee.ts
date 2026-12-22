@@ -19,6 +19,9 @@ const LEGACY_STORAGE_KEY = 'convert_e2ee_device_v1';
 const IDB_NAME = 'convert-e2ee';
 const IDB_STORE = 'device';
 const IDB_KEY = 'local-device';
+const IDB_BACKUP_KEY = 'backup-devices';
+const BACKUP_KDF = 'pbkdf2-sha256';
+const BACKUP_ITERATIONS = 210_000;
 const PREKEY_COUNT = 20;
 
 export interface SignedPrekey { keyId: number; publicKey: string; signature: string }
@@ -230,6 +233,124 @@ async function saveDevice(device: StoredDevice): Promise<void> {
   await idbPut(IDB_KEY, device);
 }
 
+// ---- Encrypted cross-device key backup ----
+// Private device keys are merged into an encrypted blob on the home server. The blob is encrypted
+// with AES-GCM using a PBKDF2-SHA256 key derived from the login password (never stored or sent to
+// the server). A new device that logs in with the password can therefore decrypt history which was
+// addressed to older own devices (e.g. messages sent from the phone before the Web session existed).
+let backupPassword: string | null = null;
+let backupSyncedFor: string | null = null;
+let cachedBackupDevices: StoredDevice[] | null = null;
+
+export function primeKeyBackupPassword(password: string): void {
+  backupPassword = password;
+  backupSyncedFor = null;
+}
+
+export function clearKeyBackupPassword(): void {
+  backupPassword = null;
+  backupSyncedFor = null;
+}
+
+async function loadCachedBackupDevices(): Promise<StoredDevice[]> {
+  if (cachedBackupDevices) return cachedBackupDevices;
+  const stored = await idbGet(IDB_BACKUP_KEY);
+  cachedBackupDevices = Array.isArray(stored) ? (stored as StoredDevice[]) : [];
+  return cachedBackupDevices;
+}
+
+async function saveCachedBackupDevices(devices: StoredDevice[]): Promise<void> {
+  cachedBackupDevices = devices;
+  await idbPut(IDB_BACKUP_KEY, devices);
+}
+
+async function deriveBackupKey(password: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: buf(salt), iterations, hash: 'SHA-256' },
+    base,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function encryptBackup(devices: StoredDevice[], password: string): Promise<any> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveBackupKey(password, salt, BACKUP_ITERATIONS);
+  const plain = enc.encode(JSON.stringify(devices));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(plain)));
+  return {
+    ciphertext: b64urlEncode(ct),
+    nonce: b64urlEncode(iv),
+    salt: b64urlEncode(salt),
+    kdf: BACKUP_KDF,
+    iterations: BACKUP_ITERATIONS,
+  };
+}
+
+async function decryptBackup(backup: any, password: string): Promise<StoredDevice[] | null> {
+  try {
+    if (!backup || backup.kdf !== BACKUP_KDF) return null;
+    const key = await deriveBackupKey(password, b64urlDecode(String(backup.salt)), Number(backup.iterations));
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: buf(b64urlDecode(String(backup.nonce))) },
+      key,
+      buf(b64urlDecode(String(backup.ciphertext))),
+    );
+    const parsed = JSON.parse(dec.decode(plain));
+    return Array.isArray(parsed) ? parsed as StoredDevice[] : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function changeKeyBackupPassword(newPassword: string): Promise<void> {
+  if (!backupPassword) return;
+  backupPassword = newPassword;
+  backupSyncedFor = null;
+  const device = await loadDevice();
+  if (device) await syncKeyBackup(device);
+}
+
+async function syncKeyBackup(device: StoredDevice): Promise<void> {
+  const password = backupPassword;
+  if (!password) return;
+  const marker = `${device.deviceId}`;
+  if (backupSyncedFor === marker) return;
+  let existing: any = null;
+  try {
+    const data: any = await request('/e2ee/backup');
+    existing = data?.backup || null;
+  } catch {
+    return; // Offline: keep the server copy untouched and retry on a later call.
+  }
+  let existingDevices: StoredDevice[] = [];
+  if (existing) {
+    const decoded = await decryptBackup(existing, password);
+    // Never overwrite a backup we cannot decrypt (e.g. wrong or rotated password).
+    if (!decoded) return;
+    existingDevices = decoded;
+  }
+  const merged = [...existingDevices.filter((d) => d.deviceId !== device.deviceId), device];
+  await saveCachedBackupDevices(merged);
+  try {
+    await request('/e2ee/backup', { method: 'PUT', body: JSON.stringify(await encryptBackup(merged, password)) });
+    backupSyncedFor = marker;
+  } catch { /* keep local cache; next login/sync retries */ }
+}
+
+async function devicesForDecryption(): Promise<StoredDevice[]> {
+  const result: StoredDevice[] = [];
+  const current = await loadDevice();
+  if (current) result.push(current);
+  for (const old of await loadCachedBackupDevices()) {
+    if (!result.some((d) => d.deviceId === old.deviceId)) result.push(old);
+  }
+  return result;
+}
+
 let registering: Promise<StoredDevice> | null = null;
 
 export async function ensureE2eeRegistered(): Promise<StoredDevice> {
@@ -294,6 +415,7 @@ export async function ensureE2eeRegistered(): Promise<StoredDevice> {
         });
       }
     }
+    if (backupPassword) await syncKeyBackup(device);
     return device;
   })();
   try { return await registering; } finally { registering = null; }
@@ -350,26 +472,28 @@ export async function encryptForMembers(memberIds: string[], payload: E2eePayloa
 
 export async function decryptEnvelope(content: string): Promise<E2eePayload | null> {
   if (!content.startsWith('{') || !content.includes(E2EE_VERSION)) return null;
-  const device = await loadDevice();
+  const devices = await devicesForDecryption();
   const userId = currentUserId();
-  if (!device || !userId) return null;
+  if (devices.length === 0 || !userId) return null;
   let outer: E2eeEnvelope;
   try { outer = JSON.parse(content) as E2eeEnvelope; } catch { return null; }
   if (outer.c !== E2EE_VERSION || !Array.isArray(outer.envelopes)) return null;
-  for (const env of outer.envelopes) {
-    if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
-    try {
-      let ikm = await agree(device.signedPrekeyPrivate, env.epk);
-      if (env.opkId != null) {
-        const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
-        if (!opk) continue;
-        ikm = concat(ikm, await agree(opk.privateKey, env.epk));
-      }
-      const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
-      const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
-      const plain = await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct));
-      return JSON.parse(dec.decode(plain)) as E2eePayload;
-    } catch { /* try next envelope */ }
+  for (const device of devices) {
+    for (const env of outer.envelopes) {
+      if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
+      try {
+        let ikm = await agree(device.signedPrekeyPrivate, env.epk);
+        if (env.opkId != null) {
+          const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
+          if (!opk) continue;
+          ikm = concat(ikm, await agree(opk.privateKey, env.epk));
+        }
+        const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
+        const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
+        const plain = await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct));
+        return JSON.parse(dec.decode(plain)) as E2eePayload;
+      } catch { /* try next envelope/device */ }
+    }
   }
   return null;
 }
@@ -396,23 +520,25 @@ export async function encryptCallKey(participantIds: string[], callKeyB64: strin
 }
 
 export async function decryptCallKey(envelopes: DeviceEnvelope[]): Promise<string | null> {
-  const device = await loadDevice();
+  const devices = await devicesForDecryption();
   const userId = currentUserId();
-  if (!device || !userId) return null;
-  for (const env of envelopes) {
-    if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
-    try {
-      let ikm = await agree(device.signedPrekeyPrivate, env.epk);
-      if (env.opkId != null) {
-        const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
-        if (!opk) continue;
-        ikm = concat(ikm, await agree(opk.privateKey, env.epk));
-      }
-      const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
-      const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
-      const plain = JSON.parse(dec.decode(await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct))));
-      if (plain?.callKey) return String(plain.callKey);
-    } catch { /* next */ }
+  if (devices.length === 0 || !userId) return null;
+  for (const device of devices) {
+    for (const env of envelopes) {
+      if (env.userId !== userId || env.deviceId !== device.deviceId) continue;
+      try {
+        let ikm = await agree(device.signedPrekeyPrivate, env.epk);
+        if (env.opkId != null) {
+          const opk = device.oneTimePrekeys.find((p) => p.keyId === env.opkId);
+          if (!opk) continue;
+          ikm = concat(ikm, await agree(opk.privateKey, env.epk));
+        }
+        const salt = await deriveSalt(env.userId, env.deviceId, env.spkId, env.opkId);
+        const key = await hkdf(ikm, salt, enc.encode(INFO), 32);
+        const plain = JSON.parse(dec.decode(await aesGcmDecrypt(key, b64urlDecode(env.iv), b64urlDecode(env.ct))));
+        if (plain?.callKey) return String(plain.callKey);
+      } catch { /* next */ }
+    }
   }
   return null;
 }

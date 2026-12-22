@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { changeKeyBackupPassword } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
@@ -459,6 +460,7 @@ function SecuritySection() {
     setSaving(true);
     try {
       await usersAPI.changePassword(current, next);
+      void changeKeyBackupPassword(next);
       setCurrent(''); setNext(''); setConfirm('');
       toast.success('Пароль изменён');
     } catch (err: any) {

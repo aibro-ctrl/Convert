@@ -139,6 +139,9 @@ private class StoragePinnedServerStore(private val storage: MeshStorage) : MeshP
     }
 }
 
+private const val BACKUP_DEVICE_KEY = "backup_uploaded_device"
+private const val BACKUP_PROMPT_DISMISSED_KEY = "backup_prompt_dismissed_device"
+
 class AppController(
     val api: ConvertApi,
     private val realtime: RealtimeClient,
@@ -157,6 +160,8 @@ class AppController(
     val totpRequired: StateFlow<Boolean> = _totpRequired.asStateFlow()
     private val _qrLogin = MutableStateFlow(QrLoginState())
     val qrLogin: StateFlow<QrLoginState> = _qrLogin.asStateFlow()
+    private val _keyBackupPrompt = MutableStateFlow(false)
+    val keyBackupPrompt: StateFlow<Boolean> = _keyBackupPrompt.asStateFlow()
     private var qrLoginJob: Job? = null
     private val _serverUrl = MutableStateFlow(api.baseUrl)
     val serverUrl: StateFlow<String> = _serverUrl.asStateFlow()
@@ -540,9 +545,46 @@ class AppController(
         scope.launch { runCatching { connectMeshInternal(false) } }
         scope.launch {
             runCatching { api.registerDevice(PlatformInfo.platform, PlatformInfo.deviceName, PlatformBridge.pushToken()) }
-            runCatching { e2ee.ensureRegistered() }
+            val device = runCatching { e2ee.ensureRegistered() }.getOrNull()
+            if (device != null) {
+                val deviceKey = device.deviceId.toString()
+                if (e2ee.hasBackupPassword()) {
+                    if (runCatching { e2ee.backupCurrentDevice() }.getOrDefault(false)) {
+                        meshStorage.put(BACKUP_DEVICE_KEY, deviceKey)
+                        meshStorage.put(BACKUP_PROMPT_DISMISSED_KEY, "")
+                    } else {
+                        emitError("Не удалось сохранить резервную копию ключей шифрования")
+                    }
+                } else if (meshStorage.get(BACKUP_DEVICE_KEY) != deviceKey && meshStorage.get(BACKUP_PROMPT_DISMISSED_KEY) != deviceKey) {
+                    _keyBackupPrompt.value = true
+                }
+            }
             refreshAll()
         }
+    }
+
+    /** Enables the encrypted key backup on a session restored without a password (no logout required). */
+    fun enableKeyBackup(password: String, onResult: (String?) -> Unit) {
+        scope.launch {
+            if (password.isBlank()) { onResult("Введите пароль"); return@launch }
+            try {
+                api.verifyPassword(password)
+                e2ee.primeBackupPassword(password)
+                val ok = e2ee.backupCurrentDevice()
+                if (!ok) { onResult("Не удалось сохранить резервную копию ключей. Попробуйте ещё раз."); return@launch }
+                e2ee.currentDeviceId()?.let { meshStorage.put(BACKUP_DEVICE_KEY, it.toString()) }
+                _keyBackupPrompt.value = false
+                emitInfo("Доступ к истории на новых устройствах включён")
+                onResult(null)
+            } catch (e: Exception) {
+                onResult(friendlyError(e))
+            }
+        }
+    }
+
+    fun dismissKeyBackupPrompt() {
+        e2ee.currentDeviceId()?.let { meshStorage.put(BACKUP_PROMPT_DISMISSED_KEY, it.toString()) }
+        _keyBackupPrompt.value = false
     }
 
     /** `identifier` may be an email or a username — the backend resolves usernames to the account email. */
@@ -556,6 +598,7 @@ class AppController(
                 runCatching { connectMeshInternal(false) }
                 val result = api.login(email, password, totpCode)
                 _totpRequired.value = false
+                e2ee.primeBackupPassword(password)
                 onLoggedIn(result.user)
             } catch (e: Exception) {
                 val code = (e as? ApiException)?.code
@@ -691,6 +734,7 @@ class AppController(
                 if (result.emailConfirmationRequired) {
                     onEmailConfirmation(email.trim())
                 } else {
+                    e2ee.primeBackupPassword(password)
                     onLoggedIn(result.user)
                 }
             } catch (e: Exception) {
@@ -741,6 +785,8 @@ class AppController(
             pollingJob?.cancel()
             pollingJob = null
             clearSessionState()
+            e2ee.clearBackupPassword()
+            _keyBackupPrompt.value = false
             _auth.value = AuthState.LoggedOut
         }
     }
@@ -1304,6 +1350,7 @@ class AppController(
             try {
                 Validation.password(newPassword)?.let { emitError(it); return@launch }
                 api.changePassword(current, newPassword)
+                e2ee.changeBackupPassword(newPassword)
                 emitInfo("Пароль изменён")
             } catch (e: Exception) {
                 emitError(friendlyError(e))

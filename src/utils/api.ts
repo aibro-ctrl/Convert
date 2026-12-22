@@ -599,6 +599,9 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
 
 async function solveRegistrationChallenge(challenge: string, difficulty: number): Promise<string> {
   if (!challenge || difficulty <= 0) return '0';
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Для регистрации откройте сайт по HTTPS: браузер разрешает криптографию только в защищённом соединении.');
+  }
   const requiredBytes = Math.floor(difficulty / 2);
   const halfNibble = difficulty % 2 === 1;
   const enc = new TextEncoder();

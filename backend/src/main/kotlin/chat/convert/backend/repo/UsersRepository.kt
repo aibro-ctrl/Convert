@@ -98,6 +98,29 @@ class UsersRepository(
     fun findEmailByUsername(conn: Connection, username: String): String? =
         conn.queryOne("select email from profiles where lower(username) = lower(?) and deleted_at is null", username) { it.getString("email") }
 
+    /** Resolves either an email or a username to the local account email (used for cross-node account discovery). */
+    fun findEmailByIdentifier(identifier: String): String? = db.readOnly { c ->
+        val value = identifier.trim()
+        if (value.isEmpty()) return@readOnly null
+        if (value.contains('@')) {
+            c.queryOne("select email from profiles where lower(email) = lower(?) and deleted_at is null limit 1", value) { it.getString("email") }
+        } else {
+            findEmailByUsername(c, value)
+        }
+    }
+
+    /** Resolves an exact username or email to a local profile for signed federation account lookup. */
+    fun findByLogin(identifier: String): UserDto? = db.readOnly { c ->
+        val value = identifier.trim()
+        if (value.isEmpty()) return@readOnly null
+        val row = if (value.contains('@')) {
+            c.queryOne("select $userColumns from profiles where lower(email) = lower(?) and deleted_at is null limit 1", value) { it.toUser(includeEmail = false) }
+        } else {
+            c.queryOne("select $userColumns from profiles where lower(username) = lower(?) and deleted_at is null limit 1", value) { it.toUser(includeEmail = false) }
+        }
+        row?.let { enrich(c, it, null) }
+    }
+
     fun usernameExists(conn: Connection, username: String): Boolean =
         conn.queryOne("select 1 as x from profiles where lower(username) = lower(?)", username) { true } == true
 

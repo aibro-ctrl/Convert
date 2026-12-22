@@ -341,6 +341,7 @@ class ConvertApi(
     suspend fun recover(email: String): SimpleResponse = send(HttpMethod.Post, "/auth/recover", RecoverBody(email.trim()), retryOn401 = false)
     suspend fun resetPassword(accessToken: String, newPassword: String): SimpleResponse = send(HttpMethod.Post, "/auth/reset-password", ResetBody(accessToken, newPassword), retryOn401 = false)
     suspend fun changePassword(currentPassword: String, newPassword: String): SimpleResponse = send(HttpMethod.Post, "/auth/change-password", ChangePasswordBody(currentPassword, newPassword))
+    suspend fun verifyPassword(password: String): SimpleResponse = send(HttpMethod.Post, "/auth/verify-password", mapOf("password" to password))
     suspend fun changeEmail(newEmail: String, password: String): User = send<ChangeEmailBody, UserResponse>(HttpMethod.Post, "/auth/change-email", ChangeEmailBody(newEmail, password)).user
 
     // ---- users ----
@@ -453,6 +454,10 @@ class ConvertApi(
         send(HttpMethod.Post, "/e2ee/devices/$deviceId/prekeys", E2eePrekeysBody(keys))
     suspend fun revokeE2eeDevice(deviceId: Int): SimpleResponse = delete("/e2ee/devices/$deviceId")
     suspend fun e2eeBundles(userId: String): E2eeBundlesResponse = get("/e2ee/users/$userId/bundles")
+    suspend fun e2eeBackupGet(): E2eeBackupBody? = get<E2eeBackupResponse>("/e2ee/backup").backup
+    suspend fun e2eeBackupPut(body: E2eeBackupBody): E2eeBackupBody? =
+        send<E2eeBackupBody, E2eeBackupResponse>(HttpMethod.Put, "/e2ee/backup", body).backup
+    suspend fun e2eeBackupDelete(): SimpleResponse = delete("/e2ee/backup")
     suspend fun e2eeCallKey(callId: String): E2eeCallKeyResponse = post("/calls/$callId/e2ee")
     suspend fun publishE2eeCallKey(callId: String, envelopes: List<E2eeDeviceEnvelope>): JsonObject =
         send(HttpMethod.Put, "/calls/$callId/e2ee", E2eeCallKeyBody(envelopes))
