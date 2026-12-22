@@ -368,6 +368,23 @@ fun Application.module(app: ConvertApp) {
                     if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
                     call.respond(buildJsonObject { put("livekitUrl", app.config.livekitUrl) })
                 }
+                // Server-to-server E2EE prekey bundle fetch: trusted nodes only, signed request.
+                get("/api/v1/federation/v1/e2ee/users/{id}/bundles") {
+                    val headers = call.request.headers
+                    val ok = federation.verifyNodeRequest(
+                        method = "GET",
+                        pathAndQuery = call.request.uri,
+                        nodeId = headers["X-Convert-Node"],
+                        timestamp = headers["X-Convert-Timestamp"],
+                        nonce = headers["X-Convert-Nonce"],
+                        signature = headers["X-Convert-Signature"],
+                        body = ByteArray(0),
+                    )
+                    if (!ok) throw ServiceException(403, "Запрос узла не прошёл проверку", "FEDERATION_AUTH_FAILED")
+                    val target = call.parameters["id"]?.let { runCatching { java.util.UUID.fromString(it) }.getOrNull() }
+                        ?: throw ServiceException(400, "Некорректный пользователь")
+                    call.respond(app.e2ee.bundlesFor(target))
+                }
                 // Server-to-server login search: trusted nodes with a fresh Ed25519-signed request.
                 get("/api/v1/federation/v1/users/search") {
                     val headers = call.request.headers
@@ -1555,9 +1572,28 @@ private suspend fun ApplicationCall.handleE2eeRevoke(app: ConvertApp) {
 }
 
 private suspend fun ApplicationCall.handleE2eeBundles(app: ConvertApp) {
-    auth(app)
+    val p = auth(app)
     val target = parameters["id"]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "Некорректный пользователь")
-    respond(app.e2ee.bundlesFor(target))
+    // Local users are served directly. For a remote peer in a federated direct chat, transparently
+    // proxy the signed bundle request to the peer's home node so clients can encrypt cross-node.
+    val localProfile = app.users.findById(target, p.id)
+    if (localProfile != null) {
+        respond(app.e2ee.bundlesFor(target))
+        return
+    }
+    val peerServerId = app.db.readOnly { c ->
+        c.queryOne(
+            "select peer_server_id from federated_conversations where peer_user_id = ? and deleted_at is null limit 1",
+            target.toString(),
+        ) { it.getString("peer_server_id") }
+    }
+    val federation = app.federation
+    val record = peerServerId?.let { app.mesh?.store?.get(it)?.record }
+    if (federation == null || record == null || !record.verify() || app.mesh?.isTrusted(record) != true) {
+        respond(chat.convert.backend.repo.E2eeBundlesResponse(target.toString(), emptyList()))
+        return
+    }
+    respond(federation.fetchE2eeBundles(record, target.toString()))
 }
 
 private suspend fun ApplicationCall.handleE2eeHistory(app: ConvertApp) {

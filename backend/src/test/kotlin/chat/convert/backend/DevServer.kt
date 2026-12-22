@@ -32,8 +32,8 @@ object DevServer {
         val dataSource = postgres.postgresDatabase
         dataSource.connection.use { c ->
             c.createStatement().use { st ->
-                st.execute("create role anon nologin")
-                st.execute("create role authenticated nologin")
+                st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end \$\$")
+                st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; end \$\$")
                 st.execute("create schema if not exists auth")
                 st.execute("create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())")
                 st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
@@ -68,12 +68,17 @@ object DevServer {
             meshIdentityFile = java.nio.file.Paths.get(System.getenv("MESH_IDENTITY_FILE") ?: "var/mesh/node-identity.json").toAbsolutePath(),
         )
         val db = Db.connect(config)
-        val fakeAuth = FakeAuthGateway()
-        fakeAuth.onUserCreated = { id, email ->
-            db.tx { c -> c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, email) }
+        val auth: chat.convert.backend.auth.AuthGateway = if (System.getenv("DEV_PERSIST_AUTH")?.lowercase() in setOf("1", "true", "yes")) {
+            PersistentTestAuthGateway(db, System.getenv("DEV_SEED_USERS") ?: "")
+        } else {
+            val fakeAuth = FakeAuthGateway()
+            fakeAuth.onUserCreated = { id, email ->
+                db.tx { c -> c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do update set email = excluded.email", id, email) }
+            }
+            fakeAuth.onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
+            fakeAuth
         }
-        fakeAuth.onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
-        val app = ConvertApp(config, db, fakeAuth, LocalFileStorage(uploadDir))
+        val app = ConvertApp(config, db, auth, LocalFileStorage(uploadDir))
         val discovery = chat.convert.backend.LanDiscovery.start(
             port, advertisedBase, config.meshName, app.mesh?.identity?.serverId ?: "dev-node",
         )

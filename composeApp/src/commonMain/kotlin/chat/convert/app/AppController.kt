@@ -679,8 +679,8 @@ class AppController(
     }
 
     private suspend fun encryptForConversation(conversation: Conversation, content: String, type: String): String {
-        // Public channels and federated direct chats (no cross-node key exchange yet) keep compatible mode.
-        if (conversation.type == "public" || conversation.federated || type == "poll") return content
+        // Public channels and polls keep compatible mode; private chats including federated use E2EE.
+        if (conversation.type == "public" || type == "poll") return content
         val members = conversation.memberIds.ifEmpty { conversation.members.map { it.userId } }
         if (members.isEmpty()) throw IllegalStateException("Не удалось определить участников чата для шифрования")
         return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
@@ -766,7 +766,7 @@ class AppController(
                     else -> "file"
                 }
                 val members = conv.memberIds.ifEmpty { conv.members.map { it.userId } }
-                val requireE2ee = conv.type != "public" && !conv.federated
+                val requireE2ee = conv.type != "public"
                 val useE2ee = requireE2ee && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
                 if (requireE2ee && !useE2ee) {
                     emitError("Не удалось зашифровать вложение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.")

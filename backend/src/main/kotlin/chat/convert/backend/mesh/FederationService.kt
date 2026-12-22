@@ -6,6 +6,7 @@ import chat.convert.backend.db.instantOrNull
 import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.strOrNull
+import chat.convert.backend.repo.E2eeBundlesResponse
 import chat.convert.backend.repo.ServiceException
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
@@ -423,6 +424,30 @@ class FederationService(
             log.debug("Federation user search at {} failed: {}", record.serverId, e.message)
             emptyList()
         }
+    }
+
+    /** Signed server-to-server fetch of a user's public E2EE prekey bundles from their home node. */
+    suspend fun fetchE2eeBundles(record: ServerRecord, userId: String): E2eeBundlesResponse {
+        val path = "/api/v1/federation/v1/e2ee/users/${userId.encodeURLParameter()}/bundles"
+        val timestamp = Instant.now().toString()
+        val nonce = UUID.randomUUID().toString()
+        val signature = MeshProtocol.b64(mesh.identity.sign(nodeRequestSigningPayload("GET", path, timestamp, nonce, ByteArray(0))))
+        val response = try {
+            http.get("${record.baseUrl.trimEnd('/')}$path") {
+                header("X-Convert-Node", mesh.identity.serverId)
+                header("X-Convert-Timestamp", timestamp)
+                header("X-Convert-Nonce", nonce)
+                header("X-Convert-Signature", signature)
+                header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+            }
+        } catch (e: Exception) {
+            log.debug("Federation E2EE bundle fetch at {} failed: {}", record.serverId, e.message)
+            throw ServiceException(502, "Домашний сервер пользователя недоступен", "FEDERATION_UNAVAILABLE")
+        }
+        val text = response.bodyAsText()
+        if (!response.status.isSuccess()) throw ServiceException(502, "Домашний сервер отклонил запрос ключей", "FEDERATION_REQUEST_FAILED")
+        return runCatching { meshJson.decodeFromString<E2eeBundlesResponse>(text) }.getOrNull()
+            ?: throw ServiceException(502, "Некорректный ответ каталога ключей", "FEDERATION_BAD_RESPONSE")
     }
 
     fun outbox(limit: Int = 200): List<FederationOutboxDto> = db.readOnly { c ->
