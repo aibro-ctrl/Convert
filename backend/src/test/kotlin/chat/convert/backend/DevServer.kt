@@ -17,7 +17,18 @@ object DevServer {
     @JvmStatic
     fun main(args: Array<String>) {
         val port = (System.getenv("DEV_SERVER_PORT") ?: "8080").toInt()
-        val postgres = EmbeddedPostgres.builder().start()
+        val persistentDataDir = System.getenv("DEV_DATA_DIR")?.takeIf { it.isNotBlank() }
+        val postgresBuilder = EmbeddedPostgres.builder()
+            .setServerConfig("shared_buffers", System.getenv("DEV_PG_SHARED_BUFFERS") ?: "32MB")
+            .setServerConfig("max_connections", "40")
+            .setServerConfig("work_mem", "2MB")
+            .setServerConfig("maintenance_work_mem", "16MB")
+        if (persistentDataDir != null) {
+            val dir = java.nio.file.Paths.get(persistentDataDir).toAbsolutePath()
+            Files.createDirectories(dir)
+            postgresBuilder.setDataDirectory(dir.toFile()).setCleanDataDirectory(false)
+        }
+        val postgres = postgresBuilder.start()
         val dataSource = postgres.postgresDatabase
         dataSource.connection.use { c ->
             c.createStatement().use { st ->
@@ -28,7 +39,11 @@ object DevServer {
                 st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
             }
         }
-        val uploadDir = Files.createTempDirectory("convert-dev-uploads")
+        val uploadDir = System.getenv("DEV_UPLOAD_DIR")?.takeIf { it.isNotBlank() }?.let {
+            java.nio.file.Paths.get(it).toAbsolutePath().also { path -> Files.createDirectories(path) }
+        } ?: if (persistentDataDir != null) {
+            java.nio.file.Paths.get(persistentDataDir).toAbsolutePath().resolveSibling("uploads").also { Files.createDirectories(it) }
+        } else Files.createTempDirectory("convert-dev-uploads")
         val advertisedBase = System.getenv("DEV_PUBLIC_URL") ?: chat.convert.backend.LanDiscovery.localBaseUrl(port, "")
         val config = AppConfig(
             port = port,
@@ -44,7 +59,7 @@ object DevServer {
             livekitUrl = System.getenv("LIVEKIT_URL") ?: "ws://localhost:7880",
             livekitApiKey = System.getenv("LIVEKIT_API_KEY") ?: "devkey",
             livekitApiSecret = System.getenv("LIVEKIT_API_SECRET") ?: "dev-secret-change-me-at-least-32-characters",
-            corsOrigins = listOf("http://localhost:3000", "http://localhost:5173"),
+            corsOrigins = (System.getenv("CORS_ORIGINS") ?: "http://localhost:3000,http://localhost:5173").split(',').map { it.trim() }.filter { it.isNotEmpty() },
             migrateOnStart = true,
             meshName = System.getenv("MESH_NAME") ?: "Convert Dev Node",
             meshRegion = System.getenv("MESH_REGION") ?: "local",

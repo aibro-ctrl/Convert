@@ -73,6 +73,16 @@ tasks.register<JavaExec>("devServer") {
     workingDir = projectDir
 }
 
+tasks.register<Sync>("installDevDist") {
+    group = "application"
+    description = "Copies main/test classes and runtime jars for running DevServer on a test host"
+    dependsOn("testClasses")
+    into(layout.buildDirectory.dir("install/devdist"))
+    from(sourceSets["main"].output) { into("classes") }
+    from(sourceSets["test"].output) { into("test-classes") }
+    from(files(configurations.testRuntimeClasspath).filter { it.isFile && it.name.endsWith(".jar") }) { into("lib") }
+}
+
 tasks.register<Copy>("copyMigrations") {
     from("../supabase/migrations")
     into("src/main/resources/db/migration")
