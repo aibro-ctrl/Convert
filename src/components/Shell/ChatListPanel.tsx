@@ -695,8 +695,12 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
     if (!name) { toast.error('Введите название группы'); return; }
     setCreating(true);
     try {
-      const res = await roomsAPI.createGroup(name, selected.map((u) => u.id));
-      toast.success('Группа создана');
+      const localIds = selected.filter((u) => !u.remote).map((u) => u.id);
+      const remoteAddresses = selected.filter((u) => u.remote && u.address).map((u) => u.address as string);
+      const res = remoteAddresses.length > 0
+        ? await roomsAPI.createFederatedGroup(name, localIds, remoteAddresses)
+        : await roomsAPI.createGroup(name, localIds);
+      toast.success(remoteAddresses.length > 0 ? 'Федеративная группа создана' : 'Группа создана');
       onCreated(res.room);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось создать группу');
@@ -745,7 +749,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
             {hits.map((hit) => {
               const picked = selected.some((s) => s.id === hit.id);
               return (
-                <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : (!hit.remote && setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit]))}>
+                <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit])}>
                   <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} online={hit.status === 'online'} />
                   <div className="cv-chat-item__body">
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>

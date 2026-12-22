@@ -13,6 +13,7 @@ import { Room, DirectMessage, roomsAPI } from './utils/api';
 import { showInAppNotification } from './utils/inAppNotify';
 import { ensureE2eeRegistered } from './utils/e2ee';
 import { validateAndCleanToken } from './utils/tokenUtils';
+import { startRealtime, stopRealtime } from './utils/realtime';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
 import { ContactsPanel } from './components/Shell/ContactsPanel';
 import { NotificationsList } from './components/Shell/NotificationsList';
@@ -140,6 +141,23 @@ function MainApp() {
       setConvLoading(false);
     }
   }, [user, notifyIncoming]);
+
+  // Live WebSocket events make new messages appear immediately; REST polling remains a fallback.
+  useEffect(() => {
+    if (!user) { stopRealtime(); return; }
+    startRealtime();
+    const onRealtime = (event: Event) => {
+      const data = (event as CustomEvent).detail;
+      if (data?.type === 'message.created' || data?.type === 'conversation.created' || data?.type === 'conversation.updated' || data?.type === 'conversation.deleted') {
+        void refreshConversations(true);
+      }
+    };
+    window.addEventListener('convert:realtime', onRealtime);
+    return () => {
+      window.removeEventListener('convert:realtime', onRealtime);
+      stopRealtime();
+    };
+  }, [user?.id, refreshConversations]);
 
   // Reset state when the signed-in account changes.
   useEffect(() => {

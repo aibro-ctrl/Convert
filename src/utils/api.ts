@@ -37,6 +37,13 @@ export function getHomeServerId(): string | null {
   return authStorage.get('home_server_id');
 }
 
+/** WebSocket URL for live realtime events (reuses gateway-proxy mode when active). */
+export function getRealtimeWsUrl(): string | null {
+  if (!authStorage.get('access_token')) return null;
+  const base = apiBase().replace(/^http:/, 'ws:').replace(/^https:/, 'wss:');
+  return `${base}/ws`;
+}
+
 function rememberHomeServer(homeServerId: unknown): void {
   if (typeof homeServerId === 'string' && homeServerId.trim()) authStorage.set('home_server_id', homeServerId.trim());
 }
@@ -935,8 +942,8 @@ export const roomsAPI = {
 
   leave: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/leave`, { method: 'POST' }),
 
-  invite: (roomId: string, userId: string) =>
-    request(`/conversations/${encodeURIComponent(roomId)}/members`, jsonBody({ userIds: [userId] })),
+  invite: (roomId: string, userId: string, address?: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/members`, jsonBody({ userIds: [userId], addresses: address ? [address] : [] })),
 
   pinMessage: async (roomId: string, messageId: string) => {
     const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
@@ -952,6 +959,13 @@ export const roomsAPI = {
 
   createFederated: async (address: string) => {
     const data: any = await request('/conversations/federated', jsonBody({ address }));
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
+    const room = legacyRoom(data.conversation, me);
+    return { ...room, room, roomId: room.id } as any;
+  },
+
+  createFederatedGroup: async (name: string, memberIds: string[], memberAddresses: string[], description?: string) => {
+    const data: any = await request('/conversations/federated', jsonBody({ type: 'group', name, memberIds, memberAddresses, description }));
     const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
     const room = legacyRoom(data.conversation, me);
     return { ...room, room, roomId: room.id } as any;

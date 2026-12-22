@@ -751,7 +751,7 @@ class AppController(
         pollingJob?.cancel()
         pollingJob = scope.launch {
             while (isActive) {
-                delay(6000)
+                delay(2500)
                 if (_auth.value is AuthState.LoggedIn) {
                     runCatching { refreshConversations(silent = true) }
                     runCatching { refreshIncomingCalls() }
@@ -1062,11 +1062,15 @@ class AppController(
         }
     }
 
-    fun createGroup(name: String, memberIds: List<String>, onDone: () -> Unit) {
+    fun createGroup(name: String, memberIds: List<String>, memberAddresses: List<String> = emptyList(), onDone: () -> Unit = {}) {
         Validation.groupName(name)?.let { emitError(it); return }
         scope.launch {
             try {
-                val conv = api.createConversation("group", name = name.trim(), memberIds = memberIds)
+                val conv = if (memberAddresses.isNotEmpty()) {
+                    api.createFederatedGroup(name.trim(), null, memberIds, memberAddresses)
+                } else {
+                    api.createConversation("group", name = name.trim(), memberIds = memberIds)
+                }
                 upsertConversation(conv)
                 onDone()
                 openConversation(conv)
@@ -1089,10 +1093,10 @@ class AppController(
         }
     }
 
-    fun addMember(conversation: Conversation, userId: String) {
+    fun addMember(conversation: Conversation, userId: String, address: String? = null) {
         scope.launch {
             try {
-                val updated = api.addMembers(conversation.id, listOf(userId))
+                val updated = api.addMembers(conversation.id, listOf(userId), listOfNotNull(address?.takeIf { it.isNotBlank() }))
                 upsertConversation(updated)
                 if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
             } catch (e: Exception) {

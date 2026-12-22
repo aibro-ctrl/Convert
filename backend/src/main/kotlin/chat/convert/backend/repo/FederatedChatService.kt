@@ -1,10 +1,13 @@
 package chat.convert.backend.federation
 
+import chat.convert.backend.api.AddMembersRequest
 import chat.convert.backend.api.AttachmentDto
 import chat.convert.backend.api.ConversationDto
+import chat.convert.backend.api.MemberDto
 import chat.convert.backend.api.MessageDto
 import chat.convert.backend.api.MessagesPageDto
 import chat.convert.backend.api.SendMessageRequest
+import chat.convert.backend.api.UpdateConversationRequest
 import chat.convert.backend.api.UserDto
 import chat.convert.backend.db.Db
 import chat.convert.backend.db.exec
@@ -21,6 +24,8 @@ import chat.convert.backend.mesh.meshJson
 import chat.convert.backend.repo.ServiceException
 import chat.convert.backend.repo.UsersRepository
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import org.slf4j.LoggerFactory
 import java.sql.Connection
@@ -28,20 +33,62 @@ import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
 
-@Serializable data class FederatedStartRequest(val address: String)
+@Serializable data class FederatedStartRequest(
+    val address: String = "",
+    val type: String = "direct",
+    val name: String? = null,
+    val description: String? = null,
+    val memberIds: List<String> = emptyList(),
+    val memberAddresses: List<String> = emptyList(),
+)
+
+@Serializable data class FederatedGroupMember(
+    val userId: String,
+    val username: String,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val homeServerId: String,
+    val address: String,
+    val role: String = "member",
+)
+
 @Serializable internal data class DirectInitPayload(
     val threadId: String, val fromAddress: String, val fromUserId: String, val fromUsername: String,
     val fromDisplayName: String? = null, val fromAvatarUrl: String? = null, val toUsername: String, val toUserId: String? = null,
 )
+
 @Serializable internal data class DirectMessagePayload(
     val threadId: String, val messageId: String, val clientId: String, val senderAddress: String, val senderId: String,
     val senderUsername: String, val senderDisplayName: String? = null, val senderAvatarUrl: String? = null,
     val content: String, val type: String = "text", val replyToId: String? = null, val createdAt: String,
+    val attachments: List<AttachmentDto> = emptyList(),
 )
+
+@Serializable internal data class GroupSyncPayload(
+    val threadId: String, val name: String, val description: String? = null, val avatarUrl: String? = null,
+    val ownerId: String, val ownerAddress: String, val members: List<FederatedGroupMember>,
+    val createdAt: String, val version: Int = 1,
+)
+
+@Serializable internal data class GroupMessagePayload(
+    val threadId: String, val messageId: String, val clientId: String, val senderAddress: String, val senderId: String,
+    val senderUsername: String, val senderDisplayName: String? = null, val senderAvatarUrl: String? = null,
+    val content: String, val type: String = "text", val replyToId: String? = null, val createdAt: String,
+    val attachments: List<AttachmentDto> = emptyList(),
+)
+
 data class FederatedConversationRow(
     val id: UUID, val threadId: UUID, val ownerUserId: UUID, val peerServerId: String, val peerUserId: String?,
     val peerUsername: String, val peerDisplayName: String?, val peerAvatarUrl: String?, val peerAddress: String,
     val createdAt: Instant, val updatedAt: Instant, val lastMessageAt: Instant, val lastReadAt: Instant?,
+    val conversationType: String = "direct",
+    val groupName: String? = null,
+    val groupDescription: String? = null,
+    val groupAvatarUrl: String? = null,
+    val groupOwnerId: String? = null,
+    val groupOwnerAddress: String? = null,
+    val groupVersion: Int = 1,
+    val membersJson: String = "[]",
 )
 
 class FederatedChatService(
@@ -49,14 +96,25 @@ class FederatedChatService(
     private val users: UsersRepository,
     private val federation: FederationService,
     private val mesh: MeshService,
+    /** Builds short-lived signed media URLs for attachment metadata copied into federated messages. */
+    private val attachmentUrlBuilder: (bucket: String, path: String) -> String? = { _, _ -> null },
 ) {
     private val log = LoggerFactory.getLogger("FederatedChat")
     var onConversationCreated: (suspend (UUID, ConversationDto) -> Unit)? = null
+    var onConversationDeleted: (suspend (UUID, String) -> Unit)? = null
     var onMessageCreated: (suspend (UUID, MessageDto) -> Unit)? = null
     var onOutboxSuggested: (() -> Unit)? = null
 
+    private val localServerId: String get() = mesh.identity.serverId
+    private val attachmentListSerializer = ListSerializer(AttachmentDto.serializer())
+
     fun get(conversationId: UUID, ownerId: UUID): ConversationDto? = db.readOnly { c ->
         rowById(c, conversationId, ownerId)?.let { toConversation(c, it) }
+    }
+
+    fun getByThread(threadId: UUID, ownerId: UUID): ConversationDto? = db.readOnly { c ->
+        c.queryOne("select * from federated_conversations where thread_id = ? and owner_user_id = ? and deleted_at is null", threadId, ownerId) { it.toRow() }
+            ?.let { toConversation(c, it) }
     }
 
     fun list(ownerId: UUID): List<ConversationDto> = db.readOnly { c ->
@@ -64,35 +122,268 @@ class FederatedChatService(
             .map { toConversation(c, it) }
     }
 
+    private fun localMember(user: UserDto): FederatedGroupMember = FederatedGroupMember(
+        userId = user.id, username = user.username, displayName = user.displayName, avatarUrl = user.avatarUrl,
+        homeServerId = localServerId, address = "${user.username}@$localServerId", role = "member",
+    )
+
+    private fun rememberKnownUsers(members: List<FederatedGroupMember>) {
+        val remote = members.filter { it.homeServerId.isNotBlank() && it.homeServerId != localServerId }
+        if (remote.isEmpty()) return
+        db.tx { c ->
+            for (m in remote) {
+                val uid = runCatching { UUID.fromString(m.userId) }.getOrNull() ?: continue
+                c.exec(
+                    """insert into federated_known_users (user_id, username, display_name, avatar_url, home_server_id, address, updated_at)
+                       values (?, ?, ?, ?, ?, ?, now())
+                       on conflict (user_id) do update set username = excluded.username, display_name = excluded.display_name,
+                         avatar_url = excluded.avatar_url, home_server_id = excluded.home_server_id, address = excluded.address, updated_at = now()""",
+                    uid, m.username, m.displayName, m.avatarUrl, m.homeServerId, m.address,
+                )
+            }
+        }
+    }
+
+    private suspend fun buildGroupMembers(owner: UserDto, memberIds: List<String>, memberAddresses: List<String>): List<FederatedGroupMember> {
+        val result = LinkedHashMap<String, FederatedGroupMember>()
+        val ownerMember = localMember(owner).copy(role = "owner")
+        result[ownerMember.homeServerId + ":" + ownerMember.username.lowercase()] = ownerMember
+        for (rawId in memberIds) {
+            val id = runCatching { UUID.fromString(rawId.trim()) }.getOrNull() ?: continue
+            if (id.toString() == owner.id) continue
+            val user = users.findById(id, UUID.fromString(owner.id)) ?: continue
+            val member = localMember(user)
+            result[member.homeServerId + ":" + member.username.lowercase()] = member
+        }
+        for (raw in memberAddresses) {
+            val address = raw.trim().removePrefix("@")
+            if (address.isEmpty()) continue
+            val resolved = federation.resolveUserAddress(address)
+            // A local address resolves to this same node; treat it as a local member.
+            if (resolved.homeServerId == localServerId) {
+                val local = users.findByUsername(UsersRepository.sanitizeUsername(resolved.user.username)) ?: continue
+                if (local.id == owner.id) continue
+                val member = localMember(local)
+                result[member.homeServerId + ":" + member.username.lowercase()] = member
+            } else {
+                val member = FederatedGroupMember(
+                    userId = resolved.user.id, username = resolved.user.username, displayName = resolved.user.displayName,
+                    avatarUrl = resolved.user.avatarUrl, homeServerId = resolved.homeServerId,
+                    address = "${resolved.user.username}@${resolved.homeServerId}", role = "member",
+                )
+                result[member.homeServerId + ":" + member.username.lowercase()] = member
+            }
+        }
+        rememberKnownUsers(result.values.toList())
+        return result.values.toList()
+    }
+
     suspend fun startConversation(owner: UserDto, rawAddress: String): ConversationDto {
         val address = rawAddress.trim().removePrefix("@")
         if (address.isEmpty()) throw ServiceException(400, "Укажите адрес пользователя в формате username@server", "ADDRESS_REQUIRED")
         val resolved = federation.resolveUserAddress(address)
-        if (resolved.homeServerId == mesh.identity.serverId) throw ServiceException(400, "Пользователь на этом же сервере — создайте обычный чат", "FEDERATED_LOCAL_USER")
+        if (resolved.homeServerId == localServerId) throw ServiceException(400, "Пользователь на этом же сервере — создайте обычный чат", "FEDERATED_LOCAL_USER")
         val ownerId = UUID.fromString(owner.id)
         val existing = db.readOnly { c ->
-            c.queryOne("select * from federated_conversations where owner_user_id = ? and lower(peer_address) = lower(?) and deleted_at is null", ownerId, resolved.address) { it.toRow() }
+            c.queryOne(
+                "select * from federated_conversations where owner_user_id = ? and conversation_type = 'direct' and lower(peer_address) = lower(?) and deleted_at is null",
+                ownerId, resolved.address,
+            ) { it.toRow() }
         }
         if (existing != null) return db.readOnly { c -> toConversation(c, existing) }!!
 
-        val localAddress = "@${owner.username}@${mesh.identity.serverId}"
+        rememberKnownUsers(listOf(FederatedGroupMember(resolved.user.id, resolved.user.username, resolved.user.displayName, resolved.user.avatarUrl, resolved.homeServerId, "@${resolved.user.username}@${resolved.homeServerId}")))
+        val localAddress = "@${owner.username}@$localServerId"
         val convId = UUID.randomUUID()
         val threadId = UUID.randomUUID()
         val now = Instant.now()
         db.tx { c ->
             c.exec(
                 """insert into federated_conversations
-                   (id, thread_id, owner_user_id, peer_server_id, peer_user_id, peer_username, peer_display_name, peer_avatar_url, peer_address, created_at, updated_at, last_message_at, last_read_at)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   (id, thread_id, owner_user_id, peer_server_id, peer_user_id, peer_username, peer_display_name, peer_avatar_url, peer_address, created_at, updated_at, last_message_at, last_read_at, conversation_type)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'direct')""",
                 convId, threadId, ownerId, resolved.homeServerId, resolved.user.id, resolved.user.username,
                 resolved.user.displayName, resolved.user.avatarUrl, resolved.address, now, now, now, now,
             )
         }
         val payload = DirectInitPayload(threadId.toString(), localAddress, owner.id, owner.username, owner.displayName, owner.avatarUrl, resolved.user.username, resolved.user.id)
-        federation.enqueue(resolved.homeServerId, "direct.init", meshJson.encodeToJsonElement(payload).let { it as kotlinx.serialization.json.JsonObject })
+        federation.enqueue(resolved.homeServerId, "direct.init", meshJson.encodeToJsonElement(payload).let { it as JsonObject })
         onOutboxSuggested?.invoke()
         return db.readOnly { c -> toConversation(c, rowById(c, convId, ownerId)!!) }!!
     }
+
+    suspend fun startGroup(owner: UserDto, req: FederatedStartRequest): ConversationDto {
+        val name = req.name?.trim().orEmpty()
+        if (name.isEmpty() || name.length > 100) throw ServiceException(400, "Укажите название группы (до 100 символов)", "GROUP_NAME_REQUIRED")
+        val members = buildGroupMembers(owner, req.memberIds, req.memberAddresses)
+        val threadId = UUID.randomUUID()
+        val now = Instant.now()
+        val ownerId = UUID.fromString(owner.id)
+        val payload = GroupSyncPayload(
+            threadId = threadId.toString(), name = name, description = req.description?.trim()?.take(500),
+            ownerId = owner.id, ownerAddress = "${owner.username}@$localServerId",
+            members = members, createdAt = now.toString(), version = 1,
+        )
+        val localMembers = db.tx { c ->
+            ensureGroupProjection(c, threadId, payload, now, ownerId)
+            val locals = localMembersOf(c, members)
+            for (m in locals) ensureGroupProjection(c, threadId, payload, now, m)
+            locals
+        }
+        val payloadJson = meshJson.encodeToJsonElement(payload).let { it as JsonObject }
+        for (dest in remoteGroupsDestinations(members)) federation.enqueue(dest, "group.init", payloadJson)
+        onOutboxSuggested?.invoke()
+        notifyGroupProjections(threadId, payload, excludeOwner = ownerId)
+        return db.readOnly { c ->
+            val projectionId = findProjectionId(c, threadId, ownerId) ?: throw ServiceException(500, "Не удалось создать группу")
+            toConversation(c, rowById(c, projectionId, ownerId) ?: throw ServiceException(500, "Не удалось создать группу"))
+        }
+    }
+
+    private suspend fun notifyGroupProjections(threadId: UUID, payload: GroupSyncPayload, excludeOwner: UUID? = null) {
+        val localMembers = db.readOnly { c -> localMembersOf(c, payload.members) }
+        for (m in localMembers) {
+            if (m == excludeOwner) continue
+            val conv = db.readOnly { c -> findProjectionId(c, threadId, m)?.let { id -> rowById(c, id, m)?.let { toConversation(c, it) } } } ?: continue
+            onConversationCreated?.invoke(m, conv)
+        }
+    }
+
+    private fun findProjectionId(c: Connection, threadId: UUID, ownerId: UUID): UUID? =
+        c.queryOne("select id from federated_conversations where thread_id = ? and owner_user_id = ?", threadId, ownerId) { it.uuid("id") }
+
+    private fun localMembersOf(c: Connection, members: List<FederatedGroupMember>): List<UUID> =
+        members.mapNotNull { m ->
+            val id = runCatching { UUID.fromString(m.userId) }.getOrNull() ?: return@mapNotNull null
+            if (c.queryOne("select 1 as x from profiles where id = ? and deleted_at is null", id) { true } == true) id else null
+        }
+
+    private fun ensureGroupProjection(c: Connection, threadId: UUID, payload: GroupSyncPayload, createdAt: Instant, ownerId: UUID) {
+        val membersJson = meshJson.encodeToString(ListSerializer(FederatedGroupMember.serializer()), payload.members)
+        val ownerMember = payload.members.firstOrNull { it.userId == payload.ownerId }
+        val existingId = c.queryOne("select id from federated_conversations where thread_id = ? and owner_user_id = ?", threadId, ownerId) { it.uuid("id") }
+        if (existingId != null) {
+            c.exec(
+                """update federated_conversations set conversation_type = 'group', group_name = ?, group_description = ?, group_avatar_url = ?,
+                       group_owner_id = ?, group_owner_address = ?, group_version = ?, members_json = ?::jsonb,
+                       peer_server_id = '', peer_username = ?, peer_display_name = ?, peer_avatar_url = ?, peer_address = ?,
+                       updated_at = now(), deleted_at = null
+                   where id = ?""",
+                payload.name, payload.description, payload.avatarUrl, payload.ownerId, payload.ownerAddress, payload.version, membersJson,
+                payload.name, payload.name, payload.avatarUrl, "group:$threadId", existingId,
+            )
+        } else {
+            c.exec(
+                """insert into federated_conversations
+                   (id, thread_id, owner_user_id, peer_server_id, peer_user_id, peer_username, peer_display_name, peer_avatar_url, peer_address,
+                    created_at, updated_at, last_message_at, last_read_at, conversation_type,
+                    group_name, group_description, group_avatar_url, group_owner_id, group_owner_address, group_version, members_json)
+                   values (?, ?, ?, '', null, ?, ?, ?, ?, ?, ?, ?, now(), 'group', ?, ?, ?, ?, ?, ?, ?::jsonb)""",
+                UUID.randomUUID(), threadId, ownerId, payload.name, payload.name, payload.avatarUrl, "group:$threadId",
+                createdAt, Instant.now(), createdAt,
+                payload.name, payload.description, payload.avatarUrl, payload.ownerId, payload.ownerAddress, payload.version, membersJson,
+            )
+        }
+    }
+
+    private fun groupMembers(row: FederatedConversationRow): List<FederatedGroupMember> =
+        runCatching { meshJson.decodeFromString(ListSerializer(FederatedGroupMember.serializer()), row.membersJson) }.getOrDefault(emptyList())
+
+    private fun remoteGroupsDestinations(members: List<FederatedGroupMember>): List<String> =
+        members.mapNotNull { it.homeServerId }.filter { it.isNotBlank() && it != localServerId }.distinct()
+
+    private fun applyGroupUpdateLocally(threadId: UUID, payload: GroupSyncPayload) {
+        val created = Instant.parse(payload.createdAt).let { runCatching { it }.getOrDefault(Instant.now()) }
+        db.tx { c ->
+            val localIds = localMembersOf(c, payload.members)
+            for (ownerId in localIds) ensureGroupProjection(c, threadId, payload, created, ownerId)
+            // Remove local projections for users no longer in the group.
+            val existing = c.query("select id, owner_user_id from federated_conversations where thread_id = ?", threadId) { it.uuid("id") to it.uuid("owner_user_id") }
+            for ((id, ownerId) in existing) {
+                if (ownerId !in localIds) c.exec("update federated_conversations set deleted_at = now() where id = ?", id)
+            }
+        }
+    }
+
+    suspend fun updateGroup(actor: UserDto, conversationId: UUID, req: UpdateConversationRequest): ConversationDto {
+        val actorId = UUID.fromString(actor.id)
+        val row = db.readOnly { c -> rowById(c, conversationId, actorId) } ?: throw ServiceException(404, "Федеративный чат не найден")
+        if (row.conversationType != "group") throw ServiceException(400, "Это не федеративная группа")
+        val members = groupMembers(row)
+        val actorMember = members.firstOrNull { it.userId == actor.id } ?: throw ServiceException(403, "Нет доступа")
+        if (actorMember.role !in setOf("owner", "admin", "moderator")) throw ServiceException(403, "Недостаточно прав")
+        req.name?.let { if (it.isBlank() || it.length > 100) throw ServiceException(400, "Некорректное название") }
+        val updated = GroupSyncPayload(
+            threadId = row.threadId.toString(), name = req.name?.trim() ?: row.groupName ?: row.peerUsername,
+            description = req.description?.trim()?.take(500) ?: row.groupDescription,
+            avatarUrl = req.avatarUrl ?: row.groupAvatarUrl, ownerId = row.groupOwnerId ?: actor.id,
+            ownerAddress = row.groupOwnerAddress ?: "${actor.username}@$localServerId", members = members,
+            createdAt = row.createdAt.toString(), version = row.groupVersion + 1,
+        )
+        applyGroupUpdateLocally(row.threadId, updated)
+        for (dest in remoteGroupsDestinations(members)) federation.enqueue(dest, "group.update", meshJson.encodeToJsonElement(updated).let { it as JsonObject })
+        onOutboxSuggested?.invoke()
+        notifyGroupProjections(row.threadId, updated, excludeOwner = actorId)
+        return db.readOnly { c -> rowById(c, conversationId, actorId)?.let { toConversation(c, it) } } ?: throw ServiceException(500, "Не удалось обновить группу")
+    }
+
+    suspend fun addMembers(actor: UserDto, conversationId: UUID, req: AddMembersRequest): ConversationDto {
+        val actorId = UUID.fromString(actor.id)
+        val row = db.readOnly { c -> rowById(c, conversationId, actorId) } ?: throw ServiceException(404, "Федеративный чат не найден")
+        if (row.conversationType != "group") throw ServiceException(400, "Это не федеративная группа")
+        val current = groupMembers(row).toMutableList()
+        val actorMember = current.firstOrNull { it.userId == actor.id } ?: throw ServiceException(403, "Нет доступа")
+        if (actorMember.role !in setOf("owner", "admin", "moderator")) throw ServiceException(403, "Недостаточно прав")
+        val additions = buildGroupMembers(actor, req.userIds, req.addresses)
+        val existingKeys = current.map { it.homeServerId + ":" + it.username.lowercase() }.toSet()
+        val newOnes = additions.filter { (it.homeServerId + ":" + it.username.lowercase()) !in existingKeys && it.userId != actor.id }
+        if (newOnes.isEmpty()) return db.readOnly { c -> toConversation(c, row) }!!
+        current.addAll(newOnes)
+        val payload = GroupSyncPayload(
+            threadId = row.threadId.toString(), name = row.groupName ?: row.peerUsername, description = row.groupDescription,
+            avatarUrl = row.groupAvatarUrl, ownerId = row.groupOwnerId ?: actor.id,
+            ownerAddress = row.groupOwnerAddress ?: "${actor.username}@$localServerId", members = current,
+            createdAt = row.createdAt.toString(), version = row.groupVersion + 1,
+        )
+        val allDestinations = remoteGroupsDestinations(current)
+        applyGroupUpdateLocally(row.threadId, payload)
+        for (dest in allDestinations) federation.enqueue(dest, "group.update", meshJson.encodeToJsonElement(payload).let { it as JsonObject })
+        onOutboxSuggested?.invoke()
+        notifyGroupProjections(row.threadId, payload)
+        return db.readOnly { c -> rowById(c, conversationId, actorId)?.let { toConversation(c, it) } } ?: throw ServiceException(500, "Не удалось добавить участников")
+    }
+
+    suspend fun removeMember(actor: UserDto, conversationId: UUID, targetUserId: String): ConversationDto? {
+        val actorId = UUID.fromString(actor.id)
+        val row = db.readOnly { c -> rowById(c, conversationId, actorId) } ?: throw ServiceException(404, "Федеративный чат не найден")
+        if (row.conversationType != "group") throw ServiceException(400, "Это не федеративная группа")
+        val current = groupMembers(row)
+        val actorMember = current.firstOrNull { it.userId == actor.id } ?: throw ServiceException(403, "Нет доступа")
+        val target = current.firstOrNull { it.userId == targetUserId || it.username.equals(targetUserId, true) } ?: throw ServiceException(404, "Участник не найден")
+        if (target.userId == actor.id) {
+            // Leaving a group is always allowed; the owner can leave only when another member remains.
+            if (target.role == "owner" && current.size > 1) throw ServiceException(403, "Владелец не может выйти, пока в группе есть участники")
+        } else if (actorMember.role !in setOf("owner", "admin", "moderator")) {
+            throw ServiceException(403, "Недостаточно прав")
+        }
+        if (target.role == "owner" && target.userId != actor.id) throw ServiceException(403, "Нельзя удалить владельца")
+        val remaining = current.filterNot { it.userId == target.userId }
+        val payload = GroupSyncPayload(
+            threadId = row.threadId.toString(), name = row.groupName ?: row.peerUsername, description = row.groupDescription,
+            avatarUrl = row.groupAvatarUrl, ownerId = row.ownerIdString(), ownerAddress = row.groupOwnerAddress ?: "${actor.username}@$localServerId",
+            members = remaining, createdAt = row.createdAt.toString(), version = row.groupVersion + 1,
+        )
+        val destinations = (remoteGroupsDestinations(current) + remoteGroupsDestinations(remaining)).distinct()
+        applyGroupUpdateLocally(row.threadId, payload)
+        val targetId = runCatching { UUID.fromString(target.userId) }.getOrNull()
+        if (targetId != null && targetId.toString() == actor.id) return null
+        for (dest in destinations) federation.enqueue(dest, "group.update", meshJson.encodeToJsonElement(payload).let { it as JsonObject })
+        onOutboxSuggested?.invoke()
+        notifyGroupProjections(row.threadId, payload, excludeOwner = actorId)
+        return db.readOnly { c -> rowById(c, conversationId, actorId)?.let { toConversation(c, it) } }
+    }
+
+    private fun FederatedConversationRow.ownerIdString(): String = groupOwnerId ?: ""
 
     suspend fun sendMessage(owner: UserDto, conversationId: UUID, req: SendMessageRequest): MessageDto {
         val ownerId = UUID.fromString(owner.id)
@@ -100,20 +391,68 @@ class FederatedChatService(
         val content = req.content.trim()
         if (req.type !in setOf("text", "audio", "video", "video_note", "voice", "image", "file")) throw ServiceException(400, "Недопустимый тип сообщения")
         if (content.length > 8000) throw ServiceException(400, "Сообщение слишком длинное")
-        if (content.isEmpty()) throw ServiceException(400, "Пустое сообщение")
+        val attachmentIds = req.attachmentIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }.distinct()
+        if (attachmentIds.size != req.attachmentIds.distinct().size) throw ServiceException(400, "Некорректное вложение")
+        if (content.isEmpty() && attachmentIds.isEmpty()) throw ServiceException(400, "Пустое сообщение")
         val clientId = req.clientId?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: UUID.randomUUID()
         val replyTo = req.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         val now = Instant.now()
+
+        if (row.conversationType == "group") {
+            val members = groupMembers(row)
+            if (members.none { it.userId == owner.id }) throw ServiceException(403, "Нет доступа к группе")
+            val attachments = db.tx { c -> loadAttachments(c, attachmentIds, ownerId) }
+            val attachmentsJson = meshJson.encodeToString(attachmentListSerializer, attachments)
+            val messageId = UUID.randomUUID()
+            var insertedNew = false
+            db.tx { c ->
+                val existing = c.queryOne("select id from federated_messages where thread_id = ? and owner_user_id = ? and client_id = ?", row.threadId, ownerId, clientId) { it.uuid("id") }
+                if (existing != null) return@tx
+                val projections = c.query("select * from federated_conversations where thread_id = ? and conversation_type = 'group' and deleted_at is null", row.threadId) { it.toRow() }
+                for (proj in projections) {
+                    if (members.none { it.userId == proj.ownerUserId.toString() }) continue
+                    val targetMessageId = if (proj.ownerUserId == ownerId) messageId else UUID.randomUUID()
+                    try {
+                        c.exec(
+                            """insert into federated_messages
+                               (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, attachments, created_at)
+                               values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)""",
+                            targetMessageId, row.threadId, proj.ownerUserId, if (proj.ownerUserId == ownerId) clientId else UUID.randomUUID(),
+                            owner.id, owner.username, owner.displayName, owner.avatarUrl, content, req.type, replyTo,
+                            (req.metadata ?: JsonObject(emptyMap())).toString(), attachmentsJson, now,
+                        )
+                        c.exec("update federated_conversations set updated_at = ?, last_message_at = ? where id = ?", now, now, proj.id)
+                        if (proj.ownerUserId == ownerId) insertedNew = true
+                    } catch (e: Exception) { log.debug("Local group fanout skipped: {}", e.message) }
+                }
+            }
+            val stored = db.readOnly { c ->
+                c.queryOne("select * from federated_messages where thread_id = ? and owner_user_id = ? and client_id = ?", row.threadId, ownerId, clientId) { it.toMessage(row.id) }
+            } ?: throw ServiceException(500, "Не удалось сохранить сообщение")
+            if (!insertedNew) return stored
+            val payload = GroupMessagePayload(
+                row.threadId.toString(), messageId.toString(), clientId.toString(), "${owner.username}@$localServerId",
+                owner.id, owner.username, owner.displayName, owner.avatarUrl, content, req.type, replyTo?.toString(), now.toString(), attachments,
+            )
+            val payloadJson = meshJson.encodeToJsonElement(payload).let { it as JsonObject }
+            for (dest in remoteGroupsDestinations(members)) federation.enqueue(dest, "group.message", payloadJson)
+            onOutboxSuggested?.invoke()
+            return stored
+        }
+
+        // Direct federated chat.
+        val attachments = db.tx { c -> loadAttachments(c, attachmentIds, ownerId) }
+        val attachmentsJson = meshJson.encodeToString(attachmentListSerializer, attachments)
         val messageId = UUID.randomUUID()
         db.tx { c ->
             val existing = c.queryOne("select id from federated_messages where thread_id = ? and owner_user_id = ? and client_id = ?", row.threadId, ownerId, clientId) { it.uuid("id") }
             if (existing != null) return@tx
             c.exec(
                 """insert into federated_messages
-                   (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, created_at)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?)""",
+                   (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, attachments, created_at)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?)""",
                 messageId, row.threadId, ownerId, clientId, owner.id, owner.username, owner.displayName, owner.avatarUrl, content, req.type, replyTo,
-                (req.metadata ?: kotlinx.serialization.json.JsonObject(emptyMap())).toString(), now,
+                (req.metadata ?: JsonObject(emptyMap())).toString(), attachmentsJson, now,
             )
             c.exec("update federated_conversations set updated_at = ?, last_message_at = ? where id = ?", now, now, conversationId)
         }
@@ -122,12 +461,35 @@ class FederatedChatService(
         } ?: throw ServiceException(500, "Не удалось сохранить сообщение")
         if (stored.id != messageId.toString()) return stored
         val payload = DirectMessagePayload(
-            row.threadId.toString(), messageId.toString(), clientId.toString(), "@${owner.username}@${mesh.identity.serverId}",
-            owner.id, owner.username, owner.displayName, owner.avatarUrl, content, req.type, replyTo?.toString(), now.toString(),
+            row.threadId.toString(), messageId.toString(), clientId.toString(), "@${owner.username}@$localServerId",
+            owner.id, owner.username, owner.displayName, owner.avatarUrl, content, req.type, replyTo?.toString(), now.toString(), attachments,
         )
-        federation.enqueue(row.peerServerId, "direct.message", meshJson.encodeToJsonElement(payload).let { it as kotlinx.serialization.json.JsonObject })
+        federation.enqueue(row.peerServerId, "direct.message", meshJson.encodeToJsonElement(payload).let { it as JsonObject })
         onOutboxSuggested?.invoke()
         return stored
+    }
+
+    private fun loadAttachments(c: Connection, ids: List<UUID>, uploaderId: UUID): List<AttachmentDto> {
+        if (ids.isEmpty()) return emptyList()
+        val result = ArrayList<AttachmentDto>(ids.size)
+        for (id in ids) {
+            val dto = c.queryOne(
+                "select * from message_attachments where id = ? and uploader_id = ? and message_id is null",
+                id, uploaderId,
+            ) { rs ->
+                val meta = rs.strOrNull("metadata")?.let { runCatching { meshJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+                AttachmentDto(
+                    id = rs.uuid("id").toString(), fileName = rs.getString("file_name"), contentType = rs.getString("content_type"),
+                    sizeBytes = rs.getLong("size_bytes"), url = attachmentUrlBuilder(rs.getString("bucket"), rs.getString("object_path")),
+                    width = meta?.get("width")?.let { runCatching { meshJson.decodeFromString<Int>(it.toString()) }.getOrNull() },
+                    height = meta?.get("height")?.let { runCatching { meshJson.decodeFromString<Int>(it.toString()) }.getOrNull() },
+                    durationMs = meta?.get("durationMs")?.let { runCatching { meshJson.decodeFromString<Long>(it.toString()) }.getOrNull() },
+                    metadata = meta,
+                )
+            } ?: throw ServiceException(400, "Вложение не найдено или уже прикреплено")
+            result.add(dto)
+        }
+        return result
     }
 
     fun messages(ownerId: UUID, conversationId: UUID, before: UUID?, limit: Int): MessagesPageDto = db.readOnly { c ->
@@ -164,6 +526,8 @@ class FederatedChatService(
         when (envelope.kind) {
             "direct.init" -> processInit(envelope)
             "direct.message" -> processMessage(envelope)
+            "group.init", "group.update" -> processGroupSync(envelope)
+            "group.message" -> processGroupMessage(envelope)
             else -> return
         }
     }
@@ -171,6 +535,7 @@ class FederatedChatService(
     private suspend fun processInit(envelope: FederationEnvelope) {
         val payload = runCatching { meshJson.decodeFromJsonElement(DirectInitPayload.serializer(), envelope.payload) }.getOrNull() ?: run { log.warn("direct.init decode failed {}", envelope.payload); return }
         val target = users.findByUsername(UsersRepository.sanitizeUsername(payload.toUsername)) ?: return
+        rememberKnownUsers(listOf(FederatedGroupMember(payload.fromUserId, payload.fromUsername, payload.fromDisplayName, payload.fromAvatarUrl, envelope.sourceServerId, payload.fromAddress)))
         val targetId = UUID.fromString(target.id)
         val threadId = runCatching { UUID.fromString(payload.threadId) }.getOrNull() ?: return
         val existing = db.readOnly { c -> c.queryOne("select * from federated_conversations where owner_user_id = ? and thread_id = ?", targetId, threadId) { it.toRow() } }
@@ -180,9 +545,8 @@ class FederatedChatService(
         db.tx { c ->
             c.exec(
                 """insert into federated_conversations
-                   (id, thread_id, owner_user_id, peer_server_id, peer_user_id, peer_username, peer_display_name, peer_avatar_url, peer_address, created_at, updated_at, last_message_at, last_read_at)
-                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   on conflict (owner_user_id, peer_address) do nothing""",
+                   (id, thread_id, owner_user_id, peer_server_id, peer_user_id, peer_username, peer_display_name, peer_avatar_url, peer_address, created_at, updated_at, last_message_at, last_read_at, conversation_type)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'direct')""",
                 convId, threadId, targetId, envelope.sourceServerId, payload.fromUserId, payload.fromUsername,
                 payload.fromDisplayName, payload.fromAvatarUrl, payload.fromAddress, now, now, now, now,
             )
@@ -196,22 +560,25 @@ class FederatedChatService(
         val threadId = runCatching { UUID.fromString(payload.threadId) }.getOrNull() ?: return
         val clientId = runCatching { UUID.fromString(payload.clientId) }.getOrNull() ?: return
         val messageId = runCatching { UUID.fromString(payload.messageId) }.getOrNull() ?: UUID.randomUUID()
+        rememberKnownUsers(listOf(FederatedGroupMember(payload.senderId, payload.senderUsername, payload.senderDisplayName, payload.senderAvatarUrl, envelope.sourceServerId, payload.senderAddress)))
         val row = db.readOnly { c ->
-            c.queryOne("select * from federated_conversations where thread_id = ? and peer_address = ? and deleted_at is null", threadId, payload.senderAddress) { it.toRow() }
-                ?: c.queryOne("select * from federated_conversations where thread_id = ? and peer_server_id = ? and deleted_at is null", threadId, envelope.sourceServerId) { it.toRow() }
+            c.queryOne("select * from federated_conversations where thread_id = ? and conversation_type = 'direct' and peer_address = ? and deleted_at is null", threadId, payload.senderAddress) { it.toRow() }
+                ?: c.queryOne("select * from federated_conversations where thread_id = ? and conversation_type = 'direct' and peer_server_id = ? and deleted_at is null", threadId, envelope.sourceServerId) { it.toRow() }
+                ?: c.queryOne("select * from federated_conversations where thread_id = ?", threadId) { it.toRow() }
         } ?: return
         val created = runCatching { Instant.parse(payload.createdAt) }.getOrNull() ?: Instant.now()
+        val attachmentsJson = meshJson.encodeToString(attachmentListSerializer, payload.attachments)
         val inserted = db.tx { c ->
             val existing = c.queryOne("select id from federated_messages where thread_id = ? and owner_user_id = ? and id = ?", row.threadId, row.ownerUserId, messageId) { it.uuid("id") }
             if (existing != null) return@tx false
             try {
                 c.exec(
                     """insert into federated_messages
-                       (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, created_at)
-                       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, ?)""",
+                       (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, attachments, created_at)
+                       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, ?::jsonb, ?)""",
                     messageId, row.threadId, row.ownerUserId, clientId, payload.senderId, payload.senderUsername, payload.senderDisplayName,
                     payload.senderAvatarUrl, payload.content.take(8000), payload.type.take(32),
-                    payload.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() }, created,
+                    payload.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() }, attachmentsJson, created,
                 )
                 c.exec("update federated_conversations set updated_at = now(), last_message_at = greatest(last_message_at, ?) where id = ?", created, row.id)
                 true
@@ -225,6 +592,68 @@ class FederatedChatService(
         onMessageCreated?.invoke(row.ownerUserId, message)
     }
 
+    private suspend fun processGroupSync(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(GroupSyncPayload.serializer(), envelope.payload) }.getOrNull()
+            ?: run { log.warn("group sync decode failed"); return }
+        val threadId = runCatching { UUID.fromString(payload.threadId) }.getOrNull() ?: return
+        rememberKnownUsers(payload.members)
+        val localMembers = db.readOnly { c -> localMembersOf(c, payload.members) }
+        if (localMembers.isEmpty()) return
+        val existing = db.readOnly { c ->
+            c.query("select id, owner_user_id from federated_conversations where thread_id = ? and conversation_type = 'group'", threadId) { it.uuid("id") to it.uuid("owner_user_id") }
+        }
+        val existingRows = existing.map { it.second }
+        applyGroupUpdateLocally(threadId, payload)
+        for (memberId in localMembers) {
+            val conv = db.readOnly { c -> findProjectionId(c, threadId, memberId)?.let { id -> rowById(c, id, memberId)?.let { toConversation(c, it) } } } ?: continue
+            onConversationCreated?.invoke(memberId, conv)
+        }
+        for ((convId, ownerId) in existing.filter { it.second !in localMembers }) {
+            onConversationDeleted?.invoke(ownerId, convId.toString())
+        }
+    }
+
+    private suspend fun processGroupMessage(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(GroupMessagePayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val threadId = runCatching { UUID.fromString(payload.threadId) }.getOrNull() ?: return
+        val clientId = runCatching { UUID.fromString(payload.clientId) }.getOrNull() ?: return
+        val messageId = runCatching { UUID.fromString(payload.messageId) }.getOrNull() ?: UUID.randomUUID()
+        val rows = db.readOnly { c ->
+            c.query("select * from federated_conversations where thread_id = ? and conversation_type = 'group' and deleted_at is null", threadId) { it.toRow() }
+        }
+        if (rows.isEmpty()) return
+        rememberKnownUsers(listOf(FederatedGroupMember(payload.senderId, payload.senderUsername, payload.senderDisplayName, payload.senderAvatarUrl, envelope.sourceServerId, payload.senderAddress)))
+        val created = runCatching { Instant.parse(payload.createdAt) }.getOrNull() ?: Instant.now()
+        val attachmentsJson = meshJson.encodeToString(attachmentListSerializer, payload.attachments)
+        val insertedFor = mutableListOf<Pair<UUID, UUID>>() // (ownerId, messageId)
+        db.tx { c ->
+            for (row in rows) {
+                val members = groupMembers(row)
+                if (members.none { it.userId == payload.senderId || it.address == payload.senderAddress }) continue
+                val already = c.queryOne("select id from federated_messages where thread_id = ? and owner_user_id = ? and (client_id = ? or id = ?)", row.threadId, row.ownerUserId, clientId, messageId) { it.uuid("id") }
+                if (already != null) continue
+                val targetId = if (insertedFor.isEmpty()) messageId else UUID.randomUUID()
+                try {
+                    c.exec(
+                        """insert into federated_messages
+                           (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, reply_to_id, metadata, attachments, created_at)
+                           values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}'::jsonb, ?::jsonb, ?)""",
+                        targetId, row.threadId, row.ownerUserId, clientId, payload.senderId, payload.senderUsername, payload.senderDisplayName,
+                        payload.senderAvatarUrl, payload.content.take(8000), payload.type.take(32),
+                        payload.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() }, attachmentsJson, created,
+                    )
+                    c.exec("update federated_conversations set updated_at = now(), last_message_at = greatest(last_message_at, ?) where id = ?", created, row.id)
+                    insertedFor.add(row.ownerUserId to targetId)
+                } catch (e: Exception) { log.debug("Group message insert skipped: {}", e.message) }
+            }
+        }
+        for ((ownerId, id) in insertedFor) {
+            val row = rows.firstOrNull { it.ownerUserId == ownerId } ?: continue
+            val message = db.readOnly { c -> c.queryOne("select * from federated_messages where id = ?", id) { it.toMessage(row.id) } } ?: continue
+            onMessageCreated?.invoke(ownerId, message)
+        }
+    }
+
     private fun rowById(c: Connection, conversationId: UUID, ownerId: UUID): FederatedConversationRow? =
         c.queryOne("select * from federated_conversations where id = ? and owner_user_id = ? and deleted_at is null", conversationId, ownerId) { it.toRow() }
 
@@ -234,6 +663,23 @@ class FederatedChatService(
             "select count(*) as c from federated_messages where thread_id = ? and owner_user_id = ? and sender_id <> ? and deleted_at is null and created_at > coalesce(?, '-infinity'::timestamptz)",
             row.threadId, row.ownerUserId, row.ownerUserId.toString(), row.lastReadAt,
         ) { it.getInt("c") } ?: 0
+        if (row.conversationType == "group") {
+            val members = groupMembers(row)
+            val memberDtos = members.map { m ->
+                MemberDto(
+                    userId = m.userId, username = m.username, displayName = m.displayName, avatarUrl = m.avatarUrl,
+                    role = m.role, joinedAt = row.createdAt.toString(), isOnline = false,
+                )
+            }
+            return ConversationDto(
+                id = row.id.toString(), type = "group", name = row.groupName ?: row.peerUsername,
+                description = row.groupDescription, avatarUrl = row.groupAvatarUrl, createdBy = row.groupOwnerId,
+                createdAt = row.createdAt.toString(), updatedAt = row.updatedAt.toString(),
+                lastMessageAt = row.lastMessageAt.toString(), lastMessage = last, unreadCount = unread,
+                members = memberDtos, memberIds = memberDtos.map { it.userId },
+                lastReadAt = row.lastReadAt?.toString(), joined = true, federated = true,
+            )
+        }
         val peerId = row.peerUserId ?: "${row.peerUsername}@${row.peerServerId}"
         val peer = UserDto(
             id = peerId, email = null, username = row.peerUsername, displayName = row.peerDisplayName,
@@ -253,13 +699,23 @@ class FederatedChatService(
         uuid("id"), uuid("thread_id"), uuid("owner_user_id"), getString("peer_server_id"), strOrNull("peer_user_id"),
         getString("peer_username"), strOrNull("peer_display_name"), strOrNull("peer_avatar_url"), getString("peer_address"),
         instant("created_at"), instant("updated_at"), instant("last_message_at"), instantOrNull("last_read_at"),
+        conversationType = strOrNull("conversation_type") ?: "direct",
+        groupName = strOrNull("group_name"), groupDescription = strOrNull("group_description"),
+        groupAvatarUrl = strOrNull("group_avatar_url"), groupOwnerId = strOrNull("group_owner_id"),
+        groupOwnerAddress = strOrNull("group_owner_address"), groupVersion = getInt("group_version"),
+        membersJson = strOrNull("members_json") ?: "[]",
     )
 
-    private fun ResultSet.toMessage(conversationId: UUID): MessageDto = MessageDto(
-        id = uuid("id").toString(), conversationId = conversationId.toString(), senderId = getString("sender_id"),
-        senderUsername = strOrNull("sender_username"), senderDisplayName = strOrNull("sender_display_name"),
-        senderAvatarUrl = strOrNull("sender_avatar_url"), content = getString("content"), type = getString("type") ?: "text",
-        replyToId = strOrNull("reply_to_id"), attachments = emptyList<AttachmentDto>(), createdAt = instant("created_at").toString(),
-        clientId = strOrNull("client_id"),
-    )
+    private fun ResultSet.toMessage(conversationId: UUID): MessageDto {
+        val attachments = strOrNull("attachments")?.let { raw ->
+            runCatching { meshJson.decodeFromString(attachmentListSerializer, raw) }.getOrNull()
+        }.orEmpty()
+        return MessageDto(
+            id = uuid("id").toString(), conversationId = conversationId.toString(), senderId = getString("sender_id"),
+            senderUsername = strOrNull("sender_username"), senderDisplayName = strOrNull("sender_display_name"),
+            senderAvatarUrl = strOrNull("sender_avatar_url"), content = getString("content"), type = getString("type") ?: "text",
+            replyToId = strOrNull("reply_to_id"), attachments = attachments, createdAt = instant("created_at").toString(),
+            clientId = strOrNull("client_id"),
+        )
+    }
 }

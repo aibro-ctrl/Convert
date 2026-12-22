@@ -22,6 +22,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -190,7 +193,7 @@ class FederationService(
     fun start(scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
         while (isActive) {
             runCatching { processOutboxOnce() }.onFailure { error -> log.warn("Federation outbox failed: {}", error.message) }
-            delay(5_000)
+            delay(1_000)
         }
     }
 
@@ -224,49 +227,54 @@ class FederationService(
         return outboxItem(envelope.envelopeId) ?: throw ServiceException(500, "Не удалось поставить конверт в очередь")
     }
 
-    /** Processes due outbox items. `force` ignores retry backoff (used by tests and manual admin flush). */
+    /** Processes due outbox items concurrently so a slow/unreachable peer never delays other peers. */
     fun processOutboxOnce(force: Boolean = false): Int = kotlinx.coroutines.runBlocking {
         val due = db.readOnly { c ->
             c.query(
                 """select envelope_id, destination_server_id, envelope_json, attempts from federation_outbox
-                   where delivered_at is null and (next_attempt_at <= now() or ?) order by id limit 20""",
+                   where delivered_at is null and (next_attempt_at <= now() or ?) order by id limit 50""",
                 force,
             ) { Quad(it.getString("envelope_id"), it.getString("destination_server_id"), it.getString("envelope_json"), it.getInt("attempts")) }
         }
-        var delivered = 0
-        for (item in due) {
-            val envelope = runCatching { meshJson.decodeFromString<FederationEnvelope>(item.envelopeJson) }.getOrNull()
-            if (envelope == null) {
-                markFailed(item.envelopeId, item.attempts, "Stored envelope is corrupted")
-                continue
-            }
-            val destination = mesh.store.get(item.destinationServerId)?.record
-            if (destination == null || !destination.verify() || !mesh.isTrusted(destination)) {
-                markFailed(item.envelopeId, item.attempts, "Destination is not in the verified directory")
-                continue
-            }
-            val ok = try {
-                val response = http.post("${destination.baseUrl.trimEnd('/')}/api/v1/federation/v1/envelope") {
-                    contentType(ContentType.Application.Json)
-                    setBody(meshJson.encodeToString(envelope))
-                }
-                val text = response.bodyAsText()
-                val ack = runCatching { meshJson.decodeFromString<FederationAck>(text) }.getOrNull()
-                response.status.isSuccess() && ack?.accepted == true
-            } catch (e: Exception) {
-                log.debug("Federation delivery to {} failed: {}", destination.serverId, e.message)
-                false
-            }
-            if (ok) {
-                db.tx { c ->
-                    c.exec("update federation_outbox set delivered_at = now(), attempts = attempts + 1, last_error = null where envelope_id = ? and delivered_at is null", item.envelopeId)
-                }
-                delivered++
-            } else {
-                markFailed(item.envelopeId, item.attempts, "Delivery failed or rejected")
-            }
+        if (due.isEmpty()) return@runBlocking 0
+        coroutineScope {
+            due.map { item ->
+                async(Dispatchers.IO) { deliverOutboxItem(item) }
+            }.awaitAll().count { it }
         }
-        delivered
+    }
+
+    private suspend fun deliverOutboxItem(item: Quad): Boolean {
+        val envelope = runCatching { meshJson.decodeFromString<FederationEnvelope>(item.envelopeJson) }.getOrNull()
+        if (envelope == null) {
+            markFailed(item.envelopeId, item.attempts, "Stored envelope is corrupted")
+            return false
+        }
+        val destination = mesh.store.get(item.destinationServerId)?.record
+        if (destination == null || !destination.verify() || !mesh.isTrusted(destination)) {
+            markFailed(item.envelopeId, item.attempts, "Destination is not in the verified directory")
+            return false
+        }
+        val ok = try {
+            val response = http.post("${destination.baseUrl.trimEnd('/')}/api/v1/federation/v1/envelope") {
+                contentType(ContentType.Application.Json)
+                setBody(meshJson.encodeToString(envelope))
+            }
+            val text = response.bodyAsText()
+            val ack = runCatching { meshJson.decodeFromString<FederationAck>(text) }.getOrNull()
+            response.status.isSuccess() && ack?.accepted == true
+        } catch (e: Exception) {
+            log.debug("Federation delivery to {} failed: {}", destination.serverId, e.message)
+            false
+        }
+        if (ok) {
+            db.tx { c ->
+                c.exec("update federation_outbox set delivered_at = now(), attempts = attempts + 1, last_error = null where envelope_id = ? and delivered_at is null", item.envelopeId)
+            }
+            return true
+        }
+        markFailed(item.envelopeId, item.attempts, "Delivery failed or rejected")
+        return false
     }
 
     private fun markFailed(envelopeId: String, attempts: Int, error: String) {

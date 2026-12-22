@@ -64,7 +64,7 @@ import kotlinx.serialization.json.put
 )
 @Serializable private data class CreateConversationBody(val type: String, val name: String? = null, val description: String? = null, val memberId: String? = null, val memberIds: List<String> = emptyList())
 @Serializable private data class UpdateConversationBody(val name: String? = null, val description: String? = null, val avatarUrl: String? = null)
-@Serializable private data class AddMembersBody(val userIds: List<String>)
+@Serializable private data class AddMembersBody(val userIds: List<String>, val addresses: List<String> = emptyList())
 @Serializable private data class UpdateRoleBody(val role: String)
 @Serializable private data class MemberRoleBody(val role: String)
 @Serializable private data class ReadBody(val messageId: String? = null)
@@ -89,7 +89,14 @@ import kotlinx.serialization.json.put
 @Serializable private data class BanBody(val hours: Int? = null, val reason: String? = null)
 @Serializable private data class MuteUserBody(val hours: Int? = null)
 @Serializable data class AchievementsResponse(val userId: String = "", val achievements: Map<String, Achievement> = emptyMap(), val lastUpdated: String = "")
-@Serializable private data class FederatedStartBody(val address: String)
+@Serializable private data class FederatedStartBody(val address: String = "")
+@Serializable private data class FederatedGroupStartBody(
+    val type: String = "group",
+    val name: String,
+    val description: String? = null,
+    val memberIds: List<String> = emptyList(),
+    val memberAddresses: List<String> = emptyList(),
+)
 
 @Serializable private data class ProgressBody(val achievementId: String, val increment: Int = 1)
 @Serializable private data class UnlockBody(val achievementId: String)
@@ -381,13 +388,19 @@ class ConvertApi(
     suspend fun directConversation(userId: String): Conversation = createConversation("direct", memberId = userId)
     suspend fun createFederatedConversation(address: String): Conversation =
         send<FederatedStartBody, ConversationResponse>(HttpMethod.Post, "/conversations/federated", FederatedStartBody(address)).conversation
+    suspend fun createFederatedGroup(name: String, description: String? = null, memberIds: List<String> = emptyList(), memberAddresses: List<String> = emptyList()): Conversation =
+        send<FederatedGroupStartBody, ConversationResponse>(
+            HttpMethod.Post, "/conversations/federated",
+            FederatedGroupStartBody(name = name, description = description, memberIds = memberIds, memberAddresses = memberAddresses),
+        ).conversation
     suspend fun favorites(): Conversation = post<ConversationResponse>("/conversations/favorites").conversation
     suspend fun updateConversation(id: String, name: String? = null, description: String? = null): Conversation =
         send<UpdateConversationBody, ConversationResponse>(HttpMethod.Patch, "/conversations/$id", UpdateConversationBody(name, description)).conversation
     suspend fun deleteConversation(id: String): SimpleResponse = delete("/conversations/$id")
     suspend fun joinConversation(id: String): Conversation = post<ConversationResponse>("/conversations/$id/join").conversation
     suspend fun leaveConversation(id: String): SimpleResponse = post("/conversations/$id/leave")
-    suspend fun addMembers(id: String, userIds: List<String>): Conversation = send<AddMembersBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/members", AddMembersBody(userIds)).conversation
+    suspend fun addMembers(id: String, userIds: List<String>, addresses: List<String> = emptyList()): Conversation =
+        send<AddMembersBody, ConversationResponse>(HttpMethod.Post, "/conversations/$id/members", AddMembersBody(userIds, addresses)).conversation
     suspend fun removeMember(id: String, userId: String): SimpleResponse = delete("/conversations/$id/members/$userId")
     suspend fun changeMemberRole(id: String, userId: String, role: String): SimpleResponse = send(HttpMethod.Patch, "/conversations/$id/members/$userId", MemberRoleBody(role))
     suspend fun markRead(id: String, messageId: String? = null): SimpleResponse = send(HttpMethod.Post, "/conversations/$id/read", ReadBody(messageId))

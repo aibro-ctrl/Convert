@@ -124,7 +124,7 @@ class ConvertApp(
         }
     }
     /** Direct chats between users of different Mesh nodes (federated conversation projections). */
-    val federatedChat: FederatedChatService? = if (mesh != null && federation != null) FederatedChatService(db, users, federation, mesh) else null
+    val federatedChat: FederatedChatService? = if (mesh != null && federation != null) FederatedChatService(db, users, federation, mesh, { bucket, path -> signer.url(bucket, path) }) else null
 
     suspend fun ApplicationCall.requirePrincipal(): Principal {
         val header = request.header(HttpHeaders.Authorization) ?: throw ServiceException(401, "Токен не предоставлен", "NO_TOKEN")
@@ -266,6 +266,7 @@ fun Application.module(app: ConvertApp) {
     app.federation?.start(meshScope)
     app.federatedChat?.apply {
         onConversationCreated = { userId, conv -> app.emitToUser(userId, "conversation.created", jsonPayload(conv), conv.id) }
+        onConversationDeleted = { userId, convId -> app.emitToUser(userId, "conversation.deleted", buildJsonObject { put("conversationId", convId) }, convId) }
         onMessageCreated = { userId, msg -> app.emitToUser(userId, "message.created", jsonPayload(msg), msg.conversationId) }
         onOutboxSuggested = { meshScope.launch { runCatching { app.federation?.processOutboxOnce(force = false) } } }
     }
@@ -1160,7 +1161,7 @@ private suspend fun ApplicationCall.handleCreateFederatedConversation(app: Conve
     val p = auth(app)
     val req = receive<FederatedStartRequest>()
     val service = app.federatedChat ?: throw ServiceException(404, "Федерация отключена", "FEDERATION_DISABLED")
-    val created = service.startConversation(p.user, req.address)
+    val created = if (req.type.equals("group", ignoreCase = true)) service.startGroup(p.user, req) else service.startConversation(p.user, req.address)
     app.emitToUser(p.id, "conversation.created", jsonPayload(created), created.id)
     respond(HttpStatusCode.Created, buildJsonObject { put("conversation", appJson.encodeToJsonElement(created)); put("room", appJson.encodeToJsonElement(created)) })
 }
@@ -1182,7 +1183,16 @@ private suspend fun ApplicationCall.handleFavorites(app: ConvertApp) {
 private suspend fun ApplicationCall.handleUpdateConversation(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
-    val updated = app.conversations.update(id, p.id, receive<UpdateConversationRequest>())
+    val req = receive<UpdateConversationRequest>()
+    val fed = app.federatedChat?.get(id, p.id)
+    if (fed != null) {
+        if (fed.type != "group") throw ServiceException(400, "Личный федеративный чат нельзя переименовать")
+        val updated = app.federatedChat!!.updateGroup(p.user, id, req)
+        app.emitToUser(p.id, "conversation.updated", jsonPayload(updated), updated.id)
+        respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
+        return
+    }
+    val updated = app.conversations.update(id, p.id, req)
     app.emitToUsers(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
 }
@@ -1230,7 +1240,16 @@ private suspend fun ApplicationCall.handleLeaveConversation(app: ConvertApp) {
 private suspend fun ApplicationCall.handleAddMembers(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
-    val conv = app.conversations.addMembers(id, p.id, receive<AddMembersRequest>())
+    val req = receive<AddMembersRequest>()
+    val fed = app.federatedChat?.get(id, p.id)
+    if (fed != null) {
+        if (fed.type != "group") throw ServiceException(400, "Нельзя добавлять участников в личный чат")
+        val conv = app.federatedChat!!.addMembers(p.user, id, req)
+        app.emitToUser(p.id, "conversation.updated", jsonPayload(conv), conv.id)
+        respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)) })
+        return
+    }
+    val conv = app.conversations.addMembers(id, p.id, req)
     app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)) })
 }
@@ -1238,7 +1257,18 @@ private suspend fun ApplicationCall.handleAddMembers(app: ConvertApp) {
 private suspend fun ApplicationCall.handleRemoveMember(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
-    val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
+    val rawTarget = parameters["userId"] ?: throw ServiceException(400, "Не указан участник")
+    val fed = app.federatedChat?.get(id, p.id)
+    if (fed != null) {
+        if (fed.type != "group") throw ServiceException(400, "Нельзя удалить участника из личного чата")
+        val targetUuid = runCatching { UUID.fromString(rawTarget).toString() }.getOrElse { rawTarget }
+        val updated = app.federatedChat!!.removeMember(p.user, id, targetUuid)
+        if (updated != null) app.emitToUser(p.id, "conversation.updated", jsonPayload(updated), updated.id)
+        else app.emitToUser(p.id, "conversation.deleted", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
+        respond(OkResponse())
+        return
+    }
+    val target = UUID.fromString(rawTarget)
     val before = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.conversations.removeMember(id, p.id, target)
     app.emitToUsers(before, "conversation.member_removed", buildJsonObject { put("conversationId", id.toString()); put("userId", target.toString()) }, id.toString())
@@ -1692,9 +1722,13 @@ private suspend fun ApplicationCall.handleE2eeBundles(app: ConvertApp) {
     }
     val peerServerId = app.db.readOnly { c ->
         c.queryOne(
-            "select peer_server_id from federated_conversations where peer_user_id = ? and deleted_at is null limit 1",
-            target.toString(),
-        ) { it.getString("peer_server_id") }
+            "select home_server_id from federated_known_users where user_id = ? limit 1",
+            target,
+        ) { it.getString("home_server_id") }
+            ?: c.queryOne(
+                "select peer_server_id from federated_conversations where peer_user_id = ? and deleted_at is null limit 1",
+                target.toString(),
+            ) { it.getString("peer_server_id") }
     }
     val federation = app.federation
     val record = peerServerId?.let { app.mesh?.store?.get(it)?.record }

@@ -1313,7 +1313,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var groupName by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selected by remember { mutableStateOf<List<User>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     LaunchedEffect(query) {
         if (query.trim().length < 1) { results = emptyList(); return@LaunchedEffect }
@@ -1332,7 +1332,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                 }
                 if (groupMode) {
                     OutlinedTextField(groupName, { groupName = it }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (selected.isNotEmpty()) Text("Выбрано: ${selected.size}", style = MaterialTheme.typography.labelMedium)
+                    if (selected.isNotEmpty()) Text("Выбрано: ${selected.size} (включая удалённые серверы)", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedTextField(query, { query = it }, label = { Text("Имя или @username — поиск по всем серверам") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1340,7 +1340,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                     items(results, key = { it.id }) { u ->
                         Row(Modifier.fillMaxWidth().clickable {
                             if (groupMode) {
-                                if (!u.remote) selected = if (u.id in selected) selected - u.id else selected + u.id
+                                selected = if (selected.any { it.id == u.id }) selected.filterNot { it.id == u.id } else selected + u
                             } else {
                                 onDismiss()
                                 controller.startDirect(u)
@@ -1353,7 +1353,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                                 val where = if (u.remote) "сервер ${u.serverName ?: u.homeServerId ?: "другого узла"}" else (u.serverName?.let { "этот сервер · $it" } ?: "этот сервер")
                                 Text("@${u.username} · $where", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (groupMode) Checkbox(checked = u.id in selected, onCheckedChange = null)
+                            if (groupMode) Checkbox(checked = selected.any { it.id == u.id }, onCheckedChange = null)
                         }
                     }
                 }
@@ -1363,7 +1363,9 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                controller.createGroup(groupName, selected.toList()) { onDismiss() }
+                                val localIds = selected.filter { !it.remote }.map { it.id }
+                                val addresses = selected.filter { it.remote }.mapNotNull { it.address?.takeIf { a -> a.isNotBlank() } }
+                                controller.createGroup(groupName, localIds, addresses) { onDismiss() }
                             },
                             enabled = groupName.isNotBlank(),
                         ) { Text(if (selected.isEmpty()) "Создать пустую группу" else "Создать группу") }
@@ -2165,7 +2167,7 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                     OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователей") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     LazyColumn(Modifier.heightIn(max = 180.dp)) {
                         items(results, key = { it.id }) { u ->
-                            Row(Modifier.fillMaxWidth().clickable { controller.addMember(conv, u.id); query = "" }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().clickable { controller.addMember(conv, u.id, u.address); query = "" }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Avatar(u.displayNameOrUsername, 32, u.avatarUrl)
                                 Spacer(Modifier.width(8.dp))
                                 Text("${u.displayNameOrUsername} (@${u.username})", Modifier.weight(1f))

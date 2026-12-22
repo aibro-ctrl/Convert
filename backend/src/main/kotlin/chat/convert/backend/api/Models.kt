@@ -267,7 +267,7 @@ data class HealthDto(val status: String = "ok", val version: String = "2.0.0", v
     val memberIds: List<String> = emptyList(),
 )
 @Serializable data class UpdateConversationRequest(val name: String? = null, val description: String? = null, val avatarUrl: String? = null)
-@Serializable data class AddMembersRequest(val userIds: List<String> = emptyList(), val userId: String? = null)
+@Serializable data class AddMembersRequest(val userIds: List<String> = emptyList(), val userId: String? = null, val addresses: List<String> = emptyList())
 @Serializable data class UpdateMemberRequest(val role: String)
 @Serializable data class ReadRequest(val messageId: String? = null)
 @Serializable data class MuteConversationRequest(val muted: Boolean)

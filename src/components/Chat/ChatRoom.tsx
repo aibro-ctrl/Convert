@@ -88,6 +88,20 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const isCreator = room.created_by === user?.id;
 
   useEffect(() => {
+    const onRealtime = (event: Event) => {
+      const data = (event as CustomEvent).detail;
+      if (!data) return;
+      const convId = data.conversationId || data.payload?.conversationId;
+      if (convId && convId !== room.id) return;
+      if (data.type === 'message.created' || data.type === 'message.updated' || data.type === 'message.deleted' || data.type === 'conversation.updated') {
+        void loadMessages();
+      }
+    };
+    window.addEventListener('convert:realtime', onRealtime);
+    return () => window.removeEventListener('convert:realtime', onRealtime);
+  }, [room.id]);
+
+  useEffect(() => {
     // Инициализируем счетчики меншенов и реакций из данных комнаты
     if (user && room.unread_mentions) {
       setUnreadMentions(room.unread_mentions[user.id] || 0);
@@ -113,7 +127,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     const interval = setInterval(() => {
       loadMessages();
       updateUnreadCounts();
-    }, 3000); // Real-time: обновление каждые 3 секунды
+    }, 2000); // Fallback polling; WebSocket events arrive immediately
     return () => clearInterval(interval);
   }, [room.id, room.unread_mentions, room.unread_reactions, user]);
 
@@ -169,6 +183,19 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
 
   const loadRoomMembers = async () => {
     try {
+      if (room.members_info && room.members_info.length > 0) {
+        setRoomMembers(room.members_info.map((m: any) => ({
+          id: m.user_id,
+          username: m.username,
+          display_name: m.display_name,
+          avatar_url: m.avatar_url,
+          role: m.role || 'user',
+          status: m.is_online ? 'online' : 'offline',
+          created_at: new Date().toISOString(),
+          email: '',
+        })) as User[]);
+        return;
+      }
       const memberPromises = room.members.map((memberId: string) => usersAPI.getById(memberId));
       const memberData = await Promise.all(memberPromises);
       const members = memberData.map((data) => data.user).filter(Boolean);
