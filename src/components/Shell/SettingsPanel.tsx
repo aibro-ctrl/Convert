@@ -15,7 +15,7 @@ import { AchievementsPanel } from '../Profile/AchievementsPanel';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
-  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about' | 'meshadmin';
+  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about' | 'meshadmin' | 'usersadmin';
 
 const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
   {
@@ -78,7 +78,10 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
 
   const navItems = useMemo(() => {
     const all = NAV.flatMap((group) => group.items);
-    if (user?.role === 'admin') all.push({ key: 'meshadmin' as Section, label: 'Узел и федерация', icon: <IconGlobe /> });
+    if (user?.role === 'admin') {
+      all.push({ key: 'usersadmin' as Section, label: 'Пользователи', icon: <UserIcon /> });
+      all.push({ key: 'meshadmin' as Section, label: 'Узел и федерация', icon: <IconGlobe /> });
+    }
     const q = query.trim().toLowerCase();
     return q ? all.filter((item) => item.label.toLowerCase().includes(q)) : all;
   }, [query, user?.role]);
@@ -137,7 +140,7 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
           <button type="button" className="cv-settings__back" onClick={handleBack} aria-label="Назад">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
           </button>
-          <span className="cv-settings__topbar-title">{navItems.find((i) => i.key === section)?.label || (section === 'meshadmin' ? 'Узел и федерация' : 'Настройки')}</span>
+          <span className="cv-settings__topbar-title">{navItems.find((i) => i.key === section)?.label || (section === 'meshadmin' ? 'Узел и федерация' : section === 'usersadmin' ? 'Пользователи' : 'Настройки')}</span>
         </div>
         <div className="cv-settings__inner">
           {section === 'profile' && <ProfileSection />}
@@ -156,6 +159,7 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
           {section === 'network' && <NetworkSection />}
           {section === 'storage' && <StorageSection />}
           {section === 'about' && <AboutSection />}
+          {section === 'usersadmin' && user?.role === 'admin' && <AdminUsersSection />}
           {section === 'meshadmin' && user?.role === 'admin' && <AdminMeshSection />}
         </div>
       </div>
@@ -1075,6 +1079,118 @@ interface AdminMeshData {
   status: string; maintenance: boolean; allowlist: string[]; trustAnchorsConfigured: number;
   servers: { serverId: string; name: string; baseUrl: string; region: string; status: string; observedStatus: string; fingerprint: string; latencyMs: number | null; lastSeenAt: string | null; lastError: string | null; trusted: boolean; self: boolean }[];
   outboxPending: number; outboxDelivered: number; outboxFailed: number; inboxCount: number;
+}
+
+function AdminUsersSection() {
+  const { user: me } = useAuth();
+  const [users, setUsers] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+
+  const load = async () => {
+    setError(null);
+    try {
+      const res = await adminAPI.listUsers();
+      setUsers(res.users);
+    } catch (err: any) {
+      setError(err?.message || 'Не удалось загрузить пользователей');
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { void load(); }, []);
+
+  const setBusyFor = (id: string, value: boolean) => setBusy((b) => ({ ...b, [id]: value }));
+  const run = async (u: any, action: () => Promise<unknown>, message: string) => {
+    setBusyFor(u.id, true);
+    try {
+      await action();
+      toast.success(message);
+      await load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось выполнить действие');
+    } finally {
+      setBusyFor(u.id, false);
+    }
+  };
+
+  const roles: Array<{ value: string; label: string }> = [
+    { value: 'user', label: 'Пользователь' },
+    { value: 'vip', label: 'VIP' },
+    { value: 'moderator', label: 'Модератор' },
+    { value: 'admin', label: 'Администратор' },
+  ];
+  const q = query.trim().toLowerCase();
+  const filtered = users.filter((u) => !q || u.username?.toLowerCase().includes(q) || (u.display_name || '').toLowerCase().includes(q));
+
+  return (
+    <>
+      <Heading title="Пользователи" desc="Управление ролями и доступом. Изменения сразу применяются к аккаунту на этом сервере." />
+      {error && <div className="cv-auth-alert" role="alert"><IconAlert /><span>{error}</span></div>}
+      <div className="cv-search" style={{ background: 'var(--cv-surface-2)', marginBottom: 10 }}>
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск по имени или @username" aria-label="Поиск пользователей" />
+      </div>
+      <div className="cv-card">
+        <Row title="Очистка сообщений" desc="Мягко удаляет все сообщения на сервере (текст очищается, вложения остаются в хранилище до ручной очистки диска).">
+          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => { if (window.confirm('Очистить все сообщения на сервере?')) void (async () => { try { await adminAPI.clearData(); toast.success('Сообщения очищены'); } catch (e: any) { toast.error(e?.message || 'Не удалось очистить сообщения'); } })(); }}>
+            Очистить все сообщения
+          </button>
+        </Row>
+      </div>
+      {loading ? (
+        <div className="cv-empty-inline">Загрузка…</div>
+      ) : filtered.length === 0 ? (
+        <div className="cv-empty-inline">Пользователи не найдены</div>
+      ) : (
+        <div className="cv-card">
+          {filtered.map((u) => {
+            const isMe = u.id === me?.id;
+            const disabled = Boolean(busy[u.id]);
+            const banned = Boolean(u.banned);
+            const muted = Boolean(u.muted);
+            return (
+              <div key={u.id} className="cv-row" style={{ alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                <div className="cv-row__main" style={{ minWidth: 160 }}>
+                  <div className="cv-row__title">{u.display_name || u.username}{isMe ? ' · это вы' : ''}</div>
+                  <div className="cv-row__desc">@{u.username} · {banned ? 'заблокирован' : muted ? 'в муте' : 'активен'}</div>
+                </div>
+                <div className="cv-row__control" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end' }}>
+                  <select
+                    className="cv-input"
+                    style={{ width: 'auto', fontSize: 12, padding: '6px 8px' }}
+                    value={u.role || 'user'}
+                    disabled={disabled}
+                    aria-label={`Роль ${u.username}`}
+                    onChange={(e) => void run(u, () => usersAPI.updateRole(u.id, e.target.value as any), `Роль ${u.username} изменена`)}
+                  >
+                    {roles.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  </select>
+                  {!isMe && (
+                    <>
+                      <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={disabled}
+                        onClick={() => void run(u, () => banned ? usersAPI.unban(u.id) : usersAPI.ban(u.id), banned ? `${u.username} разблокирован` : `${u.username} заблокирован`)}>
+                        {banned ? 'Разбанить' : 'Забанить'}
+                      </button>
+                      <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={disabled}
+                        onClick={() => void run(u, () => muted ? usersAPI.unmute(u.id) : usersAPI.mute(u.id), muted ? `${u.username} размучен` : `${u.username} в муте на 24 ч`)}>
+                        {muted ? 'Размутить' : 'Замутить'}
+                      </button>
+                      <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={disabled}
+                        onClick={() => { if (window.confirm(`Удалить пользователя ${u.username}?`)) void run(u, () => usersAPI.deleteUser(u.id), `${u.username} удалён`); }}>
+                        Удалить
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
 }
 
 function AdminMeshSection() {

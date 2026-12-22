@@ -2088,39 +2088,69 @@ private fun ContactsPane(controller: AppController, me: User) {
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var friends by remember { mutableStateOf<List<User>>(emptyList()) }
+    var incoming by remember { mutableStateOf<List<User>>(emptyList()) }
+    var sent by remember { mutableStateOf<Set<String>>(emptySet()) }
     var refreshKey by remember { mutableStateOf(0) }
-    LaunchedEffect(refreshKey) { friends = runCatching { controller.api.friends() }.getOrDefault(emptyList()) }
+    LaunchedEffect(refreshKey) {
+        friends = runCatching { controller.api.friends() }.getOrDefault(emptyList())
+        incoming = runCatching { controller.api.incomingFriendRequests() }.getOrDefault(emptyList())
+    }
     LaunchedEffect(query) {
         if (query.trim().length >= 2) { delay(300); results = controller.searchUsers(query.trim()) } else results = emptyList()
     }
+    val friendIds = friends.map { it.id }.toSet()
+    val incomingIds = incoming.map { it.id }.toSet()
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Контакты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователей") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         if (results.isNotEmpty()) {
             Text("Результаты поиска", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            LazyColumn(Modifier.heightIn(max = 260.dp)) {
+            LazyColumn(Modifier.heightIn(max = 240.dp)) {
                 items(results, key = { it.id }) { u ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                            Text("@${u.username}" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            val where = if (u.remote) "сервер ${u.serverName ?: u.homeServerId ?: "другого узла"}" else (u.serverName?.let { "этот сервер · $it" } ?: "этот сервер")
+                            Text("@${u.username} · $where" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
-                        if (u.id != me.id && friends.none { it.id == u.id }) {
-                            TextButton(onClick = { controller.sendFriendRequest(u.id) }) { Text("В друзья") }
+                        if (u.id != me.id && !u.remote) {
+                            when {
+                                friendIds.contains(u.id) -> Text("В друзьях", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                incomingIds.contains(u.id) -> TextButton(onClick = { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }) { Text("Принять") }
+                                sent.contains(u.id) -> Text("Заявка отправлена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                else -> TextButton(onClick = { sent = sent + u.id; controller.sendFriendRequest(u.id) }) { Text("В друзья") }
+                            }
                         }
                     }
                 }
             }
         }
         HorizontalDivider()
+        if (incoming.isNotEmpty()) {
+            Text("Заявки в друзья (${incoming.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            incoming.forEach { u ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
+                        Text("@${u.username} · хочет добавить вас в друзья", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Button(onClick = { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("Принять", fontSize = 12.sp) }
+                    Spacer(Modifier.width(4.dp))
+                    OutlinedButton(onClick = { controller.rejectFriendRequestFrom(u.id) { refreshKey++ } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("Отклонить", fontSize = 12.sp) }
+                }
+            }
+            HorizontalDivider()
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Друзья (${friends.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Обновить") }
         }
-        if (friends.isEmpty()) Text("Список друзей пуст. Найдите пользователя через поиск.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (friends.isEmpty()) Text("Список друзей пуст. Найдите пользователя через поиск и отправьте заявку — она появится после подтверждения.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.fillMaxSize()) {
             items(friends, key = { it.id }) { u ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2446,21 +2476,88 @@ private fun MeshInfoRow(label: String, value: String, hint: String? = null) {
 }
 
 @Composable
+private fun AdminUsersSection(controller: AppController, me: User) {
+    val colors = convertColors
+    val scope = rememberCoroutineScope()
+    var users by remember { mutableStateOf<List<User>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var query by remember { mutableStateOf("") }
+    var refreshKey by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshKey) {
+        loading = true; error = null
+        runCatching { controller.api.adminListUsers() }
+            .onSuccess { users = it; loading = false }
+            .onFailure { error = it.message ?: "Не удалось загрузить пользователей"; loading = false }
+    }
+    fun action(block: suspend () -> Unit, ok: String) {
+        scope.launch {
+            runCatching { block() }.onSuccess { error = null; refreshKey++ }.onFailure { error = it.message ?: "Ошибка" }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("Пользователи", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, fontWeight = FontWeight.Bold)
+        Text("Роли, блокировки и ограничения отправки сообщений. Изменения применяются сразу.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(query, { query = it }, label = { Text("Поиск по имени или @username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        if (error != null) Text(error!!, color = colors.danger, style = MaterialTheme.typography.bodySmall)
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val q = query.trim().lowercase()
+        val filtered = users.filter { q.isEmpty() || it.username.lowercase().contains(q) || (it.displayName ?: "").lowercase().contains(q) }
+        if (!loading && filtered.isEmpty()) Text("Пользователи не найдены", color = colors.textTertiary)
+        filtered.forEach { u ->
+            val isMe = u.id == me.id
+            var roleMenu by remember(u.id) { mutableStateOf(false) }
+            Surface(shape = RoundedCornerShape(16.dp), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.border), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(u.displayNameOrUsername + if (isMe) " · это вы" else "", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                            Text("@${u.username} · ${roleLabel(u.role)}" + if (u.isBanned) " · заблокирован" else if (u.isMuted) " · в муте" else "", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Box {
+                            TextButton(onClick = { roleMenu = true }) { Text("Роль", color = colors.accent) }
+                            DropdownMenu(expanded = roleMenu, onDismissRequest = { roleMenu = false }) {
+                                listOf("user" to "Пользователь", "vip" to "VIP", "moderator" to "Модератор", "admin" to "Администратор").forEach { (role, label) ->
+                                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                                        roleMenu = false
+                                        action({ controller.api.adminSetRole(u.id, role) }, "Роль изменена")
+                                    })
+                                }
+                            }
+                        }
+                    }
+                    if (!isMe) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { action({ if (u.isBanned) controller.api.adminUnban(u.id) else controller.api.adminBan(u.id) }, "") }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(if (u.isBanned) "Разбанить" else "Забанить", fontSize = 12.sp) }
+                            TextButton(onClick = { action({ if (u.isMuted) controller.api.adminUnmute(u.id) else controller.api.adminMute(u.id, 24) }, "") }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(if (u.isMuted) "Размутить" else "Замутить", fontSize = 12.sp) }
+                            TextButton(onClick = { action({ controller.api.adminDeleteUser(u.id) }, "") }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Удалить", color = colors.danger, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsPane(controller: AppController, user: User, onClose: () -> Unit = {}) {
     val settings by controller.settings.collectAsState()
     val serverUrl by controller.serverUrl.collectAsState()
     val mesh by controller.mesh.collectAsState()
     val colors = convertColors
-    val sections = listOf(
-        Triple("profile", "Профиль", Icons.Default.Person),
-        Triple("appearance", "Оформление", Icons.Default.Palette),
-        Triple("chats", "Чаты", Icons.Default.Chat),
-        Triple("notifications", "Уведомления", Icons.Default.Notifications),
-        Triple("achievements", "Достижения", Icons.Default.Star),
-        Triple("devices", "Устройства", Icons.Default.Devices),
-        Triple("server", "Сервер и сеть", Icons.Default.Public),
-        Triple("about", "О приложении", Icons.Default.Info),
-    )
+    val sections = buildList {
+        add(Triple("profile", "Профиль", Icons.Default.Person))
+        add(Triple("appearance", "Оформление", Icons.Default.Palette))
+        add(Triple("chats", "Чаты", Icons.Default.Chat))
+        add(Triple("notifications", "Уведомления", Icons.Default.Notifications))
+        add(Triple("achievements", "Достижения", Icons.Default.Star))
+        add(Triple("devices", "Устройства", Icons.Default.Devices))
+        add(Triple("server", "Сервер и сеть", Icons.Default.Public))
+        if (user.role == "admin") add(Triple("users", "Пользователи", Icons.Default.Group))
+        add(Triple("about", "О приложении", Icons.Default.Info))
+    }
     var section by remember { mutableStateOf("profile") }
     var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     var directoryInput by remember(mesh.customDirectoryUrl) { mutableStateOf(mesh.customDirectoryUrl ?: "") }
@@ -2757,6 +2854,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                             ) { Text("Сменить сервер и выйти") }
                         }
                     }
+                    "users" -> if (user.role == "admin") AdminUsersSection(controller, user)
                     "about" -> SettingsSection("О приложении") {
                         Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         Text("Пользователь: @${user.username} (${user.id})", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))

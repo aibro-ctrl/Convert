@@ -21,6 +21,7 @@ export function ContactsPanel({
   const [hits, setHits] = useState<User[]>([]);
   const [searching, setSearching] = useState(false);
   const [pending, setPending] = useState<Record<string, boolean>>({});
+  const [sentRequests, setSentRequests] = useState<Record<string, boolean>>({});
 
   const load = async () => {
     setError(null);
@@ -78,7 +79,8 @@ export function ContactsPanel({
     setPending((p) => ({ ...p, [userId]: true }));
     try {
       await usersAPI.sendFriendRequest(userId);
-      toast.success('Заявка отправлена');
+      setSentRequests((prev) => ({ ...prev, [userId]: true }));
+      toast.success('Заявка отправлена. Пользователь получит уведомление и сможет её подтвердить.');
       await load();
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось отправить заявку');
@@ -155,6 +157,7 @@ export function ContactsPanel({
             {hits.map((hit) => {
               const isFriend = friendIds.has(hit.id);
               const incoming = requestIds.has(hit.id);
+              const outgoing = Boolean(sentRequests[hit.id]);
               return (
                 <div key={hit.id} className="cv-chat-item" style={{ cursor: 'default' }}>
                   <button type="button" onClick={() => onOpenUser(hit.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} aria-label={`Открыть профиль ${hit.username}`}>
@@ -165,10 +168,13 @@ export function ContactsPanel({
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{highlightParts(hit.username, query)}</span></div>
                   </div>
                   <div style={{ display: 'flex', gap: 2 }}>
-                    {!isFriend && !incoming && (
+                    {!isFriend && !incoming && !outgoing && (
                       <button type="button" className="cv-icon-btn" title="Добавить в друзья" aria-label="Добавить в друзья" disabled={Boolean(pending[hit.id])} onClick={() => addFriend(hit.id)}>
                         <UserPlus className="w-4 h-4" />
                       </button>
+                    )}
+                    {!isFriend && outgoing && (
+                      <span className="cv-badge-soft" title="Ожидает подтверждения">Заявка отправлена</span>
                     )}
                     <button type="button" className="cv-icon-btn" title="Написать" aria-label="Написать сообщение" disabled={Boolean(pending[hit.id])} onClick={() => write(hit.id)}>
                       <MessageCircle className="w-4 h-4" />

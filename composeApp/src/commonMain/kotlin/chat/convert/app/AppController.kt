@@ -1072,8 +1072,16 @@ class AppController(
     fun removeFriend(userId: String) {
         scope.launch { runCatching { api.removeFriend(userId) }.onSuccess { emitInfo("Удалён из друзей") }.onFailure { emitError(friendlyError(it)) } }
     }
-    fun sendFriendRequest(userId: String) {
-        scope.launch { runCatching { api.sendFriendRequest(userId) }.onSuccess { emitInfo("Заявка отправлена") }.onFailure { emitError(friendlyError(it)) } }
+    fun sendFriendRequest(userId: String, onDone: () -> Unit = {}) {
+        scope.launch { runCatching { api.sendFriendRequest(userId) }.onSuccess { emitInfo("Заявка отправлена. Пользователь должен её подтвердить"); onDone() }.onFailure { emitError(friendlyError(it)) } }
+    }
+
+    fun acceptFriendRequestFrom(userId: String, onDone: () -> Unit = {}) {
+        scope.launch { runCatching { api.acceptFriendRequest(userId) }.onSuccess { emitInfo("Заявка принята"); onDone() }.onFailure { emitError(friendlyError(it)) } }
+    }
+
+    fun rejectFriendRequestFrom(userId: String, onDone: () -> Unit = {}) {
+        scope.launch { runCatching { api.rejectFriendRequest(userId) }.onSuccess { emitInfo("Заявка отклонена"); onDone() }.onFailure { emitError(friendlyError(it)) } }
     }
 
     // ---- profile ----
