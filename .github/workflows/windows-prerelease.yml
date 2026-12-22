@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         env:
           CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'http://localhost:8080' }}
-        run: .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe --console=plain
+        run: .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe :composeApp:createDistributable --console=plain
       - name: Collect installers and checksums
         shell: pwsh
         run: |
@@ -38,6 +38,10 @@ jobs:
           $files = Get-ChildItem -Path composeApp\build\compose\binaries -Recurse -Include *.msi,*.exe
           if (-not $files) { throw 'No Windows installers were produced' }
           foreach ($file in $files) { Copy-Item $file.FullName -Destination dist-windows -Force }
+          $portable = 'composeApp\build\compose\binaries\main\app\Convert'
+          if (Test-Path $portable) {
+            Compress-Archive -Path $portable -DestinationPath 'dist-windows\Convert-2.0.0-windows-portable.zip' -Force
+          }
           $lines = Get-ChildItem dist-windows -File | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
@@ -61,10 +65,15 @@ jobs:
           body: |
             Автоматическая сборка Windows-установщиков из коммита `${{ github.sha }}`.
 
-            В релизе: MSI и EXE установщики Convert для Windows и файл `SHA256SUMS.txt`.
+            В релизе: MSI и EXE установщики Convert для Windows, портативная сборка `Convert-2.0.0-windows-portable.zip` и файл `SHA256SUMS.txt`.
             Установщик не подписан сертификатом — Windows SmartScreen может показать предупреждение.
 
-            Примечание: это установщик приложения Convert Desktop. Расширенный установщик
+            Исправлена ошибка Java при запуске: в упакованный runtime теперь входят все модули JDK
+            (ранее отсутствовал `java.net.http`, из-за чего Ktor падал с `NoClassDefFoundError`).
+            Приложение запускается как GUI-процесс без консольного окна. Если EXE-установщик
+            запускает приложение после установки, используйте MSI или портативный ZIP.
+
+            Это установщик приложения Convert Desktop. Расширенный установщик
             «мессенджер + серверный узел Convert Mesh» и ConvertServerInstaller.exe будут
             добавлены отдельными сборками после их реализации.
           files: dist-windows/*

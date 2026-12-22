@@ -13,38 +13,59 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.SystemTray
+import java.io.File
+import java.time.Instant
 
-fun main() = application {
-    val windowState = rememberWindowState(width = 1200.dp, height = 820.dp, position = WindowPosition(Alignment.Center))
-    val trayAvailable = remember { SystemTray.isSupported() }
-    var hiddenToTray by remember { mutableStateOf(false) }
-    val icon = painterResource("icon.png")
-
-    if (!hiddenToTray) {
-        Window(
-            onCloseRequest = {
-                if (trayAvailable) hiddenToTray = true else exitApplication()
-            },
-            title = "Convert",
-            icon = icon,
-            state = windowState,
-        ) {
-            App()
+/**
+ * Packaged desktop builds have no attached console, so an uncaught startup error would otherwise be
+ * invisible (or show only a generic "Java Exception" dialog). Keep a small crash log in the user's
+ * home directory; it contains no tokens or message contents.
+ */
+private fun installCrashLogger() {
+    val logFile = File(System.getProperty("user.home"), ".convert/startup-error.log")
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        runCatching {
+            logFile.parentFile?.mkdirs()
+            logFile.appendText("${Instant.now()} [${thread.name}] ${error.javaClass.name}: ${error.message}\n${error.stackTraceToString()}\n\n")
         }
+        error.printStackTrace()
     }
+}
 
-    if (trayAvailable) {
-        Tray(
-            icon = icon,
-            tooltip = "Convert",
-            menu = {
-                Item("Открыть Convert", onClick = {
-                    hiddenToTray = false
-                    windowState.isMinimized = false
-                })
-                Separator()
-                Item("Выход", onClick = { exitApplication() })
-            },
-        )
+fun main() {
+    installCrashLogger()
+    application {
+        val windowState = rememberWindowState(width = 1200.dp, height = 820.dp, position = WindowPosition(Alignment.Center))
+        val trayAvailable = remember { SystemTray.isSupported() }
+        var hiddenToTray by remember { mutableStateOf(false) }
+        val icon = painterResource("icon.png")
+
+        if (!hiddenToTray) {
+            Window(
+                onCloseRequest = {
+                    if (trayAvailable) hiddenToTray = true else exitApplication()
+                },
+                title = "Convert",
+                icon = icon,
+                state = windowState,
+            ) {
+                App()
+            }
+        }
+
+        if (trayAvailable) {
+            Tray(
+                icon = icon,
+                tooltip = "Convert",
+                menu = {
+                    Item("Открыть Convert", onClick = {
+                        hiddenToTray = false
+                        windowState.isMinimized = false
+                    })
+                    Separator()
+                    Item("Выход", onClick = { exitApplication() })
+                },
+            )
+        }
     }
 }

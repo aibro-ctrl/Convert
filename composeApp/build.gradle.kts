@@ -103,6 +103,10 @@ compose.desktop {
         mainClass = "chat.convert.app.MainKt"
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
+            // The Compose plugin's default module heuristic misses modules used reflectively by Ktor
+            // (java.net.http), JDBC/SQLite/WebView helpers. Without them the packaged app dies at
+            // startup with NoClassDefFoundError / "Java Exception" even though `gradle run` works.
+            includeAllModules = true
             packageName = "Convert"
             packageVersion = appVersion
             description = "Convert Messenger for Windows"
@@ -111,6 +115,9 @@ compose.desktop {
                 menuGroup = "Convert"
                 shortcut = true
                 dirChooser = true
+                // Always a GUI-subsystem launcher: no console window should appear on Windows.
+                console = false
+                perUserInstall = true
                 upgradeUuid = "7d6f9b1e-3a4c-4f6e-9b1d-2c8a5e4f7a10"
             }
         }
