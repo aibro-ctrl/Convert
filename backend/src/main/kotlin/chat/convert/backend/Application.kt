@@ -273,7 +273,19 @@ fun Application.module(app: ConvertApp) {
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
 
     routing {
-        get("/") { call.respond(buildJsonObject { put("service", "convert-backend"); put("version", "2.0.0"); put("api", "/api/v1") }) }
+        get("/") {
+            if (!call.serveWebFile(app, "")) call.respond(buildJsonObject { put("service", "convert-backend"); put("version", "2.0.0"); put("api", "/api/v1") })
+        }
+        get("/assets/{path...}") { call.serveWebAsset(app, call.parameters.getAll("path")?.joinToString("/").orEmpty()) }
+        get("/favicon.svg") { call.serveWebAsset(app, "favicon.svg") }
+        get("/{path...}") {
+            val path = call.request.path()
+            if (path.startsWith("/api/") || path == "/health" || path == "/call" || path.startsWith("/call/")) {
+                throw ServiceException(404, "Не найдено", "NOT_FOUND")
+            }
+            // SPA fallback (reset-password, qr-login, deep links) — only when a Web build is present.
+            if (!call.serveWebFile(app, "index.html")) throw ServiceException(404, "Не найдено", "NOT_FOUND")
+        }
         get("/health") { call.respond(health()) }
         get("/api/v1/health") { call.respond(health()) }
         get("/call") {
@@ -631,6 +643,24 @@ private fun humanizeAuthError(message: String?): String {
     }
 }
 
+/** Serves a file from the configured Web SPA directory; returns false when Web hosting is not configured. */
+private suspend fun ApplicationCall.serveWebFile(app: ConvertApp, relative: String): Boolean {
+    val root = app.config.webStaticDir.trim().takeIf { it.isNotEmpty() } ?: return false
+    val base = java.nio.file.Paths.get(root).toAbsolutePath().normalize()
+    val target = base.resolve(relative.ifEmpty { "index.html" }).normalize()
+    if (!target.startsWith(base) || !java.nio.file.Files.isRegularFile(target)) return false
+    val bytes = java.nio.file.Files.readAllBytes(target)
+    val isIndex = target.fileName.toString() == "index.html"
+    if (isIndex) response.header(HttpHeaders.CacheControl, "no-cache") else response.header(HttpHeaders.CacheControl, "public, max-age=2592000, immutable")
+    respondBytes(bytes, contentTypeFor(target.toString()))
+    return true
+}
+
+private suspend fun ApplicationCall.serveWebAsset(app: ConvertApp, path: String) {
+    if (path.contains("..")) throw ServiceException(400, "Некорректный путь")
+    if (!serveWebFile(app, "assets/" + path)) throw ServiceException(404, "Не найдено", "NOT_FOUND")
+}
+
 private fun contentTypeFor(path: String): ContentType = when (path.substringAfterLast('.', "").lowercase()) {
     "jpg", "jpeg" -> ContentType.Image.JPEG
     "png" -> ContentType.Image.PNG
@@ -639,6 +669,14 @@ private fun contentTypeFor(path: String): ContentType = when (path.substringAfte
     "mp4" -> ContentType.Video.MP4
     "webm" -> ContentType("video", "webm")
     "mp3" -> ContentType.Audio.MPEG
+    "html" -> ContentType.Text.Html
+    "js", "mjs" -> ContentType.parse("text/javascript")
+    "css" -> ContentType.Text.CSS
+    "svg" -> ContentType.Image.SVG
+    "json", "map" -> ContentType.Application.Json
+    "woff2" -> ContentType("font", "woff2")
+    "woff" -> ContentType("font", "woff")
+    "ico" -> ContentType("image", "x-icon")
     "ogg" -> ContentType("audio", "ogg")
     "wav" -> ContentType("audio", "wav")
     "m4a" -> ContentType("audio", "mp4")

@@ -61,6 +61,7 @@ object DevServer {
             livekitApiSecret = System.getenv("LIVEKIT_API_SECRET") ?: "dev-secret-change-me-at-least-32-characters",
             corsOrigins = (System.getenv("CORS_ORIGINS") ?: "http://localhost:3000,http://localhost:5173").split(',').map { it.trim() }.filter { it.isNotEmpty() },
             migrateOnStart = true,
+            webStaticDir = System.getenv("WEB_STATIC_DIR") ?: "",
             registerPowDifficulty = (System.getenv("REGISTER_POW_DIFFICULTY") ?: "4").toIntOrNull()?.coerceIn(0, 6) ?: 4,
             meshCapabilities = (System.getenv("MESH_CAPABILITIES") ?: "messaging,media,storage,federation,relay").split(',').map { it.trim() }.filter { it.isNotEmpty() },
             meshServices = (System.getenv("MESH_SERVICES") ?: "api,auth,realtime,storage,media,federation").split(',').map { it.trim() }.filter { it.isNotEmpty() },

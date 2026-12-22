@@ -25,6 +25,8 @@ data class AppConfig(
     val registerPowDifficulty: Int = 4,
     val adminEmails: Set<String> = emptySet(),
     val migrateOnStart: Boolean = true,
+    /** Optional directory with the built Web SPA (index.html + assets) served from the root URL. */
+    val webStaticDir: String = "",
     // ---- Convert Mesh (Stage 1: node identity, directory, health, routing metadata) ----
     val meshEnabled: Boolean = true,
     val meshServerId: String? = null,
@@ -87,6 +89,7 @@ data class AppConfig(
                 registerPowDifficulty = value("REGISTER_POW_DIFFICULTY", "4").toInt().coerceIn(0, 6),
                 adminEmails = value("ADMIN_EMAILS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
                 migrateOnStart = value("MIGRATE_ON_START", "true").toBoolean(),
+                webStaticDir = value("WEB_STATIC_DIR"),
                 meshEnabled = value("MESH_ENABLED", "true").toBoolean(),
                 meshServerId = value("MESH_SERVER_ID").takeIf { it.isNotBlank() },
                 meshName = value("MESH_NAME", "Convert Node"),
