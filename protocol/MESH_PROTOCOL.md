@@ -1,6 +1,6 @@
 # Convert Mesh Protocol v1 — Stage 1 (Discovery & Routing Core)
 
-> **Status: Stage 1 + 1.5 (runtime integration) implemented and tested.** Stage 1 delivers node
+> **Status: Stage 1 + 1.5 + home-server gateway proxy implemented and tested.** Stage 1 delivers node
 > identity, signed directory records, multi-signal health, directory replication, client-side
 > discovery/verification/selection with hysteresis, durable offline queue and failover logic for
 > Kotlin (shared) and Web (TypeScript). Stage 1.5 adds the durable event log and
@@ -9,10 +9,10 @@
 > Settings → «Сервер и сеть» screen (gateway/home server/region/latency, verified servers,
 > manual vs automatic selection, directory override, reset).
 >
-> **Not implemented yet:** federated message delivery between independent nodes, home-server
-> routing/gateway auth proxying, E2EE (Signal/MLS), encrypted attachments, E2EE calls, push
-> notifications, installers, Windows services, mesh admin UI, and full first-launch onboarding
-> for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
+> **Not implemented yet:** federated message delivery between independent nodes, WebSocket/media
+> relay through gateways, E2EE message encryption (the public key directory exists), encrypted
+> attachments, E2EE calls, push notifications, Windows server-node installers, mesh admin UI, and
+> full first-launch onboarding for choosing a region/federation before login. Kotlin/Desktop/Android have the real HTTP transport
 > adapter (`shared/.../mesh/HttpMeshTransport.kt`) and Compose runtime/UI wiring (AppController mesh
 > loop, persistent pins/preferences/queue, Settings → «Сервер и сеть», realtime reconnect).
 > The application still must not claim E2EE. See `UNIVERSAL_INSTALLATION.md`.
@@ -142,6 +142,34 @@ than 30 days are pruned opportunistically (at most hourly).
 - Client retry contract: after reconnecting or failing over, the client calls `sync` with the last
   acknowledged cursor and then flushes its outgoing queue. The HTTP transport JSON-encodes each event
   object into a string for the platform-neutral `MeshSyncResult.events` list.
+
+### 3.2 Home server, regional gateway proxy and client routing
+
+The account's authoritative data and authentication stay on its **home server**. Any node with a
+verified directory entry for that home server can act as a **regional gateway**: it relays HTTP
+requests to the home server without storing the session or impersonating it.
+
+- `ANY /api/v1/gateway/{homeServerId}/{path...}` on every mesh-enabled node forwards the request to
+  `{home record.baseUrl}/api/v1/{path...}` (query string preserved) and returns the upstream status,
+  body and selected headers (`Content-Type`, `Content-Disposition`, `Content-Range`,
+  `Accept-Ranges`, `Cache-Control`, `ETag`, `Retry-After`). Response headers `X-Convert-Gateway`,
+  `X-Convert-Home-Server` and `X-Convert-Gateway-Latency-Ms` identify the relay.
+- Target ids are resolved only from the node's signature-verified directory (`HOME_SERVER_NOT_FOUND`
+  otherwise); the record's self-signature and pinned fingerprint are checked again before proxying.
+  Path segments `.`/`..` are rejected; request bodies are capped (`HOME_SERVER_UNAVAILABLE` on
+  upstream failure, `PAYLOAD_TOO_LARGE` for oversized requests).
+- Auth responses (`/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/me`) include
+  `homeServerId` (the node's mesh server id; omitted/null when mesh is disabled). Clients persist it
+  with the session.
+- Client routing: when the selected gateway record id differs from the account's `homeServerId`, all
+  REST calls go to `{gateway.baseUrl}/api/v1/gateway/{homeServerId}/...`; when the selected node is
+  the home server, calls go directly to `/api/v1/...`. `HttpMeshTransport` applies the same prefix
+  for `/auth/me`, `/auth/refresh`, `/sync` and message sends, so session restoration and queue flush
+  work through any verified gateway that can reach the home server. Web (`apiBase()` + runtime) and
+  Compose (`ConvertApi.setGatewayHomeId` + `AppController`) both implement this switch.
+- If the home server is unreachable, the gateway returns `502`; the client does not fabricate a
+  session on another node. Realtime WebSocket and media calls still connect to the home server
+  directly; WebSocket/media relay through gateways is a later step.
 
 ## 4. Directory replication and peer monitoring
 
@@ -332,8 +360,8 @@ single protected bootstrap super-administrator.
 
 1. First-launch onboarding before login (Web + Compose): choose global network/region/private
    federation/custom server, live connection status; start sync from the server-provided cursor.
-2. Cross-node identity/home-server routing: regional gateways that authenticate against the user's
-   home server (or a shared auth trust domain), global `user@server` identities, remote contacts.
+2. Extend home-server routing: WebSocket/media relay through gateways, global `user@server`
+   identity resolution, remote contacts and cross-server message delivery.
 3. Trust anchors / signed directory snapshots, allow-lists and registration policy; remove TOFU-only
    first-contact limitation.
 4. Federation envelope delivery between nodes (retry, replay protection, ack, durable server queue),

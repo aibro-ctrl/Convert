@@ -32,7 +32,7 @@
 | Linux/macOS установщик узла Convert Mesh | не реализовано (есть только `deployment/` для одноузлового стека) |
 | Идентичность узла, подписанные записи директории | **Stage 1: реализовано** (backend, shared, Web; тесты) |
 | Федерация (маршрутизация, доставка, retry, replay protection) | не реализовано; Stage 1 даёт только директорию, health, выбор gateway и клиентскую очередь |
-| Global Server Directory, health monitoring, geo-routing, failover | **Stage 1/1.5/1.6: ядро, Web- и Compose-интеграция реализованы** (TOFU-пиннинг, репликация без консенсуса, движки выбора/failover, `/sync`, HTTP-транспорт, «Сервер и сеть» в Web и Compose); межузловая аутентификация независимых узлов — следующий шаг |
+| Global Server Directory, health monitoring, geo-routing, failover | **Stage 1/1.5/1.6 + gateway-прокси реализованы** (TOFU-пиннинг, репликация без консенсуса, движки выбора/failover, `/sync`, HTTP-транспорт, «Сервер и сеть» в Web и Compose, REST-прокси `/api/v1/gateway/{homeId}/...`); WebSocket/медиа-релей и федеративная доставка — следующие шаги |
 | E2EE переписок (Signal/MLS) | **не реализовано; приложение не заявляет E2EE** |
 | Шифрование вложений на клиенте | не реализовано |
 | E2EE звонков через SFU | не реализовано (сейчас только транспортное шифрование WebRTC DTLS-SRTP) |

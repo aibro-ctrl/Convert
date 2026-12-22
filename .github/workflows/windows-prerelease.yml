@@ -2,9 +2,8 @@ name: Windows pre-release
 
 # Builds the Windows desktop installers on a real Windows runner and publishes them as a
 # downloadable GitHub pre-release. The release tag moves with every successful build from main.
+# Manual only: installer pre-releases are built on demand, not on every push.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

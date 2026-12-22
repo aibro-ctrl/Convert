@@ -1,58 +1,74 @@
 # Convert 2.0 — кроссплатформенный мессенджер
 
-Convert — мессенджер с текстовыми и групповыми чатами, файлами, реакциями, опросами, уведомлениями, достижениями, модерацией и аудио-/видеозвонками через self-hosted LiveKit. Версия 2.0 объединяет Web, Android и Windows вокруг одного backend на Kotlin/Ktor и PostgreSQL (Supabase).
+Convert — мессенджер с личными и групповыми чатами, файлами, реакциями, опросами, уведомлениями, достижениями, модерацией, аудио- и видеозвонками через self-hosted LiveKit. Клиенты: Web, Android, Windows/macOS Desktop. Сервер: Kotlin/Ktor, PostgreSQL (Supabase), LiveKit.
 
-> **Честно о шифровании:** сквозное шифрование (E2EE) в Convert 2.0 **не реализовано и не заявлено**. Трафик защищён TLS, доступ к данным — проверками backend, RLS и приватным Storage. Старое «шифрование» 1.x с общим захардкоженным ключом отключено для новых сообщений; старые сообщения расшифровываются только для чтения. Подробности — [SECURITY.md](SECURITY.md).
+## Шифрование
 
-## Интерфейс
+Полное сквозное шифрование переписок не реализовано и не заявлено. Трафик защищён TLS, доступ к данным ограничен проверками backend, RLS и приватным Storage. Старое шифрование 1.x с общим ключом отключено для новых сообщений; старые сообщения расшифровываются только для чтения. Подробности: [SECURITY.md](SECURITY.md).
 
-**Convert Messenger** использует единую дизайн-систему на Web, Android и Windows: фиолетово-синий градиент и знак «C», светлая и тёмная темы (плюс автоматическая по системе), фото-аватары, пузыри сообщений с галочками отправки/прочтения, управление чатами свайпами (закрепить, архив, без звука, прочитано, удалить), панель информации о чате, черновики, поиск людей и сообщений, настройки из 12 разделов и отдельный современный экран входа/регистрации. Полное описание токенов и компонентов — [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+Реализован серверный каталог ключей E2EE (`/api/v1/e2ee/*`): публичные ключи устройств, signed/one-time prekeys, история смены identity key, отзыв устройств и непрозрачный зашифрованный бэкап. Приватные ключи пользователей на сервер не попадают. Шифрование сообщений, вложений и медиа на клиентах не завершено.
 
-## Что входит в проект
+## Convert Mesh
+
+Реализовано ядро федеративной сети:
+
+- идентичность узла Ed25519, подписанные записи серверов и health-отчёты;
+- эндпоинты `/api/v1/mesh/{node,health,directory,register}`;
+- репликация каталога между узлами, health-пробы, статусы `ONLINE`, `DEGRADED`, `OVERLOADED`, `OFFLINE`, `MAINTENANCE`, `UNVERIFIED`;
+- журнал событий и `GET /api/v1/sync?cursor=...` для восстановления пропущенных событий;
+- gateway-прокси `/api/v1/gateway/{homeServerId}/...`: аккаунт принадлежит домашнему серверу, региональный узел пересылает запросы к нему и не хранит сессию;
+- выбор сервера по задержке, здоровью и нагрузке, гистерезис, failover, очередь исходящих сообщений;
+- Web-runtime, Compose-runtime (Android/Desktop), экран «Настройки → Сервер и сеть».
+
+Контракт: [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md). Федеративная доставка сообщений между независимыми узлами, межузловая аутентификация без прокси и E2EE переписок не завершены.
+
+## Компоненты
 
 | Компонент | Путь | Технологии |
 |---|---|---|
-| Web-клиент | `src/` | React 18, Vite, TypeScript, LiveKit Web SDK (вендорен), Inter |
+| Web-клиент | `src/` | React 18, Vite, TypeScript, LiveKit Web SDK |
 | Backend | `backend/` | Kotlin, Ktor 3, JDBC/HikariCP, Flyway, Supabase Auth/Storage |
-| Общая логика | `shared/` | Kotlin Multiplatform (Android + JVM), Ktor Client, WebSocket, SQLDelight |
-| Android | `composeApp/` (target android) | Jetpack Compose, Koin, EncryptedSharedPreferences, FCM (опционально), WebView LiveKit |
-| Windows | `composeApp/` (target desktop) | Compose Multiplatform Desktop, Koin, SQLDelight, системный трей, WebView LiveKit |
+| Общая логика | `shared/` | Kotlin Multiplatform (Android + JVM), Ktor Client, WebSocket, SQLDelight, mesh-движки, Ed25519 |
+| Android | `composeApp/` (android) | Jetpack Compose, Koin, EncryptedSharedPreferences, Media3, FCM (опционально), WebView LiveKit |
+| Desktop | `composeApp/` (desktop) | Compose Multiplatform, Koin, SQLDelight, системный трей, WebView LiveKit |
 | База данных | `supabase/migrations/` | PostgreSQL 15+, RLS, внешние ключи, индексы |
-| Развёртывание | `deployment/` | Docker Compose (Supabase self-hosted + LiveKit + Caddy), один `install.sh` |
-| Документация | `*.md` | Аудит, архитектура, установка, API, безопасность, тестирование |
+| Развёртывание | `deployment/` | Docker Compose (Supabase self-hosted, LiveKit, Caddy), `install.sh` |
+| Документация | `*.md`, `protocol/` | архитектура, установка, API, безопасность, тестирование |
 
-## Быстрый старт для разработки
+## Быстрый старт
 
-Требования: JDK 21, Node.js 22+, Android SDK (для Android), Docker (для полного стека).
+Требования: JDK 21, Node.js 22+, Android SDK для Android, Docker для полного стека.
 
 ```bash
-# 1. Web: зависимости, проверка типов, тесты, сборка
+# Web: зависимости, типы, тесты, сборка
 npm ci
 npm run typecheck
 npm test
 npm run build
 
-# 2. Backend + общая логика: тесты (embedded PostgreSQL, RLS, звонки, идемпотентность)
+# Backend и общая логика
 ./gradlew :backend:test :shared:desktopTest
 
-# 3. Локальный backend без Docker (встроенный PostgreSQL + тестовая авторизация)
+# Локальный backend без Docker (embedded PostgreSQL, тестовая авторизация)
 ./gradlew :backend:devServer
 # API: http://localhost:8080/api/v1/health
 
-# 4. Web в режиме разработки (проксирует запросы на http://localhost:8080)
+# Web в режиме разработки
 VITE_API_URL=http://localhost:8080 npm run dev
 
-# 5. Android debug APK
+# Android debug APK
 ./gradlew :composeApp:assembleDebug
 adb install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk
 
-# 6. Windows-приложение (на Windows)
-gradlew.bat :composeApp:packageMsi :composeApp:packageExe
+# Desktop-установщики (на Windows)
+gradlew.bat :composeApp:packageMsi :composeApp:packageExe :composeApp:createDistributable
 ```
 
-Для физического телефона в локальной сети укажите адрес компьютера на экране входа («Адрес сервера») или соберите APK с `CONVERT_API_URL=http://<LAN-IP>:8080`.
+Физический телефон в локальной сети: укажите адрес компьютера на экране входа или соберите APK с `CONVERT_API_URL=http://<LAN-IP>:8080`.
 
-## Установка на VPS одной командой
+Локальный backend: `MESH_ENABLED=true` по умолчанию, идентичность узла хранится в `var/mesh/node-identity.json`. Суперадминистратор задаётся переменной окружения `SUPERADMIN_USERNAME`; значение в репозиторий не записывается.
+
+## Установка на VPS
 
 ```bash
 git clone https://github.com/aibro-ctrl/Convert.git /opt/convert
@@ -61,51 +77,50 @@ chmod +x *.sh
 sudo ./install.sh
 ```
 
-Скрипт проверит сервер, установит Docker, сгенерирует секреты, развернёт Supabase (PostgreSQL, Auth, REST, Realtime, Storage, Studio), backend, LiveKit с TURN, Caddy с автоматическим HTTPS, создаст администратора, настроит firewall, резервное копирование и cron-обновление TURN-сертификата. Повторный запуск безопасен и не удаляет данные.
+Скрипт проверяет сервер, устанавливает Docker, генерирует секреты, разворачивает Supabase (PostgreSQL, Auth, REST, Realtime, Storage, Studio), backend, LiveKit с TURN, Caddy с HTTPS, создаёт администратора, настраивает firewall, резервное копирование и cron-обновление TURN-сертификата. Повторный запуск сохраняет данные.
 
-Домены (A-записи на IP сервера): `chat.example.com`, `api.chat.example.com` (или используйте один домен для Web/API), `livekit.chat.example.com`, `turn.chat.example.com`, `supabase.chat.example.com`. По умолчанию API доступен на том же домене, что и Web (`https://DOMAIN/api/v1`), а `api.DOMAIN` создаётся как дополнительный. Полная инструкция — [INSTALL.md](INSTALL.md).
+Домены (A-записи на IP сервера): `chat.example.com`, `livekit.chat.example.com`, `turn.chat.example.com`, `supabase.chat.example.com`. API доступен на домене Web (`https://DOMAIN/api/v1`). Инструкция: [INSTALL.md](INSTALL.md).
 
 Управление сервером:
 
 ```bash
 sudo ./status.sh          # состояние сервисов и health-check
 sudo ./logs.sh backend    # логи
-sudo ./backup.sh          # резервная копия PostgreSQL + Storage + .env
+sudo ./backup.sh          # резервная копия PostgreSQL, Storage, .env
 sudo ./restore.sh         # восстановление из последней копии
-sudo ./update.sh          # обновление кода/образов без потери данных
-sudo ./uninstall.sh       # удаление контейнеров (данные сохраняются)
+sudo ./update.sh          # обновление без потери данных
+sudo ./uninstall.sh       # удаление контейнеров, данные сохраняются
 ```
 
-## Реализованная функциональность
+## Функциональность
 
-- **Аккаунты:** регистрация, вход, выход, refresh JWT, восстановление пароля (нужен SMTP), смена пароля/email, профиль, аватар, статус, приватность последней активности, поиск, друзья и заявки, блокировка, роли, бан/мут, удаление пользователя администратором.
-- **Чаты:** личные, групповые, публичные и приватные; участники и роли; переименование; закреплённые сообщения; избранное; непрочитанные и упоминания; поиск; индикатор набора; статусы прочтения; синхронизация через WebSocket + polling-резерв.
-- **Сообщения:** текст, ответы, редактирование, удаление, пересылка, реакции, опросы (включая анонимные без хранения автора голоса), вложения.
-- **Файлы:** до 50 МБ, allowlist MIME, приватный bucket `convert-media`, короткоживущие подписанные URL, проксирование через backend.
-- **Уведомления:** WebSocket-события + локальные/системные уведомления Android и Windows, настройка отключения чата, опциональный FCM (требует `google-services.json` владельца).
-- **Звонки:** аудио/видео 1:1 и групповые через LiveKit; микрофон/камера, переключение камер, выбор устройств, принять/отклонить/завершить, входящий вызов, переподключение, освобождение ресурсов; TURN (UDP + TLS) встроен в LiveKit.
-- **Совместимость:** Web-интерфейс и визуальный стиль сохранены; адаптер `src/utils/api.ts` переводит его на `/api/v1`.
-- **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация.
+- **Аккаунты:** регистрация, вход по email или username, выход, refresh JWT, восстановление пароля (нужен SMTP), смена пароля и email, профиль, аватар, статус, приватность, поиск, друзья и заявки, блокировка, роли, бан, мут, удаление пользователя администратором.
+- **Чаты:** личные, групповые, публичные и приватные; участники и роли; переименование; закреплённые сообщения; избранное; непрочитанные и упоминания; поиск; индикатор набора; статусы прочтения; синхронизация через WebSocket и polling.
+- **Сообщения:** текст, ответы, редактирование, удаление, пересылка, реакции, опросы, вложения, голосовые сообщения, видеосообщения (кружки).
+- **Файлы:** до 50 МБ, allowlist MIME, приватный bucket `convert-media`, подписанные URL, проксирование через backend, Range-запросы.
+- **Уведомления:** WebSocket-события, локальные и системные уведомления Android и Desktop, отключение чата, опциональный FCM (нужен `google-services.json`).
+- **Звонки:** аудио и видео 1:1 и групповые через LiveKit; микрофон и камера, переключение камер, выбор устройств в настройках, принять/отклонить/завершить, входящий вызов, переподключение; TURN (UDP + TLS) в составе LiveKit.
+- **Администрирование:** защищённые admin-endpoint’ы, очистка сообщений, модерация, защищённый суперадминистратор из окружения.
+- **Convert Mesh:** discovery, health, выбор сервера, failover, `/sync`, gateway-прокси, настройки «Сервер и сеть» в Web и Compose.
+
+## Windows-сборка
+
+Установщик MSI/EXE собирается в GitHub Actions на `windows-latest`. В упакованный runtime входят все модули JDK; приложение запускается как GUI-процесс без консольного окна. Ошибки запуска записываются в `%USERPROFILE%\.convert\startup-error.log`. Портативная сборка: задача `:composeApp:createDistributable`, архив `Convert-2.0.0-windows-portable.zip`. Рабочий процесс `Windows pre-release` запускается вручную (`workflow_dispatch`).
 
 ## Документация
 
-- [AUDIT.md](AUDIT.md) — аудит исходного проекта 1.x.
-- [FEATURES.md](FEATURES.md) — инвентаризация функций и их судьба.
-- [BUGS.md](BUGS.md) — реестр ошибок и уязвимостей.
-- [ARCHITECTURE.md](ARCHITECTURE.md) — архитектура 2.0.
-- [MIGRATION.md](MIGRATION.md) — миграция данных и API.
-- [INSTALL.md](INSTALL.md) — установка backend, Android, Windows, Web.
-- [UPDATE.md](UPDATE.md) — обновление сервера и клиентов.
-- [BACKUP.md](BACKUP.md) — резервное копирование и восстановление.
-- [API.md](API.md) — REST и WebSocket API.
-- [DATABASE.md](DATABASE.md) — схема БД, RLS, индексы.
-- [SECURITY.md](SECURITY.md) — модель угроз и ограничения.
-- [DEVELOPMENT.md](DEVELOPMENT.md) — структура и правила разработки.
-- [TESTING.md](TESTING.md) — тесты и чек-лист межплатформенной проверки.
-- [PROGRESS.md](PROGRESS.md) — состояние работ по фазам.
+- [protocol/MESH_PROTOCOL.md](protocol/MESH_PROTOCOL.md) — протокол Convert Mesh, эндпоинты, gateway-прокси, выбор сервера, очередь.
+- [UNIVERSAL_INSTALLATION.md](UNIVERSAL_INSTALLATION.md) — архитектура Convert Mesh и матрица готовности.
+- [E2EE_ARCHITECTURE.md](E2EE_ARCHITECTURE.md), [KEY_MANAGEMENT.md](KEY_MANAGEMENT.md), [SECURE_MEDIA.md](SECURE_MEDIA.md) — проектирование E2EE и текущее состояние.
+- [FEDERATION_SETUP.md](FEDERATION_SETUP.md), [FEDERATION_CLIENT_PROTOCOL.md](FEDERATION_CLIENT_PROTOCOL.md) — федерация и клиентский протокол.
+- [SERVER_DISCOVERY_AND_ROUTING.md](SERVER_DISCOVERY_AND_ROUTING.md), [FRONTEND_FEDERATION_REDESIGN.md](FRONTEND_FEDERATION_REDESIGN.md) — discovery, маршрутизация, клиентские экраны.
+- [SERVER_ADMINISTRATION.md](SERVER_ADMINISTRATION.md), [WINDOWS_NODE.md](WINDOWS_NODE.md), [WINDOWS_VPS_INSTALLER.md](WINDOWS_VPS_INSTALLER.md), [LINUX_INSTALLER.md](LINUX_INSTALLER.md), [MACOS_INSTALLER.md](MACOS_INSTALLER.md) — планы установщиков и администрирования.
+- [AUDIT.md](AUDIT.md), [FEATURES.md](FEATURES.md), [BUGS.md](BUGS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [MIGRATION.md](MIGRATION.md) — аудит и история 2.0.
+- [INSTALL.md](INSTALL.md), [UPDATE.md](UPDATE.md), [BACKUP.md](BACKUP.md), [API.md](API.md), [DATABASE.md](DATABASE.md), [SECURITY.md](SECURITY.md) — эксплуатация и API.
+- [DEVELOPMENT.md](DEVELOPMENT.md), [TESTING.md](TESTING.md), [PROGRESS.md](PROGRESS.md) — разработка, тесты, состояние работ.
 
 ## Статус и ограничения
 
-Проверено в среде разработки: сборка и тесты backend (включая RLS и полный API-сценарий), тесты общей Kotlin-логики, `tsc`, 9 тестов Web-адаптера, production-сборка Web, сборка Android APK и установка на физический телефон (Samsung, Android 15). Windows-установщик и Docker-образы собираются в GitHub Actions на соответствующих ОС; полный стек Supabase + LiveKit требует VPS с публичным IP и реальных устройств для проверки звонков через NAT. См. [PROGRESS.md](PROGRESS.md) и [TESTING.md](TESTING.md).
+Проверено локально: тесты backend (API, RLS, звонки, `/sync`, mesh на трёх узлах, gateway-прокси, каталог ключей E2EE), тесты общей Kotlin-логики (conformance, выбор сервера, failover, очередь, HTTP-транспорт), тесты Web (адаптер API, mesh, runtime), `tsc`, production-сборка Web, сборка Android APK, запуск Android на эмуляторе, desktop-сборка в упакованном runtime. Windows-установщики собираются в GitHub Actions.
 
-Не реализовано намеренно или требует владельца: E2EE; FCM/APNs push без ключей владельца; настоящее сквозное тестирование звонков без развёрнутого LiveKit и TURN; горизонтальное масштабирование realtime-хаба (одна реплика backend).
+Не реализовано: шифрование сообщений, вложений и звонков E2EE; федеративная доставка сообщений между независимыми узлами; расширенный Windows-установщик с серверным узлом и `ConvertServerInstaller.exe`; установщики Linux/macOS для узла Convert Mesh; FCM/APNs без ключей владельца; горизонтальное масштабирование realtime-хаба. Полный список: [PROGRESS.md](PROGRESS.md).
