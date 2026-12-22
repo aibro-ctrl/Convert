@@ -31,6 +31,8 @@ expect object PlatformInfo {
     val deviceName: String
     val version: String
     val defaultBaseUrl: String
+    /** Build-time bootstrap directory URLs (for public server discovery from any network). */
+    val directoryUrls: List<String>
 }
 
 expect object PlatformBridge {
@@ -41,6 +43,8 @@ expect object PlatformBridge {
     fun pushToken(): String?
     /** Writes decrypted attachment bytes to app-private cache and returns a local file URL for UI. */
     fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String?
+    /** Synchronously probes the local network for Convert nodes (call from an IO dispatcher). */
+    fun discoverServerUrls(): List<String>
 }
 
 @Composable

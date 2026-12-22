@@ -74,6 +74,11 @@ actual object PlatformInfo {
     actual val deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
     actual val version: String = "2.0.0"
     actual val defaultBaseUrl: String = BuildConfig.DEFAULT_API_URL
+    actual val directoryUrls: List<String> = buildList {
+        addAll(BuildConfig.DEFAULT_DIRECTORY_URLS.split(',').map { it.trim() }.filter { it.isNotEmpty() })
+        // Debug builds can reach a dev backend through `adb reverse tcp:8080 tcp:8080`.
+        if (BuildConfig.DEBUG) add("http://127.0.0.1:8080")
+    }
 }
 
 private class AndroidSessionStore(context: Context) : SessionStore {
@@ -261,6 +266,46 @@ actual object PlatformBridge {
     actual fun setUnreadBadge(count: Int) {}
 
     actual fun pushToken(): String? = appContext?.getSharedPreferences("convert_push", Context.MODE_PRIVATE)?.getString("fcm_token", null)
+
+    actual fun discoverServerUrls(): List<String> {
+        val found = LinkedHashSet<String>()
+        runCatching {
+            val socket = java.net.DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 250
+            }
+            try {
+                val targets = LinkedHashSet<String>()
+                targets += "255.255.255.255"
+                java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .filter { it.isUp && !it.isLoopback }
+                    .flatMap { it.interfaceAddresses }
+                    .mapNotNull { it.broadcast?.hostAddress }
+                    .forEach { targets += it }
+                val request = "CONVERT_DISCOVER_V1".toByteArray(Charsets.UTF_8)
+                for (target in targets) {
+                    runCatching {
+                        socket.send(java.net.DatagramPacket(request, request.size, java.net.InetAddress.getByName(target), 47811))
+                    }
+                }
+                val deadline = System.currentTimeMillis() + 1500
+                val buffer = ByteArray(512)
+                val regex = Regex("\"baseUrl\"\\s*:\\s*\"([^\"]+)\"")
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        val packet = java.net.DatagramPacket(buffer, buffer.size)
+                        socket.receive(packet)
+                        val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        regex.find(text)?.groupValues?.getOrNull(1)?.let { found += it }
+                    } catch (_: java.net.SocketTimeoutException) {
+                    }
+                }
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+        return found.toList()
+    }
 
     actual fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String? = runCatching {
         val context = appContext ?: return@runCatching null

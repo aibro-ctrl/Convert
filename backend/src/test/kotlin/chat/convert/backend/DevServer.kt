@@ -29,6 +29,7 @@ object DevServer {
             }
         }
         val uploadDir = Files.createTempDirectory("convert-dev-uploads")
+        val advertisedBase = System.getenv("DEV_PUBLIC_URL") ?: chat.convert.backend.LanDiscovery.localBaseUrl(port, "")
         val config = AppConfig(
             port = port,
             databaseUrl = postgres.getJdbcUrl("postgres", "postgres"),
@@ -37,7 +38,7 @@ object DevServer {
             supabaseUrl = "http://localhost:8000",
             supabaseAnonKey = "dev-anon",
             supabaseServiceKey = "dev-service",
-            publicUrl = System.getenv("DEV_PUBLIC_URL") ?: "http://localhost:$port",
+            publicUrl = advertisedBase,
             storageMode = "local",
             localStorageDir = uploadDir,
             livekitUrl = System.getenv("LIVEKIT_URL") ?: "ws://localhost:7880",
@@ -58,7 +59,11 @@ object DevServer {
         }
         fakeAuth.onUserDeleted = { id -> db.tx { c -> c.exec("delete from auth.users where id = ?", id) } }
         val app = ConvertApp(config, db, fakeAuth, LocalFileStorage(uploadDir))
+        val discovery = chat.convert.backend.LanDiscovery.start(
+            port, advertisedBase, config.meshName, app.mesh?.identity?.serverId ?: "dev-node",
+        )
         Runtime.getRuntime().addShutdownHook(Thread {
+            runCatching { discovery?.close() }
             runCatching { db.close() }
             runCatching { postgres.close() }
         })

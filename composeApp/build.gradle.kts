@@ -79,7 +79,9 @@ android {
         versionCode = 20000
         versionName = appVersion
         val defaultApiUrl = System.getenv("CONVERT_API_URL") ?: "http://10.0.2.2:8080"
+        val directoryUrls = System.getenv("CONVERT_DIRECTORY_URLS") ?: ""
         buildConfigField("String", "DEFAULT_API_URL", "\"$defaultApiUrl\"")
+        buildConfigField("String", "DEFAULT_DIRECTORY_URLS", "\"$directoryUrls\"")
     }
     packaging {
         resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/INDEX.LIST", "META-INF/io.netty.versions.properties")

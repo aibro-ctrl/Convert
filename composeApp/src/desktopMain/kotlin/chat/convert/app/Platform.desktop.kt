@@ -49,6 +49,7 @@ actual object PlatformInfo {
     actual val deviceName: String = System.getenv("COMPUTERNAME") ?: System.getProperty("user.name", "Windows PC")
     actual val version: String = "2.0.0"
     actual val defaultBaseUrl: String = System.getenv("CONVERT_API_URL")?.takeIf { it.isNotBlank() } ?: "http://localhost:8080"
+    actual val directoryUrls: List<String> = (System.getenv("CONVERT_DIRECTORY_URLS") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 private fun convertHome(): Path {
@@ -230,6 +231,46 @@ actual object PlatformBridge {
     }
 
     actual fun pushToken(): String? = null
+
+    actual fun discoverServerUrls(): List<String> {
+        val found = LinkedHashSet<String>()
+        runCatching {
+            val socket = java.net.DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 250
+            }
+            try {
+                val targets = LinkedHashSet<String>()
+                targets += "255.255.255.255"
+                java.net.NetworkInterface.getNetworkInterfaces().toList()
+                    .filter { it.isUp && !it.isLoopback }
+                    .flatMap { it.interfaceAddresses }
+                    .mapNotNull { it.broadcast?.hostAddress }
+                    .forEach { targets += it }
+                val request = "CONVERT_DISCOVER_V1".toByteArray(Charsets.UTF_8)
+                for (target in targets) {
+                    runCatching {
+                        socket.send(java.net.DatagramPacket(request, request.size, java.net.InetAddress.getByName(target), 47811))
+                    }
+                }
+                val deadline = System.currentTimeMillis() + 1200
+                val buffer = ByteArray(512)
+                val regex = Regex("\"baseUrl\"\\s*:\\s*\"([^\"]+)\"")
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        val packet = java.net.DatagramPacket(buffer, buffer.size)
+                        socket.receive(packet)
+                        val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                        regex.find(text)?.groupValues?.getOrNull(1)?.let { found += it }
+                    } catch (_: java.net.SocketTimeoutException) {
+                    }
+                }
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+        return found.toList()
+    }
     actual fun cacheDecryptedFile(fileName: String, bytes: ByteArray): String? = runCatching {
         val dir = java.io.File(System.getProperty("java.io.tmpdir"), "convert-attachments").apply { mkdirs() }
         val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(120).ifBlank { "file" }

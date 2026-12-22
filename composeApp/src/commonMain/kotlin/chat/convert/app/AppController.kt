@@ -188,6 +188,8 @@ class AppController(
     private val e2ee = E2eeClient(api, e2eeStorage)
     private val meshQueue = OfflineMessageQueue(JsonOutgoingQueueStore(meshStorage.get("queue")) { meshStorage.put("queue", it) })
     private val meshPins = StoragePinnedServerStore(meshStorage)
+    private var discoveredServerUrls: List<String> = emptyList()
+    private var lastLanDiscoveryAtMs: Long = 0L
     private var meshManager: MeshConnectionManager = buildMeshManager()
     private val meshMutex = Mutex()
     private var meshReady = false
@@ -233,8 +235,7 @@ class AppController(
             onTokensRefreshed = { access, refresh -> api.applyRefreshedTokens(access, refresh) },
             getHomeServerId = { api.homeServerId },
         )
-        val custom = meshPrefs.customDirectoryUrl?.takeIf { it.isNotBlank() }
-        val directories: List<String> = if (custom != null) listOf(custom as String) else listOf(api.baseUrl.trimEnd('/'))
+        val directories = directoryUrls()
         val selection = MeshSelectionConfig(
             preferredRegion = if (meshPrefs.autoSelection) meshPrefs.preferredRegion else null,
             manualServerId = if (meshPrefs.autoSelection) null else meshPrefs.manualServerId,
@@ -249,6 +250,35 @@ class AppController(
             recoveryThreshold = 2,
             failureCooldownMs = 30_000,
         )
+    }
+
+    private fun directoryUrls(): List<String> {
+        val custom = meshPrefs.customDirectoryUrl?.takeIf { it.isNotBlank() }
+        if (custom != null) return listOf(custom)
+        val builtIn = listOfNotNull(
+            api.baseUrl.takeIf { it.isNotBlank() }?.trimEnd('/'),
+            PlatformInfo.defaultBaseUrl.takeIf { it.isNotBlank() }?.trimEnd('/'),
+        ) + PlatformInfo.directoryUrls
+        // Prefer LAN-discovered nodes first so the nearest local server wins when present.
+        return (discoveredServerUrls + builtIn).map { it.trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    /** Finds Convert nodes on the local network and adds their URLs to mesh discovery. */
+    private suspend fun discoverLanServers() {
+        if (meshPrefs.customDirectoryUrl != null) return
+        val now = Clock.System.now().toEpochMilliseconds()
+        if (now - lastLanDiscoveryAtMs < 5_000L) return
+        lastLanDiscoveryAtMs = now
+        val found = runCatching {
+            withContext(Dispatchers.IO) { PlatformBridge.discoverServerUrls() }
+        }.getOrDefault(emptyList())
+        val normalized = found.mapNotNull { runCatching { ConvertApi.normalizeBaseUrl(it) }.getOrNull() }.filter { it.isNotBlank() }
+        if (normalized.isEmpty()) return
+        val next = (normalized + discoveredServerUrls).distinct()
+        if (next != discoveredServerUrls) {
+            discoveredServerUrls = next
+            meshManager.updateDirectoryUrls(directoryUrls())
+        }
     }
 
     private fun toMeshServer(candidate: MeshScoredCandidate, entries: Map<String, MeshDirectoryEntry>): MeshServerItem {
@@ -301,11 +331,23 @@ class AppController(
     }
 
     private suspend fun connectMeshInternal(failover: Boolean): MeshConnectResult = meshMutex.withLock {
+        runCatching { discoverLanServers() }
         val previous = meshManager.currentRecord
         val eventCountBefore = meshManager.events().size
         val now = Clock.System.now().toEpochMilliseconds()
         val result = if (failover) meshManager.onCurrentServerFailed(now) else meshManager.connect(now)
         val record = meshManager.currentRecord
+        // Before login there is no session to restore, but the login form still needs a reachable
+        // server: route API calls to the fastest verified node discovered on this network.
+        if (record == null && _auth.value !is AuthState.LoggedIn) {
+            val best = meshManager.preferredRecord
+                ?: meshManager.lastDecision?.ranked?.firstOrNull()?.serverId?.let { id -> meshManager.verifiedEntries().firstOrNull { it.record.serverId == id }?.record }
+            if (best != null) {
+                api.updateBaseUrl(best.baseUrl)
+                _serverUrl.value = best.baseUrl
+                publishMeshState()
+            }
+        }
         if (meshManager.status == MeshConnectionStatus.CONNECTED && record != null) {
             val baseChanged = api.baseUrl.trimEnd('/') != record.baseUrl.trimEnd('/')
             val gatewayChanged = previous != null && previous.serverId != record.serverId
@@ -396,6 +438,7 @@ class AppController(
 
     fun bootstrap() {
         scope.launch {
+            runCatching { connectMeshInternal(false) }
             val stored = api.restoreSession()
             if (stored?.accessToken.isNullOrBlank()) {
                 clearSessionState()
@@ -456,6 +499,7 @@ class AppController(
             if (password.isBlank()) { _authError.value = "Введите пароль"; return@launch }
             _authLoading.value = true
             try {
+                runCatching { connectMeshInternal(false) }
                 val result = api.login(email, password)
                 onLoggedIn(result.user)
             } catch (e: Exception) {
@@ -475,6 +519,7 @@ class AppController(
             if (!email.contains('@') || !email.substringAfter('@').contains('.')) { _authError.value = "Некорректный email"; return@launch }
             _authLoading.value = true
             try {
+                runCatching { connectMeshInternal(false) }
                 val result = api.register(email.trim(), password, username.trim(), displayName.ifBlank { null })
                 if (result.emailConfirmationRequired) {
                     onEmailConfirmation(email.trim())
@@ -493,6 +538,7 @@ class AppController(
     fun checkUsername(username: String, onResult: (Boolean, Boolean) -> Unit) {
         scope.launch {
             try {
+                if (_auth.value !is AuthState.LoggedIn) runCatching { connectMeshInternal(false) }
                 val res = api.checkUsername(username)
                 onResult(res.available, res.valid)
             } catch (e: Exception) {
@@ -507,6 +553,7 @@ class AppController(
             Validation.email(email)?.let { _authError.value = it; return@launch }
             _authLoading.value = true
             try {
+                runCatching { connectMeshInternal(false) }
                 api.recover(email)
                 onSent()
                 emitInfo("Если аккаунт существует, письмо со ссылкой для сброса пароля отправлено")

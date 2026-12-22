@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,18 +112,24 @@ fun App() {
 @Composable
 private fun AppContent(controller: AppController) {
     val auth by controller.auth.collectAsState()
-    when (val state = auth) {
-        AuthState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        AuthState.LoggedOut -> AuthScreen(controller)
-        is AuthState.LoggedIn -> {
-            MainScreen(controller, state.user)
-            val activeCall by controller.activeCall.collectAsState()
-            val incoming by controller.incomingCalls.collectAsState()
-            val call = activeCall
-            if (call != null) {
-                ActiveCallOverlay(controller, call)
-            } else {
-                incoming.firstOrNull()?.let { IncomingCallDialog(controller, it) }
+    Box(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+        when (val state = auth) {
+            AuthState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            AuthState.LoggedOut -> AuthScreen(controller)
+            is AuthState.LoggedIn -> {
+                MainScreen(controller, state.user)
+                val activeCall by controller.activeCall.collectAsState()
+                val incoming by controller.incomingCalls.collectAsState()
+                val call = activeCall
+                if (call != null) {
+                    ActiveCallOverlay(controller, call)
+                } else {
+                    incoming.firstOrNull()?.let { IncomingCallDialog(controller, it) }
+                }
             }
         }
     }
@@ -276,6 +283,15 @@ private fun AuthScreen(controller: AppController) {
     val usernameRegex = remember { Regex("^[A-Za-z0-9_.-]{3,32}$") }
     val emailValid = remember(email) { Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email.trim()) }
     val (pwScore, _) = passwordScore(password)
+    val authScroll = rememberScrollState()
+    val authScope = rememberCoroutineScope()
+
+    LaunchedEffect(showServer, showServerAdvanced) {
+        if (showServer) {
+            delay(180)
+            authScroll.animateScrollTo(authScroll.maxValue)
+        }
+    }
 
     LaunchedEffect(username) {
         val value = username.trim()
@@ -305,7 +321,7 @@ private fun AuthScreen(controller: AppController) {
         )
 
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 20.dp, vertical = 24.dp),
+            Modifier.fillMaxSize().verticalScroll(authScroll).padding(horizontal = 20.dp).padding(top = 24.dp, bottom = 120.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(8.dp))
@@ -556,11 +572,11 @@ private fun AuthScreen(controller: AppController) {
                         }
                         if (showServerAdvanced) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Адрес сервера: https://chat.example.com") })
+                                OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) authScope.launch { delay(250); authScroll.animateScrollTo(authScroll.maxValue) } }, placeholder = { Text("Адрес сервера: https://chat.example.com") })
                                 TextButton(onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifEmpty { null }) }) { Text("Подключить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
                             }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f), placeholder = { Text("Прямой адрес: https://chat.example.com") })
+                                OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) authScope.launch { delay(250); authScroll.animateScrollTo(authScroll.maxValue) } }, placeholder = { Text("Прямой адрес: https://chat.example.com") })
                                 TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
                             }
                         }

@@ -172,6 +172,13 @@ fun main() {
     val auth = CachingAuthGateway(SupabaseAuthGateway(config))
     val storage: FileStorage = if (config.storageMode == "supabase") SupabaseFileStorage(config) else LocalFileStorage(config.localStorageDir)
     val app = ConvertApp(config, db, auth, storage)
+    val discovery = if (config.meshEnabled) LanDiscovery.start(
+        config.port,
+        config.meshBaseUrl.ifBlank { config.publicUrl },
+        config.meshName,
+        app.mesh?.identity?.serverId ?: "convert-node",
+    ) else null
+    Runtime.getRuntime().addShutdownHook(Thread { runCatching { discovery?.close() } })
     embeddedServer(Netty, port = config.port, host = "0.0.0.0") { module(app) }.start(wait = true)
 }
 

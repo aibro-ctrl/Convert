@@ -3,6 +3,7 @@ package chat.convert.shared.mesh
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.Instant
 
 data class MeshProbeResult(
@@ -76,7 +77,7 @@ data class MeshConnectResult(
  * messages stay in the durable [OfflineMessageQueue] and are resent with the same client ids.
  */
 class MeshConnectionManager(
-    private val directoryUrls: List<String>,
+    directoryUrls: List<String>,
     private val transport: MeshGatewayTransport,
     private val queue: OfflineMessageQueue,
     private val selectionConfig: MeshSelectionConfig = MeshSelectionConfig(),
@@ -86,6 +87,13 @@ class MeshConnectionManager(
     private val failureCooldownMs: Long = 30_000,
     private val maxRecordAgeMs: Long = 24 * 60 * 60 * 1000L,
 ) {
+    private var directoryUrls: List<String> = directoryUrls.distinct()
+
+    /** Replaces discovery endpoints (for example after LAN UDP discovery finds a local node). */
+    fun updateDirectoryUrls(urls: List<String>) {
+        directoryUrls = urls.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
+    }
+
     private val verifier = ServerIdentityVerifier(pins)
     private val selector = ServerSelectionEngine(selectionConfig)
     private val healthTracker = ServerHealthTracker(failureThreshold, recoveryThreshold)
@@ -106,6 +114,9 @@ class MeshConnectionManager(
         private set
     /** Last selection decision, including eligible ranking and exclusion reasons (for diagnostics/UI). */
     var lastDecision: MeshSelectionDecision? = null
+        private set
+    /** Fastest verified record seen in the last selection, even if session restoration later failed (pre-login routing). */
+    var preferredRecord: MeshServerRecord? = null
         private set
 
     private val directoryCache = LinkedHashMap<String, MeshDirectoryEntry>()
@@ -145,19 +156,39 @@ class MeshConnectionManager(
         // not prevent probing/keeping an already known gateway, but unverified records are ignored.
         val entries = LinkedHashMap(directoryCache)
         var directoryOk = false
-        for (url in directoryUrls.distinct()) {
-            val response = try {
-                transport.fetchDirectory(url)
-            } catch (e: Exception) {
-                emit(MeshEventTypes.DIRECTORY_FAILED, null, null, null, e.message ?: "Directory request failed", nowMs)
+        // Probe all directory/bootstrap and LAN-discovered URLs in parallel with a short timeout so one
+        // unreachable fallback (for example an emulator alias on a physical phone) never stalls discovery.
+        val directoryResponses = coroutineScope {
+            directoryUrls.distinct().map { url ->
+                async {
+                    val response = try {
+                        withTimeoutOrNull(2_500L) { transport.fetchDirectory(url) }
+                    } catch (e: Exception) {
+                        emit(MeshEventTypes.DIRECTORY_FAILED, null, null, null, e.message ?: "Directory request failed", nowMs)
+                        null
+                    }
+                    url to response
+                }
+            }.awaitAll()
+        }
+        for ((url, response) in directoryResponses) {
+            if (response == null) {
+                if (url.isNotBlank()) emit(MeshEventTypes.DIRECTORY_FAILED, null, null, null, "Directory request failed", nowMs)
                 continue
             }
             if (response.protocolVersion != MeshProtocol.VERSION) continue
             directoryOk = true
+            val directoryOrigin = url.trim().trimEnd('/')
+            val loopbackDirectory = UrlParts(directoryOrigin).let { it.host == "127.0.0.1" || it.host == "localhost" || it.host == "10.0.2.2" }
             for (entry in response.entries) {
                 if (!verifier.verifyEntry(entry).ok) continue
                 if (recordAgeMs(entry.record, nowMs) > maxRecordAgeMs) continue
-                entries[entry.record.serverId] = entry
+                // Debug convenience: if the directory itself was reached over loopback / emulator alias
+                // (adb reverse or Android emulator), route to that same origin instead of an unreachable LAN IP.
+                val effective = if (loopbackDirectory && directoryOrigin.isNotBlank() &&
+                    !entry.record.baseUrl.startsWith("http://127.0.0.1") && !entry.record.baseUrl.startsWith("http://localhost") && !entry.record.baseUrl.startsWith("http://10.0.2.2")
+                ) entry.copy(record = entry.record.copy(baseUrl = directoryOrigin)) else entry
+                entries[effective.record.serverId] = effective
             }
         }
         directoryCache.clear()
@@ -200,6 +231,7 @@ class MeshConnectionManager(
 
             val chosenId = decision.selectedServerId
             val chosen = byId.getValue(chosenId)
+            preferredRecord = chosen.record
 
             if (currentRecord?.serverId == chosenId && !decision.switched) {
                 status = MeshConnectionStatus.CONNECTED
@@ -212,7 +244,7 @@ class MeshConnectionManager(
             emit(MeshConnectionStatus.VERIFYING.name.lowercase(), chosenId, previous?.serverId, decision.reason, null, nowMs)
 
             val authenticated = try {
-                transport.authenticate(chosen.record)
+                withTimeoutOrNull(4_000L) { transport.authenticate(chosen.record) } ?: false
             } catch (e: Exception) {
                 false
             }
@@ -225,7 +257,7 @@ class MeshConnectionManager(
 
             status = MeshConnectionStatus.RECONNECTING
             val sync = try {
-                transport.sync(chosen.record, syncCursor)
+                withTimeoutOrNull(4_000L) { transport.sync(chosen.record, syncCursor) }
             } catch (e: Exception) {
                 null
             }
@@ -265,7 +297,7 @@ class MeshConnectionManager(
         val record = entry.record
         val failed = MeshCandidate(record, entry.health, latencyMs = null, healthAgeMs = Long.MAX_VALUE, statusOverride = "OFFLINE")
         val result = try {
-            transport.probe(record)
+            withTimeoutOrNull(2_500L) { transport.probe(record) } ?: MeshProbeResult(false, error = "probe timeout")
         } catch (e: Exception) {
             MeshProbeResult(false, error = e.message)
         }
@@ -309,4 +341,8 @@ class MeshConnectionManager(
         val instant = runCatching { Instant.parse(value) }.getOrNull() ?: return Long.MAX_VALUE
         return (nowMs - instant.toEpochMilliseconds()).coerceAtLeast(0)
     }
+}
+
+private data class UrlParts(val raw: String) {
+    val host: String get() = raw.substringAfter("://", raw).substringBefore('/').substringBefore(':').lowercase()
 }
