@@ -25,8 +25,13 @@ import chat.convert.backend.repo.ServiceException
 import chat.convert.backend.repo.UsersRepository
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.ResultSet
@@ -87,6 +92,16 @@ import java.util.UUID
     val actorAvatarUrl: String? = null, val actorAddress: String, val peerId: String,
 )
 
+@Serializable internal data class FederatedReactionPayload(
+    val threadId: String, val messageId: String, val emoji: String, val userId: String, val added: Boolean,
+)
+
+data class FederatedReactionOutcome(
+    val threadId: UUID,
+    /** (local conversation projection id, local owner user id) pairs that need a realtime event. */
+    val projections: List<Pair<UUID, UUID>>,
+)
+
 data class FederatedConversationRow(
     val id: UUID, val threadId: UUID, val ownerUserId: UUID, val peerServerId: String, val peerUserId: String?,
     val peerUsername: String, val peerDisplayName: String?, val peerAvatarUrl: String?, val peerAddress: String,
@@ -116,6 +131,8 @@ class FederatedChatService(
     var onOutboxSuggested: (() -> Unit)? = null
     /** Called with (local user id, event type such as friend.request / friend.accepted). */
     var onFriendUpdated: (suspend (UUID, String) -> Unit)? = null
+    /** Called for realtime reaction fan-out: (ownerId, conversationId, messageId, emoji, userId, added). */
+    var onReactionUpdated: (suspend (UUID, String, String, String, String, Boolean) -> Unit)? = null
 
     private val localServerId: String get() = mesh.identity.serverId
     private val attachmentListSerializer = ListSerializer(AttachmentDto.serializer())
@@ -740,6 +757,96 @@ class FederatedChatService(
         onFriendUpdated?.invoke(localPeer, "friend.removed")
     }
 
+    private fun parseReactions(raw: String?): MutableMap<String, MutableList<String>> {
+        val result = LinkedHashMap<String, MutableList<String>>()
+        raw?.let { text ->
+            runCatching { meshJson.parseToJsonElement(text).jsonObject }.getOrNull()?.forEach { (emoji, users) ->
+                result[emoji] = users.jsonArray.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toMutableList()
+            }
+        }
+        return result
+    }
+
+    private fun reactionsJson(map: Map<String, List<String>>): String =
+        meshJson.encodeToString(JsonObject.serializer(), JsonObject(map.mapValues { (_, users) -> JsonArray(users.map { JsonPrimitive(it) }) }))
+
+    private fun mutateReaction(raw: String?, emoji: String, userId: String, added: Boolean): String {
+        val map = parseReactions(raw)
+        val users = map.getOrPut(emoji) { mutableListOf() }
+        if (added) {
+            if (userId !in users) users.add(userId)
+        } else {
+            users.remove(userId)
+        }
+        if (users.isEmpty()) map.remove(emoji)
+        return reactionsJson(map)
+    }
+
+    private suspend fun enqueueReaction(threadId: UUID, messageId: UUID, emoji: String, userId: UUID, added: Boolean) {
+        val destinations = db.readOnly { c ->
+            c.queryOne("select conversation_type, peer_server_id, members_json from federated_conversations where thread_id = ? limit 1", threadId) {
+                Triple(it.getString("conversation_type"), it.getString("peer_server_id"), it.getString("members_json"))
+            }
+        } ?: return
+        val servers = if (destinations.first == "group") {
+            runCatching { meshJson.decodeFromString(ListSerializer(FederatedGroupMember.serializer()), destinations.third) }.getOrNull().orEmpty()
+                .map { it.homeServerId }.filter { it.isNotBlank() && it != localServerId }.toSet()
+        } else {
+            setOf(destinations.second).filter { it.isNotBlank() && it != localServerId }.toSet()
+        }
+        if (servers.isEmpty()) return
+        val payload = meshJson.encodeToJsonElement(FederatedReactionPayload(threadId.toString(), messageId.toString(), emoji, userId.toString(), added)) as JsonObject
+        for (dest in servers) federation.enqueue(dest, "message.reaction", payload)
+        onOutboxSuggested?.invoke()
+    }
+
+    /** Adds/removes a reaction on a federated message and synchronizes it to local projections and remote nodes. */
+    suspend fun toggleReaction(ownerId: UUID, messageId: UUID, userId: UUID, emoji: String, add: Boolean): FederatedReactionOutcome? {
+        val clean = emoji.trim()
+        if (clean.isEmpty() || clean.length > 32) throw ServiceException(400, "Некорректная реакция", "INVALID_REACTION")
+        val row = db.readOnly { c ->
+            c.queryOne(
+                """select m.thread_id from federated_messages m
+                   join federated_conversations f on f.thread_id = m.thread_id and f.owner_user_id = m.owner_user_id
+                   where m.id = ? and m.owner_user_id = ? and m.deleted_at is null limit 1""",
+                messageId, ownerId,
+            ) { it.uuid("thread_id") }
+        } ?: return null
+        val applied = db.tx { c ->
+            val current = c.queryOne("select reactions from federated_messages where id = ? and thread_id = ? limit 1", messageId, row) { it.strOrNull("reactions") }
+                ?: return@tx false
+            val next = mutateReaction(current, clean, userId.toString(), add)
+            c.exec("update federated_messages set reactions = ?::jsonb where id = ? and thread_id = ?", next, messageId, row)
+            true
+        }
+        if (!applied) return null
+        val projections = db.readOnly { c ->
+            c.query("select id, owner_user_id from federated_conversations where thread_id = ?", row) { it.uuid("id") to it.uuid("owner_user_id") }
+        }
+        enqueueReaction(row, messageId, clean, userId, add)
+        return FederatedReactionOutcome(row, projections)
+    }
+
+    private suspend fun processReaction(envelope: FederationEnvelope) {
+        val payload = runCatching { meshJson.decodeFromJsonElement(FederatedReactionPayload.serializer(), envelope.payload) }.getOrNull() ?: return
+        val threadId = runCatching { UUID.fromString(payload.threadId) }.getOrNull() ?: return
+        val messageId = runCatching { UUID.fromString(payload.messageId) }.getOrNull() ?: return
+        val changed = db.tx { c ->
+            val current = c.queryOne("select reactions from federated_messages where id = ? and thread_id = ? limit 1", messageId, threadId) { it.strOrNull("reactions") }
+                ?: return@tx false
+            val next = mutateReaction(current, payload.emoji, payload.userId, payload.added)
+            c.exec("update federated_messages set reactions = ?::jsonb where id = ? and thread_id = ?", next, messageId, threadId)
+            true
+        }
+        if (!changed) return
+        val projections = db.readOnly { c ->
+            c.query("select id, owner_user_id from federated_conversations where thread_id = ?", threadId) { it.uuid("id") to it.uuid("owner_user_id") }
+        }
+        for ((convId, ownerId) in projections) {
+            onReactionUpdated?.invoke(ownerId, convId.toString(), messageId.toString(), payload.emoji, payload.userId, payload.added)
+        }
+    }
+
     suspend fun process(envelope: FederationEnvelope) {
         when (envelope.kind) {
             "direct.init" -> processInit(envelope)
@@ -750,6 +857,7 @@ class FederatedChatService(
             "friend.accept" -> processFriendAccept(envelope)
             "friend.reject" -> processFriendReject(envelope)
             "friend.remove" -> processFriendRemove(envelope)
+            "message.reaction" -> processReaction(envelope)
             else -> return
         }
     }
@@ -936,8 +1044,8 @@ class FederatedChatService(
             id = uuid("id").toString(), conversationId = conversationId.toString(), senderId = getString("sender_id"),
             senderUsername = strOrNull("sender_username"), senderDisplayName = strOrNull("sender_display_name"),
             senderAvatarUrl = strOrNull("sender_avatar_url"), content = getString("content"), type = getString("type") ?: "text",
-            replyToId = strOrNull("reply_to_id"), attachments = attachments, createdAt = instant("created_at").toString(),
-            clientId = strOrNull("client_id"),
+            replyToId = strOrNull("reply_to_id"), attachments = attachments, reactions = parseReactions(strOrNull("reactions")),
+            createdAt = instant("created_at").toString(), clientId = strOrNull("client_id"),
         )
     }
 }

@@ -270,6 +270,12 @@ fun Application.module(app: ConvertApp) {
         onConversationDeleted = { userId, convId -> app.emitToUser(userId, "conversation.deleted", buildJsonObject { put("conversationId", convId) }, convId) }
         onMessageCreated = { userId, msg -> app.emitToUser(userId, "message.created", jsonPayload(msg), msg.conversationId) }
         onOutboxSuggested = { meshScope.launch { runCatching { app.federation?.processOutboxOnce(force = false) } } }
+        onReactionUpdated = { ownerId, conversationId, messageId, emoji, userId, added ->
+            app.emitToUser(ownerId, "message.reaction", buildJsonObject {
+                put("messageId", messageId); put("conversationId", conversationId)
+                put("emoji", emoji); put("userId", userId); put("added", added)
+            }, conversationId)
+        }
         onFriendUpdated = { userId, type ->
             val payload = buildJsonObject {
                 put("updated", true)
@@ -1558,13 +1564,23 @@ private suspend fun ApplicationCall.handleReaction(app: ConvertApp, add: Boolean
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
     val emoji = if (add) receive<ReactionRequest>().emoji else java.net.URLDecoder.decode(parameters["emoji"] ?: "", Charsets.UTF_8)
-    if (add) app.messages.addReaction(id, p.id, emoji) else app.messages.removeReaction(id, p.id, emoji)
-    val convId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
-    if (convId != null) {
-        val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
+    // Ordinary messages live in `messages`; federated chat copies live in `federated_messages`.
+    val localConvId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
+    if (localConvId != null) {
+        if (add) app.messages.addReaction(id, p.id, emoji) else app.messages.removeReaction(id, p.id, emoji)
+        val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, localConvId) }
         app.emitToUsers(memberIds, "message.reaction", buildJsonObject {
-            put("messageId", id.toString()); put("conversationId", convId.toString()); put("emoji", emoji); put("userId", p.id.toString()); put("added", add)
-        }, convId.toString())
+            put("messageId", id.toString()); put("conversationId", localConvId.toString()); put("emoji", emoji); put("userId", p.id.toString()); put("added", add)
+        }, localConvId.toString())
+    } else {
+        val federated = app.federatedChat ?: throw ServiceException(404, "Сообщение не найдено", "MESSAGE_NOT_FOUND")
+        val outcome = federated.toggleReaction(p.id, id, p.id, emoji, add)
+            ?: throw ServiceException(404, "Сообщение не найдено", "MESSAGE_NOT_FOUND")
+        for ((convId, ownerId) in outcome.projections) {
+            app.emitToUser(ownerId, "message.reaction", buildJsonObject {
+                put("messageId", id.toString()); put("conversationId", convId.toString()); put("emoji", emoji); put("userId", p.id.toString()); put("added", add)
+            }, convId.toString())
+        }
     }
     respond(OkResponse())
 }

@@ -93,7 +93,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       if (!data) return;
       const convId = data.conversationId || data.payload?.conversationId;
       if (convId && convId !== room.id) return;
-      if (data.type === 'message.created' || data.type === 'message.updated' || data.type === 'message.deleted' || data.type === 'conversation.updated') {
+      if (data.type === 'message.created' || data.type === 'message.updated' || data.type === 'message.deleted' || data.type === 'message.reaction' || data.type === 'conversation.updated') {
         void loadMessages();
       }
     };
@@ -281,6 +281,23 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         return;
       }
 
+      // Show the outgoing message immediately; encryption and network delivery happen in the background.
+      const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const optimistic: Message = {
+        id: tempId,
+        room_id: room.id,
+        sender_id: user?.id || '',
+        sender_username: user?.username || '',
+        sender_display_name: user?.display_name,
+        sender_avatar: user?.avatar_url,
+        content,
+        type,
+        reply_to: replyTo,
+        created_at: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, optimistic]);
+      setTimeout(scrollToBottom, 0);
+
       // Шифрование (не блокируем отправку, если не готово - используется базовое шифрование)
       let encryptedContent: string;
 
@@ -294,7 +311,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       }
       
       // Отправляем сообщение (зашифрованное или опрос)
-      await messagesAPI.send(room.id, encryptedContent, type, replyTo);
+      const sent = await messagesAPI.send(room.id, encryptedContent, type, replyTo);
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? sent.message : m)));
       setReplyingTo(null);
       
       // Трекинг достижений
@@ -349,10 +367,12 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         }
       }
       
-      // Обновляем сообщения и прокручиваем вниз
-      await loadMessages();
+      // Reconcile with the durable list in the background (WebSocket events may already have arrived).
+      void loadMessages();
       setTimeout(scrollToBottom, 100);
     } catch (error: any) {
+      // Remove the optimistic bubble if the server rejected the message.
+      setMessages((prev) => prev.filter((m) => !String(m.id).startsWith('temp-')));
       toast.error(error.message || 'Ошибка отправки сообщения');
     }
   };
@@ -1026,11 +1046,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           </div>
         ) : (
           <>
-            {room.federated && (
-              <div className="cv-card cv-card__pad" style={{ margin: '0 12px 8px', fontSize: 12, color: 'var(--cv-text-secondary, #8b93a1)' }}>
-                Федеративный чат между узлами: сообщения шифруются на устройствах (convert.e2ee.v1, схема без независимого аудита).
-              </div>
-            )}
             <MessageInput
               onSend={handleSendMessage}
               replyingTo={replyingTo}

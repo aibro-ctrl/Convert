@@ -12,6 +12,8 @@ import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner
 import { Room, DirectMessage, roomsAPI } from './utils/api';
 import { showInAppNotification } from './utils/inAppNotify';
 import { ensureE2eeRegistered } from './utils/e2ee';
+import { decryptMessageContent } from './utils/messageEncryption';
+import { previewOf } from './utils/messagePreview';
 import { validateAndCleanToken } from './utils/tokenUtils';
 import { startRealtime, stopRealtime } from './utils/realtime';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
@@ -87,7 +89,7 @@ function MainApp() {
     if (user) void ensureE2eeRegistered().catch(() => {});
   }, [user?.id]);
 
-  const notifyIncoming = useCallback((rooms: Room[]) => {
+  const notifyIncoming = useCallback(async (rooms: Room[]) => {
     if (!user) return;
     const seen = lastSeenRef.current;
     if (!primedRef.current) {
@@ -95,14 +97,14 @@ function MainApp() {
       primedRef.current = true;
       return;
     }
-    rooms.forEach((room) => {
+    for (const room of rooms) {
       const last = room.last_message;
-      if (!last?.id) return;
-      if (seen.get(room.id) === last.id) return;
+      if (!last?.id) continue;
+      if (seen.get(room.id) === last.id) continue;
       seen.set(room.id, last.id);
-      if (room.is_muted || room.is_archived || room.joined === false) return;
-      if (last.sender_id === user.id) return;
-      if (room.id === activeIdRef.current && !document.hidden) return;
+      if (room.is_muted || room.is_archived || room.joined === false) continue;
+      if (last.sender_id === user.id) continue;
+      if (room.id === activeIdRef.current && !document.hidden) continue;
       const current = prefsRef.current;
       const from = {
         id: last.sender_id || '',
@@ -113,7 +115,16 @@ function MainApp() {
         status: 'online' as const,
         created_at: new Date().toISOString(),
       };
-      const previewText = last.type === 'voice' || last.type === 'audio' ? 'Голосовое сообщение' : last.type === 'video' ? 'Видео' : last.type === 'image' ? 'Изображение' : last.type === 'file' ? 'Файл' : last.content;
+      // Notifications must never expose raw E2EE envelopes: decrypt the preview locally first.
+      let readableContent = last.content || '';
+      if (readableContent.includes('convert.e2ee.v1')) {
+        try {
+          readableContent = await decryptMessageContent(readableContent, null, last as any);
+        } catch {
+          readableContent = 'Зашифрованное сообщение';
+        }
+      }
+      const previewText = previewOf({ ...last, content: readableContent }) || 'Новое сообщение';
       showInAppNotification({ type: 'message', from, content: previewText, room });
       if (current.sounds) playIncomingSound();
       if (current.messagePreview && typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
@@ -123,7 +134,7 @@ function MainApp() {
           new Notification(title, { body, tag: `convert-${room.id}` });
         } catch { /* notifications are optional */ }
       }
-    });
+    }
   }, [user]);
 
   const refreshConversations = useCallback(async (silent = false) => {
@@ -134,7 +145,7 @@ function MainApp() {
       const list = rooms.filter((room) => room.type !== 'dm' || room.joined !== false);
       setConversations(list);
       setConvError(null);
-      notifyIncoming(list);
+      void notifyIncoming(list);
     } catch (err: any) {
       setConvError(err?.message || 'Не удалось загрузить чаты');
     } finally {
