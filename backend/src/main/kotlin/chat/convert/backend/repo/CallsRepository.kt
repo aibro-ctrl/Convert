@@ -219,7 +219,9 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
         messages.requireAccess(c, row.second, userId, allowPublicAutoJoin = false)
         c.exec("update call_participants set state = 'left', left_at = now() where call_id = ? and user_id = ? and state = 'joined'", callId, userId)
         val stillJoined = c.queryOne("select count(*) as c from call_participants where call_id = ? and state = 'joined'", callId) { it.getInt("c") } ?: 0
-        if (row.first != "ended" && stillJoined == 0) {
+        // End the call when nobody else remains (or only one lonely participant is left after a 1:1 hangup),
+        // so the other side is notified with call.ended instead of being stuck in an empty call.
+        if (row.first != "ended" && stillJoined <= 1) {
             c.exec("update call_sessions set status = 'ended', ended_at = now(), ended_by = ?, ended_reason = 'all_left' where id = ?", userId, callId)
             c.exec("update call_participants set state = case when state = 'invited' then 'missed' else state end, left_at = coalesce(left_at, now()) where call_id = ?", callId)
             c.exec("update notifications set read_at = coalesce(read_at, now()) where type = 'incoming_call' and action_data ->> 'callId' = ?", callId.toString())

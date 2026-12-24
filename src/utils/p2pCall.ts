@@ -161,6 +161,11 @@ export class P2PCallSession {
     const pc = new RTCPeerConnection({
       iceServers: [
         { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+        {
+          urls: ['turn:153.76.208.62:34780?transport=udp', 'turn:153.76.208.62:34780?transport=tcp'],
+          username: 'convert',
+          credential: 'ConvTurn2026!',
+        },
       ],
       iceCandidatePoolSize: 4,
       bundlePolicy: 'max-bundle',
