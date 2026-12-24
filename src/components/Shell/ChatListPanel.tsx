@@ -638,7 +638,7 @@ export function ChatListPanel({
                     <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} />
                     <div className="cv-chat-item__body">
                       <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
-                      <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {hit.remote ? `сервер ${hit.server_name || hit.home_server_id || 'другого узла'}` : 'этот сервер'}</span></div>
+                      <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {hit.remote ? 'федеративный пользователь' : 'этот узел'}</span></div>
                     </div>
                     <IconMessageSquare className="cv-mini-icon" />
                   </div>
@@ -805,9 +805,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
     }
   };
 
-  const serverLabel = (u: User) => u.remote
-    ? `сервер ${u.server_name || u.home_server_id || 'другого узла'}`
-    : (u.server_name ? `этот сервер · ${u.server_name}` : 'этот сервер');
+  const serverLabel = (u: User) => u.remote ? 'федеративный пользователь' : 'этот узел';
 
   const createGroup = async () => {
     const name = groupName.trim();
@@ -862,9 +860,9 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
             <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Имя или @username" aria-label="Поиск пользователей" autoFocus={mode === 'direct'} />
           </div>
           <div style={{ maxHeight: 300, overflowY: 'auto', margin: '0 -8px' }}>
-            {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя или @username — поиск идёт по этому и всем известным серверам</div>}
-            {query.trim().length > 0 && loading && <div className="cv-empty-inline">Ищем на серверах…</div>}
-            {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли ни на одном сервере</div>}
+            {query.trim().length === 0 && <div className="cv-empty-inline">Введите имя или @username — поиск идёт по вашему узлу и федерации</div>}
+            {query.trim().length > 0 && loading && <div className="cv-empty-inline">Ищем…</div>}
+            {query.trim().length > 0 && !loading && hits.length === 0 && <div className="cv-empty-inline">Никого не нашли</div>}
             {hits.map((hit) => {
               const picked = selected.some((s) => s.id === hit.id);
               return (
@@ -874,7 +872,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {serverLabel(hit)}{hit.status_text ? ` · ${hit.status_text}` : ''}</span></div>
                   </div>
-                  <span className={`cv-btn cv-btn--sm ${picked ? 'cv-btn--primary' : 'cv-btn--soft'}`}>{mode === 'group' ? (picked ? 'Добавлен' : 'Добавить') : hit.remote ? 'Написать на сервере' : 'Написать'}</span>
+                  <span className={`cv-btn cv-btn--sm ${picked ? 'cv-btn--primary' : 'cv-btn--soft'}`}>{mode === 'group' ? (picked ? 'Добавлен' : 'Добавить') : hit.remote ? 'Написать' : 'Написать'}</span>
                 </div>
               );
             })}

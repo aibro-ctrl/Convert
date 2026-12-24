@@ -23,6 +23,7 @@ export function previewOf(message: PreviewableMessage | null | undefined): strin
   const type = message.type || 'text';
   const raw = (message.content || '').trim();
   const firstAttachment = message.attachments?.[0];
+  if (raw.includes('convert.e2ee.v1')) return 'Зашифрованное сообщение';
 
   switch (type) {
     case 'voice':

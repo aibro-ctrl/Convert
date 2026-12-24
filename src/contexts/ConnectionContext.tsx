@@ -38,8 +38,7 @@ export function ConnectionProvider({ children }: { children: React.ReactNode }) 
     if (switched && (snapshot.lastEvent?.type === 'failover' || snapshot.lastEvent?.type === 'server_switched')) {
       // Non-intrusive notification: ordinary users only see that the connection moved, not infra details.
       toast.info(
-        snapshot.lastEvent?.type === 'failover' ? 'Соединение переключено на резервный сервер' : 'Выбран более подходящий сервер',
-        { description: snapshot.gateway?.name },
+        snapshot.lastEvent?.type === 'failover' ? 'Соединение переключено на резервный узел' : 'Подключение оптимизировано автоматически',
       );
     }
     lastGatewayRef.current = nextGatewayId;

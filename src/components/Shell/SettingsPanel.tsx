@@ -5,7 +5,7 @@ import { changeKeyBackupPassword, unlockKeyHistory } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes, backdrops } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
-import { adminAPI, authAPI, getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
+import { adminAPI, authAPI, roomsAPI, usersAPI } from '../../utils/api';
 import { useConnection } from '../../contexts/ConnectionContext';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
@@ -1084,55 +1084,27 @@ function meshRegionLabel(region?: string | null): string {
 
 function NetworkSection() {
   const { mesh, reconnect, failover, updateMeshPreferences, resetMeshPreferences } = useConnection();
-  const [customDirectoryUrl, setCustomDirectoryUrl] = useState(mesh.prefs.customDirectoryUrl || '');
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkMessage, setCheckMessage] = useState<string | null>(null);
-
-  useEffect(() => {
-    setCustomDirectoryUrl(mesh.prefs.customDirectoryUrl || '');
-  }, [mesh.prefs.customDirectoryUrl]);
 
   const busy = async (action: () => Promise<unknown>) => {
     setSaving(true);
     try { await action(); } finally { setSaving(false); }
   };
 
-  const saveRouting = async () => {
-    const custom = customDirectoryUrl.trim();
-    if (custom && !/^https?:\/\/[^\s]+$/i.test(custom)) {
-      toast.error('Адрес каталога серверов должен начинаться с http:// или https://');
-      return;
-    }
-    try {
-      await busy(() => updateMeshPreferences({ preferredRegion: null, customDirectoryUrl: custom || null }));
-      toast.success('Сетевые настройки сохранены');
-    } catch {
-      toast.error('Не удалось применить сетевые настройки');
-    }
-  };
-
   const enableAutoSelection = async (enabled: boolean) => {
     try {
       await busy(() => updateMeshPreferences({ autoSelection: enabled, manualServerId: enabled ? null : mesh.prefs.manualServerId }));
     } catch {
-      toast.error('Не удалось изменить режим выбора сервера');
-    }
-  };
-
-  const chooseServer = async (serverId: string) => {
-    try {
-      await busy(() => updateMeshPreferences({ autoSelection: false, manualServerId: serverId }));
-      toast.success('Сервер выбран вручную');
-    } catch {
-      toast.error('Не удалось выбрать сервер');
+      toast.error('Не удалось изменить режим выбора узла');
     }
   };
 
   const resetNetwork = async () => {
     try {
       await busy(() => resetMeshPreferences());
-      toast.success('Сетевые настройки сброшены. Автоматический выбор сервера включён.');
+      toast.success('Сетевые настройки сброшены. Автоматический выбор узла включён.');
     } catch {
       toast.error('Не удалось сбросить настройки');
     }
@@ -1141,15 +1113,15 @@ function NetworkSection() {
   const checkNow = async () => {
     if (checking) return;
     setChecking(true);
-    setCheckMessage('Проверяем серверы…');
+    setCheckMessage('Проверяем соединение…');
     try {
       const snapshot: any = await reconnect();
-      const connected = Boolean(snapshot?.connected ?? snapshot?.status === 'CONNECTED');
-      const message = connected ? 'Сервер проверен: соединение активно' : 'Не удалось подключиться: нет доступных серверов';
+      const connected = Boolean(snapshot?.connected ?? (snapshot?.status === 'CONNECTED' || snapshot?.ready));
+      const message = connected ? 'Соединение активно' : 'Не удалось подключиться: нет доступных узлов';
       setCheckMessage(message);
       if (connected) toast.success(message); else toast.error(message);
     } catch (err: any) {
-      const message = `Не удалось проверить сервер: ${err?.message || 'неизвестная ошибка'}`;
+      const message = `Не удалось проверить соединение: ${err?.message || 'неизвестная ошибка'}`;
       setCheckMessage(message);
       toast.error(message);
     } finally {
@@ -1157,118 +1129,51 @@ function NetworkSection() {
     }
   };
 
-  const currentServerId = mesh.gateway?.serverId ?? null;
   const statusLabel = MESH_STATUS_LABELS[mesh.status] || mesh.status;
+  const homeAssigned = Boolean(mesh.homeServer || mesh.connected);
 
   return (
     <>
-      <Heading title="Сервер и сеть" desc="Текущее подключение, автоматический выбор сервера и доверенные узлы Convert Mesh" />
+      <Heading title="Сервер и сеть" desc="Состояние защищённого соединения и автоматический выбор узла" />
 
       <div className="cv-card">
         <div className="cv-card__header">Текущее подключение</div>
-        <Row title="Статус" desc={mesh.ready ? 'Состояние защищённого соединения с узлом' : 'Идёт первичный поиск серверов'}>
+        <Row title="Статус" desc={mesh.ready ? 'Состояние защищённого соединения' : 'Идёт первичный поиск узлов'}>
           <span className="cv-badge-soft">{statusLabel}</span>
         </Row>
-        <Row title="Текущий сервер" desc={mesh.gateway ? `${mesh.gateway.name} · ${meshRegionLabel(mesh.gateway.region)}` : 'Сервер ещё не выбран'}>
-          <span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mesh.gateway?.baseUrl || '—'}</span>
+        <Row title="Подключение" desc="Узел выбирается автоматически по минимальной задержке и доступности">
+          <span className="cv-badge-soft">Автоматически</span>
         </Row>
-        <Row title="Задержка" desc="Измеряется клиентом до выбранного сервера"><span className="cv-badge-soft">{mesh.latencyMs != null ? `${mesh.latencyMs} мс` : '—'}</span></Row>
-        <Row title="Домашний сервер" desc="Узел, которому принадлежит аккаунт"><span className="cv-badge-soft">{mesh.homeServer || 'не назначен'}</span></Row>
+        <Row title="Задержка" desc="Измеряется клиентом до выбранного узла"><span className="cv-badge-soft">{mesh.latencyMs != null ? `${mesh.latencyMs} мс` : '—'}</span></Row>
+        <Row title="Домашний узел" desc="Назначается автоматически при регистрации аккаунта. Подключение само выбирает узел с лучшим пингом, а трафик маршрутизируется к домашнему узлу.">
+          <span className="cv-badge-soft">{homeAssigned ? 'Назначен автоматически' : 'Назначится при входе'}</span>
+        </Row>
         <Row title="Последняя синхронизация" desc="Пропущенные события восстанавливаются по курсору">
           <span className="cv-badge-soft">{mesh.lastSyncAtMs ? new Date(mesh.lastSyncAtMs).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—'}</span>
         </Row>
-        <Row title="Очередь сообщений" desc="Исходящие, ожидающие подтверждения сервера"><span className="cv-badge-soft">{mesh.pendingMessages}</span></Row>
+        <Row title="Очередь сообщений" desc="Исходящие, ожидающие подтверждения"><span className="cv-badge-soft">{mesh.pendingMessages}</span></Row>
       </div>
 
       <div className="cv-card">
-        <div className="cv-card__header">Выбор сервера</div>
-        <Row title="Автоматический выбор" desc="Клиент измеряет реальную задержку и состояние серверов и выбирает лучший. При сбое подключение переходит на резервный узел.">
-          <CvSwitch checked={mesh.prefs.autoSelection} onChange={(next) => void enableAutoSelection(next)} label="Автоматический выбор сервера" />
+        <div className="cv-card__header">Выбор узла</div>
+        <Row title="Автоматический выбор" desc="Клиент измеряет реальную задержку и состояние узлов и выбирает лучший. При сбое подключение переходит на резервный узел.">
+          <CvSwitch checked={mesh.prefs.autoSelection} onChange={(next) => void enableAutoSelection(next)} label="Автоматический выбор узла" />
         </Row>
-        <div className="cv-card__pad">
-          <div className="cv-field">
-            <label className="cv-field__label" htmlFor="mesh-directory-url">Каталог серверов (необязательно)</label>
-            <input
-              id="mesh-directory-url"
-              className="cv-input"
-              value={customDirectoryUrl}
-              onChange={(e) => setCustomDirectoryUrl(e.target.value)}
-              placeholder="https://directory.example"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <div className="cv-field__hint">Узел, который отдаёт подписанный каталог серверов. Оставьте пустым, чтобы использовать сервер по умолчанию.</div>
-          </div>
-        </div>
         <div className="cv-card__pad" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingTop: 0 }}>
-          <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void saveRouting()} disabled={saving}>Сохранить настройки</button>
-          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => void checkNow()} disabled={saving || checking}>{checking ? 'Проверяю…' : 'Проверить сейчас'}</button>
-          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void busy(failover)} disabled={saving || !mesh.connected}>Переключиться на резервный</button>
-          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void resetNetwork()} disabled={saving}>Сбросить настройки сети</button>
+          <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void checkNow()} disabled={saving || checking}>{checking ? 'Проверяю…' : 'Проверить сейчас'}</button>
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => void busy(failover)} disabled={saving || !mesh.connected}>Переключиться на резервный</button>
+          <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" onClick={() => void resetNetwork()} disabled={saving}>Сбросить настройки</button>
         </div>
         {(checking || checkMessage) && (
-          <div className="cv-card__pad cv-field__hint" style={{ paddingTop: 0, color: checking ? undefined : checkMessage?.startsWith('Сервер проверен') ? 'var(--cv-success, #1a9c62)' : 'var(--cv-danger, #d64545)' }}>
-            {checkMessage || 'Проверяем серверы…'}
+          <div className="cv-card__pad cv-field__hint" style={{ paddingTop: 0, color: checking ? undefined : checkMessage?.startsWith('Соединение') ? 'var(--cv-success, #1a9c62)' : 'var(--cv-danger, #d64545)' }}>
+            {checkMessage || 'Проверяем соединение…'}
           </div>
         )}
-      </div>
-
-      <div className="cv-card">
-        <div className="cv-card__header">Проверенные серверы</div>
-        {mesh.servers.length === 0 ? (
-          <div className="cv-card__pad cv-field__hint">Пока нет проверенных серверов. Нажмите «Проверить сейчас» или укажите каталог серверов.</div>
-        ) : (
-          <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {mesh.servers.map((server) => {
-              const isCurrent = server.serverId === currentServerId;
-              const isManual = !mesh.prefs.autoSelection && mesh.prefs.manualServerId === server.serverId;
-              const statusText = MESH_SERVER_STATUS_LABELS[server.status] || server.status;
-              const reason = server.exclusionReason ? MESH_EXCLUSION_LABELS[server.exclusionReason] || server.exclusionReason : null;
-              return (
-                <div key={server.serverId} style={{ border: '1px solid var(--cv-border)', borderRadius: 14, padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 14 }}>{server.name}</strong>
-                    <span className="cv-badge-soft">{meshRegionLabel(server.region)}</span>
-                    {isCurrent && <span className="cv-badge-soft" style={{ color: 'var(--cv-success, #1a9c62)' }}>Текущий</span>}
-                    {isManual && <span className="cv-badge-soft">Выбран вручную</span>}
-                  </div>
-                  <div className="cv-field__hint">{server.baseUrl}</div>
-                  <div className="cv-field__hint">
-                    {statusText}
-                    {server.latencyMs != null ? ` · ${server.latencyMs} мс` : ''}
-                    {!server.eligible && reason ? ` · не участвует в выборе: ${reason}` : ''}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                    <span className="cv-field__hint" style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, wordBreak: 'break-all' }}>
-                      {server.fingerprint ? `${server.fingerprint.slice(0, 31)}…` : 'отпечаток недоступен'}
-                    </span>
-                    <button
-                      type="button"
-                      className="cv-btn cv-btn--soft cv-btn--sm"
-                      disabled={saving || !server.eligible || (isCurrent && isManual) || (mesh.prefs.autoSelection && isCurrent)}
-                      onClick={() => void chooseServer(server.serverId)}
-                    >
-                      {isCurrent && isManual ? 'Выбран' : 'Выбрать вручную'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="cv-card">
-        <div className="cv-card__header">Каталоги серверов</div>
-        <div className="cv-card__pad cv-field__hint">
-          {mesh.directoryUrls.length > 0 ? mesh.directoryUrls.join(' · ') : 'Каталог не настроен'}
-        </div>
       </div>
 
       <p className="cv-field__hint">
-        Идентичность каждого сервера проверяется по подписи Ed25519 и закрепляется при первом подключении. Если сервер попытается
-        сменить ключ, он будет отклонён. Ручной выбор не отключает проверку идентичности. Сброс сетевых настроек не удаляет закреплённые
-        отпечатки серверов.
+        Идентичность узлов проверяется автоматически, адреса и служебные данные скрыты. При обновлении сервера подключение
+        переключается на резервный узел без потери сессии; после завершения обновления трафик возвращается автоматически.
       </p>
     </>
   );
@@ -1594,7 +1499,6 @@ function AboutSection() {
       </div>
       <div className="cv-card">
         <Row title="Версия" desc="Сборка веб-клиента"><span className="cv-badge-soft">2.0.0</span></Row>
-        <Row title="Сервер" desc="Адрес API, к которому подключён клиент"><span className="cv-badge-soft" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{getApiOrigin() || window.location.origin}</span></Row>
         <Row title="Шифрование" desc="Личные и групповые чаты, вложения и звонки шифруются на устройствах (convert.e2ee.v1: ECDH P-256, HKDF-SHA256, AES-256-GCM). Схема не проходила независимый аудит. Федеративные чаты между узлами пока работают без E2EE." />
       </div>
       <div className="cv-card">

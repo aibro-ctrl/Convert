@@ -632,7 +632,7 @@ private fun AuthScreen(controller: AppController) {
                 modifier = Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp),
             )
             TextButton(onClick = { showServer = !showServer }) {
-                Text(if (showServer) "Скрыть выбор сервера" else "Сменить сервер", color = colors.textTertiary, fontSize = 12.sp)
+                Text(if (showServer) "Скрыть состояние сети" else "Состояние сети", color = colors.textTertiary, fontSize = 12.sp)
             }
             if (showServer) {
                 Surface(
@@ -645,60 +645,17 @@ private fun AuthScreen(controller: AppController) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 when {
-                                    mesh.connected -> "Сейчас: ${mesh.gatewayName ?: "основной сервер"}"
-                                    mesh.ready -> "Сейчас: подключение автоматически"
+                                    mesh.connected -> "Защищённое соединение установлено · узел выбран автоматически"
+                                    mesh.ready -> "Автоматический выбор узла подключения"
                                     else -> "Подключение…"
                                 },
                                 color = colors.textPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(onClick = { controller.refreshMesh() }) { Text("Обновить", color = colors.accent, fontSize = 12.sp) }
+                            TextButton(onClick = { controller.refreshMesh() }) { Text("Проверить", color = colors.accent, fontSize = 12.sp) }
                         }
-                        if (mesh.servers.isEmpty()) {
-                            Text("Другие серверы сейчас не найдены — вход работает через основной сервер.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-                        } else {
-                            mesh.servers.forEach { server ->
-                                val active = mesh.gatewayUrl != null && server.baseUrl.trimEnd('/') == mesh.gatewayUrl?.trimEnd('/')
-                                val canSelect = server.eligible || active
-                                Surface(
-                                    onClick = { if (canSelect) controller.selectMeshServer(server.serverId) },
-                                    enabled = canSelect,
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (active) colors.surfaceAlt else colors.surface,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(server.name, color = colors.textPrimary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                                            Text(
-                                                "${meshRegionLabel(server.region)} · ${server.status}${server.latencyMs?.let { " · $it мс" }.orEmpty()}",
-                                                color = colors.textTertiary, style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
-                                        if (active) Text("Текущий", color = colors.accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { controller.setMeshAutoSelection(true) }, enabled = !mesh.autoSelection) {
-                                Text("Выбирать автоматически", color = if (mesh.autoSelection) colors.textTertiary else colors.accent, fontSize = 12.sp)
-                            }
-                            TextButton(onClick = { showServerAdvanced = !showServerAdvanced }) {
-                                Text(if (showServerAdvanced) "Свернуть" else "Дополнительно", color = colors.textTertiary, fontSize = 12.sp)
-                            }
-                        }
-                        if (showServerAdvanced) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(directoryInput, { directoryInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) authScope.launch { delay(250); authScroll.animateScrollTo(authScroll.maxValue) } }, placeholder = { Text("Адрес сервера: https://chat.example.com") })
-                                TextButton(onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifEmpty { null }) }) { Text("Подключить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
-                            }
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(serverInput, { serverInput = it }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) authScope.launch { delay(250); authScroll.animateScrollTo(authScroll.maxValue) } }, placeholder = { Text("Прямой адрес: https://chat.example.com") })
-                                TextButton(onClick = { controller.setServerUrl(serverInput.trim()) }) { Text("Применить", color = colors.accent, fontWeight = FontWeight.SemiBold) }
-                            }
-                        }
+                        Text("Адреса и служебные данные узлов скрыты. Подключение автоматически выбирает лучший доступный узел и переключается на резервный при обновлении.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                        if (mesh.latencyMs != null) Text("Задержка: ${mesh.latencyMs} мс", color = colors.textSecondary, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -1636,7 +1593,7 @@ private fun ConversationListPane(controller: AppController, conversations: List<
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(hit.displayNameOrUsername, color = parseHexColor(hit.nicknameColorHex) ?: colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("@${hit.username}" + (if (hit.remote) " · ${hit.serverName ?: hit.homeServerId ?: "другой сервер"}" else ""), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("@${hit.username}" + (if (hit.remote) " · федеративный пользователь" else ""), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Icon(Icons.Default.ChatBubbleOutline, null, tint = colors.accent, modifier = Modifier.size(18.dp))
                             }
@@ -1742,9 +1699,9 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                 }
                 if (groupMode) {
                     OutlinedTextField(groupName, { groupName = it }, label = { Text("Название группы") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (selected.isNotEmpty()) Text("Выбрано: ${selected.size} (включая удалённые серверы)", style = MaterialTheme.typography.labelMedium)
+                    if (selected.isNotEmpty()) Text("Выбрано: ${selected.size} (включая федеративных пользователей)", style = MaterialTheme.typography.labelMedium)
                 }
-                OutlinedTextField(query, { query = it }, label = { Text("Имя или @username — поиск по всем серверам") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(query, { query = it }, label = { Text("Имя или @username — поиск по вашему узлу и федерации") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(Modifier.heightIn(max = 300.dp)) {
                     items(results, key = { it.id }) { u ->
@@ -1760,7 +1717,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                                val where = if (u.remote) "сервер ${u.serverName ?: u.homeServerId ?: "другого узла"}" else (u.serverName?.let { "этот сервер · $it" } ?: "этот сервер")
+                                val where = if (u.remote) "федеративный пользователь" else "этот узел"
                                 Text("@${u.username} · $where", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (groupMode) Checkbox(checked = selected.any { it.id == u.id }, onCheckedChange = null)
@@ -2899,7 +2856,7 @@ private fun ContactsPane(controller: AppController, me: User) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                            val where = if (u.remote) "сервер ${u.serverName ?: u.homeServerId ?: "другого узла"}" else (u.serverName?.let { "этот сервер · $it" } ?: "этот сервер")
+                            val where = if (u.remote) "федеративный пользователь" else "этот узел"
                             Text("@${u.username} · $where" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
@@ -3806,24 +3763,17 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         TextButton(onClick = { controller.logout() }) { Text("Выйти на всех устройствах", color = colors.danger) }
                     }
                     "server" -> {
-                        SettingsSection("Подключённый сервер", "Сервер, через который приложение работает сейчас.") {
-                            MeshInfoRow("Статус", if (mesh.connected) "Подключено" else (meshStatusLabels[mesh.status] ?: mesh.status), if (mesh.ready) null else "Идёт поиск сервера")
-                            MeshInfoRow("Название сервера", mesh.gatewayName ?: "Основной сервер")
-                            MeshInfoRow("Адрес сервера", serverUrl, "Все запросы приложения идут на этот адрес")
-                            MeshInfoRow("Регион сервера", meshRegionLabel(mesh.gatewayRegion ?: mesh.servers.firstOrNull { it.baseUrl == serverUrl }?.region))
-                            MeshInfoRow("Задержка", mesh.latencyMs?.let { "$it мс" } ?: "—", "Измеряется клиентом до выбранного сервера")
+                        SettingsSection("Подключение", "Состояние защищённого соединения и автоматический выбор узла.") {
+                            MeshInfoRow("Статус", if (mesh.connected) "Подключено" else (meshStatusLabels[mesh.status] ?: mesh.status), if (mesh.ready) null else "Идёт поиск узла")
+                            MeshInfoRow("Подключение", "Автоматически", "Узел выбирается по минимальной задержке и доступности")
+                            MeshInfoRow("Задержка", mesh.latencyMs?.let { "$it мс" } ?: "—", "Измеряется клиентом до выбранного узла")
+                            MeshInfoRow("Домашний узел", if (mesh.homeServer != null) "Назначен автоматически" else "Назначится при входе", "Назначается автоматически при регистрации аккаунта; трафик маршрутизируется к домашнему узлу")
                             MeshInfoRow("Последняя синхронизация", mesh.lastSyncAtMs?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString().substringAfter('T').take(8) + " UTC" } ?: "—", "Пропущенные события восстанавливаются по курсору")
-                            MeshInfoRow("Очередь сообщений", mesh.pendingMessages.toString(), "Исходящие, ожидающие подтверждения сервера")
+                            MeshInfoRow("Очередь сообщений", mesh.pendingMessages.toString(), "Исходящие, ожидающие подтверждения")
                         }
 
-                        SettingsSection("Выбор сервера", "Приложение автоматически находит ближайший доступный сервер и переключается на резервный при сбое.") {
-                            ToggleRow("Автоматический выбор сервера", "Выключите, чтобы выбрать проверенный сервер вручную", mesh.autoSelection) { enabled -> controller.setMeshAutoSelection(enabled) }
-                            if (!mesh.autoSelection && mesh.manualServerId == null) {
-                                Text("Автоматический выбор выключен. Выберите доступный сервер из списка ниже.", color = colors.warning, style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (mesh.status == "SERVER_UNAVAILABLE" && !mesh.autoSelection) {
-                                Text("Выбранный вручную сервер недоступен или не прошёл проверку. Выберите другой сервер или включите автоматический выбор.", color = colors.danger, style = MaterialTheme.typography.bodySmall)
-                            }
+                        SettingsSection("Автоматический выбор", "Клиент сам выбирает лучший узел и переключается на резервный при сбое или обновлении.") {
+                            ToggleRow("Автоматический выбор узла", "Рекомендуется: минимальная задержка и резервирование", mesh.autoSelection) { enabled -> controller.setMeshAutoSelection(enabled) }
                             Spacer(Modifier.height(4.dp))
                             GradientButton(
                                 text = if (mesh.checking) "Проверяю…" else "Проверить сейчас",
@@ -3836,7 +3786,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (mesh.checking) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                                     Text(
-                                        mesh.checkMessage ?: "Проверяем серверы…",
+                                        mesh.checkMessage ?: "Проверяем соединение…",
                                         color = when (mesh.checkOk) { true -> colors.success; false -> colors.danger; null -> colors.textSecondary },
                                         style = MaterialTheme.typography.bodySmall,
                                     )
@@ -3848,84 +3798,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                             }
                         }
 
-                        SettingsSection("Проверенные серверы", "Каждый сервер проверяется по подписи Ed25519 и закрепляется при первом подключении. Ручной выбор не отключает проверку идентичности.") {
-                            if (mesh.servers.isEmpty()) {
-                                Text("Пока нет проверенных серверов. Нажмите «Проверить сейчас» или укажите каталог серверов.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-                            } else mesh.servers.forEach { server ->
-                                val current = mesh.connected && mesh.gatewayUrl == server.baseUrl && mesh.gatewayName == server.name
-                                val isManual = !mesh.autoSelection && mesh.manualServerId == server.serverId
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.surfaceAlt,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (current) colors.accent else colors.border),
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                                ) {
-                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(server.name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false))
-                                            Text(meshRegionLabel(server.region), color = colors.accent, style = MaterialTheme.typography.labelSmall)
-                                            if (current) Text("Текущий", color = colors.success, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                                            if (isManual) Text("Выбран вручную", color = colors.accent, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        Text(server.baseUrl, color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-                                        val statusText = meshServerStatusLabels[server.status] ?: server.status
-                                        val details = buildString {
-                                            append(statusText)
-                                            if (server.latencyMs != null) append(" · ${server.latencyMs} мс")
-                                            if (!server.eligible) {
-                                                val reason = server.exclusionReason?.let { meshExclusionLabels[it] ?: it }
-                                                if (reason != null) append(" · не участвует в выборе: $reason")
-                                            }
-                                        }
-                                        Text(details, color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                                        Text(
-                                            if (server.fingerprint.isNotBlank()) server.fingerprint.take(33) + "…" else "отпечаток недоступен",
-                                            color = colors.textTertiary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                        )
-                                        OutlinedButton(
-                                            onClick = { controller.selectMeshServer(server.serverId) },
-                                            enabled = server.eligible && !(isManual && current),
-                                            modifier = Modifier.align(Alignment.End),
-                                        ) {
-                                            Text(if (isManual) "Выбран" else "Выбрать вручную", fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        SettingsSection("Каталог серверов", "Узел, который отдаёт подписанный каталог. Пустое поле — использовать текущий адрес API.") {
-                            OutlinedTextField(
-                                directoryInput,
-                                { directoryInput = it },
-                                label = { Text("Адрес каталога (необязательно)") },
-                                placeholder = { Text("https://directory.example") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { controller.setMeshCustomDirectory(directoryInput.trim().ifBlank { null }) },
-                                    enabled = directoryInput.trim().removeSuffix("/") != (mesh.customDirectoryUrl ?: ""),
-                                    modifier = Modifier.weight(1f),
-                                ) { Text("Сохранить каталог", fontSize = 13.sp) }
-                                if (mesh.customDirectoryUrl != null) {
-                                    TextButton(onClick = { directoryInput = ""; controller.setMeshCustomDirectory(null) }, modifier = Modifier.weight(1f)) { Text("Сбросить", fontSize = 13.sp) }
-                                }
-                            }
-                            Text("Активные каталоги: ${mesh.directoryUrls.joinToString(" · ").ifBlank { "не настроены" }}", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
-                        }
-
-                        SettingsSection("Ручной адрес API", "Резервный способ, если каталог серверов недоступен. После смены сервера потребуется войти заново.") {
-                            OutlinedTextField(serverInput, { serverInput = it }, label = { Text("Адрес API") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                            OutlinedButton(
-                                onClick = { controller.setServerUrl(serverInput); controller.logout() },
-                                enabled = serverInput.isNotBlank() && serverInput.trimEnd('/') != serverUrl,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Сменить сервер и выйти") }
-                        }
+                        Text("Адреса и служебные данные узлов скрыты. При обновлении сервера подключение переключается на резервный узел без потери сессии.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
                     }
                     "users" -> if (user.role == "admin") AdminUsersSection(controller, user)
                     "about" -> SettingsSection("О приложении") {

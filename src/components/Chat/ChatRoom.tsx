@@ -25,6 +25,20 @@ import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut
 import { IconInfo } from '../ui/cv-icons';
 import { CvAvatar, CvMenu, formatDayLabel, formatLastSeen } from '../Shell/ui';
 
+function chatMessagesFingerprint(list: Message[]): string {
+  return list.map((m) => [
+    m.id,
+    m.content,
+    m.edited_at || m.edited ? '1' : '0',
+    m.deleted ? '1' : '0',
+    m.reply_to || '',
+    JSON.stringify(m.reactions || {}),
+    (m.read_by || []).join(','),
+    m.sender_avatar_frame || '',
+    m.sender_nickname_color || '',
+  ].join(':')).join('|');
+}
+
 interface ChatRoomProps {
   room: Room;
   onBack: () => void;
@@ -50,6 +64,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { startCall } = useCalls();
   usePresenceVersion();
   const [messages, setMessages] = useState<Message[]>([]);
+  const lastMessagesFingerprintRef = useRef('');
   const [loading, setLoading] = useState(true);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
@@ -316,12 +331,11 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       const wasAtBottom = container ? 
         container.scrollHeight - container.scrollTop - container.clientHeight < 150 : false;
       
-      // Обновляем только если есть изменения (оптимизированная проверка)
-      const messagesChanged = messages.length !== newMessages.length || 
-        (newMessages.length > 0 && messages.length > 0 && 
-         (messages[messages.length - 1]?.id !== newMessages[newMessages.length - 1]?.id ||
-          messages[messages.length - 1]?.updated_at !== newMessages[newMessages.length - 1]?.updated_at));
+      // Обновляем при любых изменениях: новые/удалённые/отредактированные сообщения, реакции, прочтения, оформление.
+      const fingerprint = chatMessagesFingerprint(newMessages);
+      const messagesChanged = fingerprint !== lastMessagesFingerprintRef.current;
       if (messagesChanged) {
+        lastMessagesFingerprintRef.current = fingerprint;
         // Keep already loaded older pages when the newest page is refreshed.
         const firstNew = newMessages[0]?.created_at || '';
         setMessages((prev) => {

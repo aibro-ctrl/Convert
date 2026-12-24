@@ -19,6 +19,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar';
 import { fixMediaUrl } from '../../utils/urlFix';
 import { uploadForConversation } from '../../utils/e2ee';
 import { previewOf } from '../../utils/messagePreview';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 
 interface MessageInputProps {
   onSend: (content: string, type: Message['type'], replyTo?: string, editingMessageId?: string) => void;
@@ -37,6 +38,25 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const { prefs: uiPrefs } = useUiPreferences();
   const [content, setContent] = useState('');
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
+  const [replyPreview, setReplyPreview] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!replyingTo) { setReplyPreview(''); return; }
+    const raw = replyingTo.content || '';
+    if (!raw.includes('convert.e2ee.v1')) {
+      setReplyPreview(previewOf(replyingTo));
+      return;
+    }
+    setReplyPreview('Зашифрованное сообщение');
+    void decryptMessageContent(raw, sessionCrypto, replyingTo).then((text) => {
+      if (cancelled) return;
+      const readable = text.includes('convert.e2ee.v1') ? 'Зашифрованное сообщение' : text;
+      setReplyPreview(previewOf({ ...replyingTo, content: readable }));
+    }).catch(() => { if (!cancelled) setReplyPreview('Зашифрованное сообщение'); });
+    return () => { cancelled = true; };
+  }, [replyingTo?.id, replyingTo?.content, sessionCrypto, e2eeReady]);
   
   // Устанавливаем текст редактируемого сообщения в поле ввода
   useEffect(() => {
@@ -1079,7 +1099,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           <span className="cv-composer-reply__bar" />
           <div className="cv-composer-reply__body">
             <span className="cv-composer-reply__title">Ответ · {replyingTo.sender_display_name || replyingTo.sender_username}</span>
-            <span className="cv-composer-reply__text">{previewOf(replyingTo)}</span>
+            <span className="cv-composer-reply__text">{replyPreview || previewOf(replyingTo)}</span>
           </div>
           <button type="button" className="cv-icon-btn" onClick={onCancelReply} aria-label="Отменить ответ"><X /></button>
         </div>

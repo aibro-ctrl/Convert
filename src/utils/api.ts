@@ -521,7 +521,7 @@ async function refreshAccessToken(): Promise<boolean> {
 
 function networkError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  return new Error(`Сервер недоступен. Проверьте подключение к интернету и адрес API (${getApiOrigin() || 'same-origin'}). ${message}`);
+  return new Error(`Сервер недоступен. Проверьте подключение к интернету и повторите попытку. ${message}`.trim());
 }
 
 export async function request(path: string, options: RequestInit = {}, retryOn401 = true): Promise<any> {

@@ -254,7 +254,7 @@ export class MeshRuntime {
       lastEvent: events.length > 0 ? events[events.length - 1] : null,
       prefs: { ...this.prefs },
       directoryUrls: defaultDirectoryUrls(this.prefs),
-      homeServer: env.VITE_MESH_HOME_SERVER?.trim() || null,
+      homeServer: readHomeServerId() || env.VITE_MESH_HOME_SERVER?.trim() || null,
       updatedAtMs: Date.now(),
     };
   }

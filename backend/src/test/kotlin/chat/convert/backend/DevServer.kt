@@ -17,20 +17,38 @@ object DevServer {
     @JvmStatic
     fun main(args: Array<String>) {
         val port = (System.getenv("DEV_SERVER_PORT") ?: "8080").toInt()
+        val bindHost = System.getenv("DEV_SERVER_HOST")?.takeIf { it.isNotBlank() } ?: "0.0.0.0"
         val persistentDataDir = System.getenv("DEV_DATA_DIR")?.takeIf { it.isNotBlank() }
-        val postgresBuilder = EmbeddedPostgres.builder()
-            .setServerConfig("shared_buffers", System.getenv("DEV_PG_SHARED_BUFFERS") ?: "32MB")
-            .setServerConfig("max_connections", "40")
-            .setServerConfig("work_mem", "2MB")
-            .setServerConfig("maintenance_work_mem", "16MB")
-        if (persistentDataDir != null) {
-            val dir = java.nio.file.Paths.get(persistentDataDir).toAbsolutePath()
-            Files.createDirectories(dir)
-            postgresBuilder.setDataDirectory(dir.toFile()).setCleanDataDirectory(false)
+        // External PostgreSQL mode keeps the database alive across backend slot restarts (zero-downtime deploys).
+        val externalJdbcUrl = System.getenv("DEV_PG_JDBC_URL")?.takeIf { it.isNotBlank() }
+        val postgres: EmbeddedPostgres?
+        val jdbcUrl: String
+        val dbUser: String
+        val dbPassword: String
+        if (externalJdbcUrl != null) {
+            postgres = null
+            jdbcUrl = externalJdbcUrl
+            dbUser = System.getenv("DEV_PG_USER") ?: "postgres"
+            dbPassword = System.getenv("DEV_PG_PASSWORD") ?: ""
+        } else {
+            val postgresBuilder = EmbeddedPostgres.builder()
+                .setServerConfig("shared_buffers", System.getenv("DEV_PG_SHARED_BUFFERS") ?: "32MB")
+                .setServerConfig("max_connections", "40")
+                .setServerConfig("work_mem", "2MB")
+                .setServerConfig("maintenance_work_mem", "16MB")
+            if (persistentDataDir != null) {
+                val dir = java.nio.file.Paths.get(persistentDataDir).toAbsolutePath()
+                Files.createDirectories(dir)
+                postgresBuilder.setDataDirectory(dir.toFile()).setCleanDataDirectory(false)
+            }
+            val started = postgresBuilder.start()
+            postgres = started
+            jdbcUrl = started.getJdbcUrl("postgres", "postgres")
+            dbUser = "postgres"
+            dbPassword = ""
         }
-        val postgres = postgresBuilder.start()
-        val dataSource = postgres.postgresDatabase
-        dataSource.connection.use { c ->
+        val bootstrapConnection = if (postgres != null) postgres.postgresDatabase.connection else java.sql.DriverManager.getConnection(jdbcUrl, dbUser, dbPassword)
+        bootstrapConnection.use { c ->
             c.createStatement().use { st ->
                 st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end \$\$")
                 st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; end \$\$")
@@ -47,9 +65,9 @@ object DevServer {
         val advertisedBase = System.getenv("DEV_PUBLIC_URL") ?: chat.convert.backend.LanDiscovery.localBaseUrl(port, "")
         val config = AppConfig(
             port = port,
-            databaseUrl = postgres.getJdbcUrl("postgres", "postgres"),
-            databaseUser = "postgres",
-            databasePassword = "",
+            databaseUrl = jdbcUrl,
+            databaseUser = dbUser,
+            databasePassword = dbPassword,
             supabaseUrl = "http://localhost:8000",
             supabaseAnonKey = "dev-anon",
             supabaseServiceKey = "dev-service",
@@ -89,9 +107,9 @@ object DevServer {
         Runtime.getRuntime().addShutdownHook(Thread {
             runCatching { discovery?.close() }
             runCatching { db.close() }
-            runCatching { postgres.close() }
+            runCatching { postgres?.close() }
         })
-        println("Convert dev backend listening on http://0.0.0.0:$port (embedded PostgreSQL, fake auth, local uploads: $uploadDir)")
-        embeddedServer(Netty, port = port, host = "0.0.0.0") { module(app) }.start(wait = true)
+        println("Convert dev backend listening on http://$bindHost:$port (PostgreSQL: ${if (postgres == null) "external" else "embedded"}, auth: ${if (System.getenv("DEV_PERSIST_AUTH")?.lowercase() in setOf("1", "true", "yes")) "persistent" else "fake"}, local uploads: $uploadDir)")
+        embeddedServer(Netty, port = port, host = bindHost) { module(app) }.start(wait = true)
     }
 }

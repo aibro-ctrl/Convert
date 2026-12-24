@@ -32,6 +32,17 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
   const [hasSentFirstMessage, setHasSentFirstMessage] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const lastFingerprintRef = useRef('');
+
+  const messagesFingerprint = (list: Message[]) => list.map((m) => [
+    m.id,
+    m.content,
+    m.edited_at || m.edited ? '1' : '0',
+    m.deleted ? '1' : '0',
+    m.reply_to || '',
+    JSON.stringify(m.reactions || {}),
+    (m.read_by || []).join(','),
+  ].join(':')).join('|');
 
   useEffect(() => {
     loadMessages();
@@ -82,12 +93,11 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
       const wasAtBottom = container ? 
         container.scrollHeight - container.scrollTop - container.clientHeight < 150 : false;
       
-      // Обновляем только если есть изменения
-      const messagesChanged = messages.length !== newMessages.length || 
-        (newMessages.length > 0 && messages.length > 0 && 
-         messages[messages.length - 1]?.id !== newMessages[newMessages.length - 1]?.id);
-         
+      // Обновляем при любых изменениях: новые/удалённые/отредактированные сообщения, реакции и прочтения.
+      const fingerprint = messagesFingerprint(newMessages);
+      const messagesChanged = fingerprint !== lastFingerprintRef.current;
       if (messagesChanged) {
+        lastFingerprintRef.current = fingerprint;
         setMessages(newMessages);
         
         // Если были внизу, плавно прокручиваем к новым сообщениям

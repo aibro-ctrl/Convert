@@ -10,6 +10,8 @@ import { toast } from '../ui/sonner';
 import { Search, ArrowRight, Check } from '../ui/icons';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
 import { encryptMessageContent, decryptMessageContent } from '../../utils/messageEncryption';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
+import { previewOf } from '../../utils/messagePreview';
 
 interface ForwardMessagesDialogProps {
   open: boolean;
@@ -26,6 +28,7 @@ export function ForwardMessagesDialog({
 }: ForwardMessagesDialogProps) {
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selectedRooms, setSelectedRooms] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
@@ -39,56 +42,32 @@ export function ForwardMessagesDialog({
     }
   }, [open]);
 
-  // Расшифровка превью сообщений
+  // Расшифровка превью сообщений для списка чатов (независимо от legacy sessionCrypto)
   useEffect(() => {
-    if (!sessionCrypto.isReady || rooms.length === 0) {
-      return;
-    }
-
+    if (rooms.length === 0) { setDecryptedPreviews(new Map()); return; }
+    let cancelled = false;
     const decryptPreviews = async () => {
       const previewMap = new Map<string, string>();
-      
       for (const room of rooms) {
-        if (room.last_message && room.last_message.content) {
-          try {
-            const originalContent = room.last_message.content;
-            
-            // Проверяем, является ли контент зашифрованным
-            let isEncrypted = false;
-            try {
-              const parsed = JSON.parse(originalContent);
-              isEncrypted = parsed && ((parsed.version && parsed.ciphertext) || parsed.c === 'convert.e2ee.v1');
-            } catch {
-              // Не JSON, значит незашифрованное сообщение
-              isEncrypted = false;
-            }
-
-            // Если не зашифровано, используем как есть
-            if (!isEncrypted) {
-              previewMap.set(room.id, originalContent);
-              continue;
-            }
-
-            // Если зашифровано, пытаемся расшифровать
-            try {
-              const decrypted = await decryptMessageContent(originalContent, sessionCrypto);
-              previewMap.set(room.id, decrypted);
-            } catch (error) {
-              // Если не удалось расшифровать, показываем оригинал
-              previewMap.set(room.id, originalContent);
-            }
-          } catch (error) {
-            // В случае ошибки используем оригинальный контент
-            previewMap.set(room.id, room.last_message.content);
-          }
+        const originalContent = room.last_message?.content || '';
+        if (!originalContent) continue;
+        const looksEncrypted = originalContent.includes('convert.e2ee.v1');
+        if (!looksEncrypted) {
+          previewMap.set(room.id, originalContent);
+          continue;
+        }
+        try {
+          const decrypted = await decryptMessageContent(originalContent, sessionCrypto, room.last_message as any);
+          previewMap.set(room.id, decrypted.includes('convert.e2ee.v1') ? 'Зашифрованное сообщение' : decrypted);
+        } catch {
+          previewMap.set(room.id, 'Зашифрованное сообщение');
         }
       }
-      
-      setDecryptedPreviews(previewMap);
+      if (!cancelled) setDecryptedPreviews(previewMap);
     };
-
-    decryptPreviews();
-  }, [rooms, sessionCrypto, sessionCrypto.sessionKey, sessionCrypto.isReady]);
+    void decryptPreviews();
+    return () => { cancelled = true; };
+  }, [rooms, sessionCrypto, e2eeReady]);
 
   const loadRooms = async () => {
     try {
@@ -147,10 +126,13 @@ export function ForwardMessagesDialog({
             } else if (message.type === 'text') {
               try {
                 const decrypted = await decryptMessageContent(message.content, sessionCrypto, message);
+                if (decrypted.includes('convert.e2ee.v1')) throw new Error('Нет ключа для расшифровки сообщения');
                 // Шифруем заново для нового чата
                 content = await encryptMessageContent(decrypted, sessionCrypto, roomId, message.type);
               } catch (error) {
                 console.error('Ошибка расшифровки/шифрования при пересылке:', error);
+                toast.error('Не удалось расшифровать сообщение для пересылки');
+                continue;
               }
             }
             
@@ -172,7 +154,7 @@ export function ForwardMessagesDialog({
         }
       }
 
-      toast.success(`Сообщения пересланы в ${selectedRooms.size} ${selectedRooms.size === 1 ? 'чат' : 'чата'}`);
+      toast.success(`Сообщения пересланы в ${selectedRooms.size} ${selectedRooms.size === 1 ? 'чат' : selectedRooms.size < 5 ? 'чата' : 'чатов'}`);
       setSelectedRooms(new Set());
       setSearchQuery('');
       onOpenChange(false);
@@ -239,9 +221,10 @@ export function ForwardMessagesDialog({
                       </div>
                       {room.last_message && (
                         <p className="text-sm text-muted-foreground mt-1 line-clamp-1">
-                          {room.last_message.sender_username}: {(
-                            decryptedPreviews.get(room.id) || room.last_message.content
-                          ).substring(0, 50)}
+                          {room.last_message.sender_username}: {previewOf({
+                            ...room.last_message,
+                            content: decryptedPreviews.get(room.id) || room.last_message.content,
+                          }).substring(0, 70)}
                         </p>
                       )}
                     </div>
@@ -272,7 +255,9 @@ export function ForwardMessagesDialog({
               disabled={selectedRooms.size === 0 || forwarding}
             >
               <ArrowRight className="w-4 h-4 mr-2" />
-              Переслать в {selectedRooms.size} {selectedRooms.size === 1 ? 'чат' : 'чата'}
+              {selectedRooms.size === 0
+                ? 'Выберите чат'
+                : `Переслать в ${selectedRooms.size} ${selectedRooms.size === 1 ? 'чат' : selectedRooms.size < 5 ? 'чата' : 'чатов'}`}
             </Button>
           </div>
         </div>

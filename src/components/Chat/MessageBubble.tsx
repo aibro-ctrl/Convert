@@ -22,6 +22,7 @@ import { parseFileLink } from '../../utils/messagePreview';
 import { FileText, Download, Play as PlayIcon } from 'lucide-react';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { normalizeAvatarFrame, safeNicknameColor } from '../../utils/profileAppearance';
+import { copyText } from '../../utils/clipboard';
 
 /** Round video message ("кружок"): plays inline inside a circle with a play overlay. */
 function CircleVideoMessage({ src }: { src: string }) {
@@ -85,6 +86,7 @@ export function MessageBubble({
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showAllEmojis, setShowAllEmojis] = useState(false);
   const [showEmojiModal, setShowEmojiModal] = useState(false);
+  const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
   const [emojiModalPosition, setEmojiModalPosition] = useState({ x: 0, y: 0 });
   const [menuPosition, setMenuPosition] = useState({ x: 0, y: 0 });
   const longPressTimer = React.useRef<NodeJS.Timeout | null>(null);
@@ -121,7 +123,8 @@ export function MessageBubble({
     const raw = replyToMessage.content;
     if (!raw.includes('convert.e2ee.v1')) { setDecryptedReplyPreview(raw); return; }
     void decryptMessageContent(raw, sessionCrypto, replyToMessage as any).then((text) => {
-      if (!cancelled) setDecryptedReplyPreview(text);
+      if (cancelled) return;
+      setDecryptedReplyPreview(text.includes('convert.e2ee.v1') ? 'Зашифрованное сообщение' : text);
     }).catch(() => { if (!cancelled) setDecryptedReplyPreview('Зашифрованное сообщение'); });
     return () => { cancelled = true; };
   }, [replyToMessage?.id, replyToMessage?.content, sessionCrypto, e2eeReady]);
@@ -152,11 +155,10 @@ export function MessageBubble({
       }
       
       setShowEmojiPicker(false);
-      // Немедленно обновляем сообщения - увеличиваем задержку для надежности
+      // Refresh immediately and once more shortly after so slow realtime channels converge.
       if (onEdit) {
-        setTimeout(() => {
-          onEdit();
-        }, 500);
+        onEdit();
+        setTimeout(() => { onEdit(); }, 600);
       }
     } catch (error: any) {
       console.error('Ошибка добавления/удаления реакции:', error);
@@ -376,13 +378,14 @@ export function MessageBubble({
 
   const handleCopyMessage = async () => {
     try {
-      // Копируем расшифрованное содержимое
-      await navigator.clipboard.writeText(decryptedContent);
+      // Копируем расшифрованное содержимое (работает и по plain HTTP)
+      await copyText(decryptedContent);
       setShowEmojiPicker(false);
       toast.success('Сообщение скопировано');
     } catch (error) {
-      console.error('Не удалось скопировать сообщение:', error);
-      toast.error('Не удалось скопировать сообщение');
+      console.error('Автоматическое копирование недоступно, открываем ручное выделение:', error);
+      setShowEmojiPicker(false);
+      setCopyFallbackText(decryptedContent);
     }
   };
 
@@ -1078,6 +1081,27 @@ export function MessageBubble({
           onClose={() => setShowEmojiModal(false)}
           position={emojiModalPosition}
         />
+      )}
+
+      {copyFallbackText !== null && (
+        <Dialog open onOpenChange={(open) => { if (!open) setCopyFallbackText(null); }}>
+          <DialogContent className="max-w-lg">
+            <h3 className="text-base font-semibold">Копировать сообщение</h3>
+            <p className="text-xs text-muted-foreground">Текст уже выделен. Нажмите Ctrl+C (⌘C), чтобы скопировать его в буфер обмена.</p>
+            <textarea
+              readOnly
+              autoFocus
+              value={copyFallbackText}
+              onFocus={(e) => e.currentTarget.select()}
+              onClick={(e) => e.currentTarget.select()}
+              rows={4}
+              className="w-full rounded-xl border border-border bg-muted/40 p-3 text-sm resize-none outline-none"
+            />
+            <div className="flex justify-end">
+              <Button type="button" variant="outline" size="sm" onClick={() => setCopyFallbackText(null)}>Закрыть</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

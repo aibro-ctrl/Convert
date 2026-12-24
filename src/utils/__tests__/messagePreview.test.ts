@@ -11,6 +11,7 @@ describe('messagePreview', () => {
     expect(previewOf({ type: 'text', content: '![image](https://cdn.example/a.jpg)' })).toBe('Изображение');
     expect(previewOf({ type: 'text', content: 'https://cdn.example/unknown.bin' })).toBe('Вложение');
     expect(previewOf({ type: 'text', content: 'Привет [ссылка](https://example.com)' })).toBe('Привет ссылка');
+    expect(previewOf({ type: 'text', content: '{"c":"convert.e2ee.v1","senderUserId":"u"}' })).toBe('Зашифрованное сообщение');
   });
 
   it('detects attachment-like messages and parses file markdown links', () => {

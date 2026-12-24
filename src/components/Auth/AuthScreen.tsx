@@ -86,70 +86,22 @@ function TextField({
   );
 }
 
-/** Optional server switcher, collapsed by default so ordinary users just see the login form. */
+/** Connection status without exposing server addresses or node names. */
 function ServerOnboarding() {
-  const { mesh, reconnect, updateMeshPreferences } = useConnection();
-  const [open, setOpen] = useState(false);
-  const [advanced, setAdvanced] = useState(false);
-  const [directory, setDirectory] = useState(mesh.prefs.customDirectoryUrl || '');
+  const { mesh, reconnect } = useConnection();
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setDirectory(mesh.prefs.customDirectoryUrl || ''); }, [mesh.prefs.customDirectoryUrl]);
-
-  const run = async (fn: () => Promise<unknown>) => {
+  const check = async () => {
     setBusy(true);
-    try { await fn(); } finally { setBusy(false); }
+    try { await reconnect(); } finally { setBusy(false); }
   };
-
-  const gateway = mesh.gateway;
-  const currentName = gateway?.name || (mesh.connected ? 'основной сервер' : 'подключение автоматически');
-
   return (
     <div className="cv-auth-server">
-      <button type="button" className="cv-auth-server__toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        {open ? 'Скрыть выбор сервера' : 'Сменить сервер'}
+      <div className="cv-auth-server__hint">
+        {mesh.connected ? 'Защищённое соединение установлено · узел выбран автоматически' : 'Автоматический выбор узла подключения…'}
+      </div>
+      <button type="button" className="cv-auth-server__more" disabled={busy} onClick={() => void check()}>
+        {busy ? 'Проверяем…' : 'Проверить подключение'}
       </button>
-      {open && (
-        <div className="cv-auth-server__panel">
-          <div className="cv-auth-server__current">Сейчас: {currentName}</div>
-          {mesh.servers.length > 0 ? (
-            <div className="cv-auth-server__list">
-              {mesh.servers.map((server) => {
-                const active = gateway?.serverId === server.serverId;
-                return (
-                  <button key={server.serverId} type="button" disabled={busy || (!server.eligible && !active)}
-                    className={`cv-auth-server__item ${active ? 'is-active' : ''}`}
-                    onClick={() => void run(() => updateMeshPreferences({ autoSelection: false, manualServerId: server.serverId }))}>
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span className="cv-auth-server__name">{server.name}</span>
-                      <span className="cv-auth-server__meta">{server.region || 'сервер Convert'}</span>
-                    </span>
-                    {active && <span className="cv-badge-soft">Текущий</span>}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="cv-auth-server__hint">Другие серверы сейчас не найдены — вход работает через основной сервер.</div>
-          )}
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button type="button" className={`cv-btn cv-btn--sm ${mesh.prefs.autoSelection ? 'cv-btn--primary' : 'cv-btn--ghost'}`} disabled={busy}
-              onClick={() => void run(() => updateMeshPreferences({ autoSelection: true, manualServerId: null }))}>Выбирать автоматически</button>
-            <button type="button" className="cv-btn cv-btn--sm cv-btn--ghost" disabled={busy} onClick={() => void run(reconnect)}>Обновить список</button>
-            <button type="button" className="cv-auth-server__more" onClick={() => setAdvanced((v) => !v)}>{advanced ? 'Свернуть' : 'Дополнительно'}</button>
-          </div>
-          {advanced && (
-            <div className="cv-auth-server__advanced">
-              <label className="cv-field__label" htmlFor="cv-server-url">Адрес сервера</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input id="cv-server-url" className="cv-input" placeholder="https://chat.example.com" value={directory} onChange={(e) => setDirectory(e.target.value)}
-                  style={{ flex: 1, minWidth: 0, fontSize: 12, padding: '7px 9px' }} spellCheck={false} />
-                <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={busy}
-                  onClick={() => void run(() => updateMeshPreferences({ customDirectoryUrl: directory.trim() || null }))}>Подключить</button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
