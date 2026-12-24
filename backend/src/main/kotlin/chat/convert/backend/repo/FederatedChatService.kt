@@ -32,6 +32,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.ResultSet
@@ -554,7 +555,7 @@ class FederatedChatService(
         }
         val hasMore = rows.size > pageSize
         val ids = rows.take(pageSize).reversed()
-        val messages = ids.mapNotNull { id -> c.queryOne("select * from federated_messages where id = ?", id) { it.toMessage(row.id) } }
+        val messages = ids.mapNotNull { id -> c.queryOne("select fm.*, p.settings as local_sender_settings from federated_messages fm left join profiles p on p.id::text = fm.sender_id where fm.id = ?", id) { it.toMessage(row.id) } }
         MessagesPageDto(messages = messages, hasMore = hasMore, nextBefore = if (hasMore) ids.firstOrNull()?.toString() else null)
     }
 
@@ -933,7 +934,7 @@ class FederatedChatService(
             }
         }
         if (!inserted) return
-        val message = db.readOnly { c -> c.queryOne("select * from federated_messages where id = ?", messageId) { it.toMessage(row.id) } } ?: return
+        val message = db.readOnly { c -> c.queryOne("select fm.*, p.settings as local_sender_settings from federated_messages fm left join profiles p on p.id::text = fm.sender_id where fm.id = ?", messageId) { it.toMessage(row.id) } } ?: return
         onMessageCreated?.invoke(row.ownerUserId, message)
     }
 
@@ -994,7 +995,7 @@ class FederatedChatService(
         }
         for ((ownerId, id) in insertedFor) {
             val row = rows.firstOrNull { it.ownerUserId == ownerId } ?: continue
-            val message = db.readOnly { c -> c.queryOne("select * from federated_messages where id = ?", id) { it.toMessage(row.id) } } ?: continue
+            val message = db.readOnly { c -> c.queryOne("select fm.*, p.settings as local_sender_settings from federated_messages fm left join profiles p on p.id::text = fm.sender_id where fm.id = ?", id) { it.toMessage(row.id) } } ?: continue
             onMessageCreated?.invoke(ownerId, message)
         }
     }
@@ -1055,10 +1056,18 @@ class FederatedChatService(
         val attachments = strOrNull("attachments")?.let { raw ->
             runCatching { meshJson.decodeFromString(attachmentListSerializer, raw) }.getOrNull()
         }.orEmpty()
+        val localSettings = runCatching { strOrNull("local_sender_settings") }.getOrNull()
+            ?.let { raw -> runCatching { meshJson.parseToJsonElement(raw) as? JsonObject }.getOrNull() }
+        val nicknameColor = localSettings?.get("nicknameColor")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { Regex("^#[0-9a-fA-F]{6}$").matches(it) }
+        val avatarFrame = localSettings?.get("avatarFrame")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && it.length <= 32 }
         return MessageDto(
             id = uuid("id").toString(), conversationId = conversationId.toString(), senderId = getString("sender_id"),
             senderUsername = strOrNull("sender_username"), senderDisplayName = strOrNull("sender_display_name"),
-            senderAvatarUrl = strOrNull("sender_avatar_url"), content = getString("content"), type = getString("type") ?: "text",
+            senderAvatarUrl = strOrNull("sender_avatar_url"),
+            senderNicknameColor = nicknameColor, senderAvatarFrame = avatarFrame,
+            content = getString("content"), type = getString("type") ?: "text",
             replyToId = strOrNull("reply_to_id"), attachments = attachments, reactions = parseReactions(strOrNull("reactions")),
             createdAt = instant("created_at").toString(), clientId = strOrNull("client_id"),
         )

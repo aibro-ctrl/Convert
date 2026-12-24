@@ -85,6 +85,8 @@ data class Message(
     val senderUsername: String? = null,
     val senderDisplayName: String? = null,
     val senderAvatarUrl: String? = null,
+    val senderNicknameColor: String? = null,
+    val senderAvatarFrame: String? = null,
     val content: String = "",
     val type: String = "text",
     val replyToId: String? = null,

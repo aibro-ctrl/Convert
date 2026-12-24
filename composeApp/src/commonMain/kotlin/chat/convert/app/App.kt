@@ -2,12 +2,28 @@ package chat.convert.app
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -36,8 +52,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -68,6 +87,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.time.TimeSource
 import kotlin.math.roundToInt
 import org.koin.dsl.module
@@ -741,10 +763,13 @@ private fun MainScreen(controller: AppController, user: User) {
     LaunchedEffect(unread) { PlatformBridge.setUnreadBadge(unread) }
     LaunchedEffect(Unit) { controller.refreshNotifications() }
 
+    val appSettings by controller.settings.collectAsState()
+    Box(Modifier.fillMaxSize()) {
+        ConvertBackdrop(appSettings.themeBackdrop, Modifier.fillMaxSize())
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 900.dp
         if (wide) {
-            Scaffold(snackbarHost = { SnackbarHost(snackbar) { data ->
+            Scaffold(containerColor = Color.Transparent, snackbarHost = { SnackbarHost(snackbar) { data ->
                 val raw = data.visuals.message
                 AppNotificationCard(raw.removePrefix("Ошибка: "), raw.startsWith("Ошибка: ")) { data.dismiss() }
             } }) { padding ->
@@ -795,6 +820,7 @@ private fun MainScreen(controller: AppController, user: User) {
             }
         } else {
             Scaffold(
+                containerColor = Color.Transparent,
                 snackbarHost = {
                     SnackbarHost(snackbar) { data ->
                         val raw = data.visuals.message
@@ -803,28 +829,13 @@ private fun MainScreen(controller: AppController, user: User) {
                 },
                 bottomBar = {
                     if (active == null) {
-                        NavigationBar {
-                            MainTab.entries.forEach { item ->
-                                NavigationBarItem(
-                                    selected = tab == item,
-                                    onClick = { tab = item },
-                                    icon = {
-                                        BadgedBox(badge = {
-                                            if (item == MainTab.Chats && unread > 0) Badge { Text(if (unread > 99) "99+" else "$unread") }
-                                            if (item == MainTab.Notifications && notifications.any { !it.read }) Badge()
-                                        }) { Icon(item.icon, item.title) }
-                                    },
-                                    label = { Text(item.title, fontSize = 11.sp) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = convertColors.accent,
-                                        selectedTextColor = convertColors.accent,
-                                        indicatorColor = convertColors.accentSoft,
-                                        unselectedIconColor = convertColors.textSecondary,
-                                        unselectedTextColor = convertColors.textSecondary,
-                                    ),
-                                )
-                            }
-                        }
+                        LivelyBottomBar(
+                            selected = tab,
+                            unreadChats = unread,
+                            hasUnreadNotifications = notifications.any { !it.read },
+                            animated = appSettings.animations,
+                            onSelect = { tab = it },
+                        )
                     }
                 },
             ) { padding ->
@@ -842,11 +853,107 @@ private fun MainScreen(controller: AppController, user: User) {
             }
         }
     }
+    }
     if (incoming.isNotEmpty()) {
         LaunchedEffect(incoming.size) { controller.refreshIncomingCalls() }
     }
     if (!connected) {
         LaunchedEffect(Unit) { }
+    }
+}
+
+@Composable
+private fun LivelyBottomBar(
+    selected: MainTab,
+    unreadChats: Int,
+    hasUnreadNotifications: Boolean,
+    animated: Boolean,
+    onSelect: (MainTab) -> Unit,
+) {
+    val colors = convertColors
+    val tabs = MainTab.entries
+    val selectedIndex = tabs.indexOf(selected)
+    val infinite = rememberInfiniteTransition(label = "bottom-bar-glow")
+    val pulse by infinite.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
+        label = "unread-pulse",
+    )
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = colors.sidebar.copy(alpha = 0.92f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+            shadowElevation = 16.dp,
+            modifier = Modifier.fillMaxWidth().height(66.dp),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val itemWidth = maxWidth / tabs.size
+                val pillX by animateDpAsState(
+                    targetValue = itemWidth * selectedIndex,
+                    animationSpec = if (animated) spring(dampingRatio = 0.72f, stiffness = 420f) else tween(0),
+                    label = "bottom-pill",
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .offset(x = pillX)
+                        .padding(horizontal = 5.dp, vertical = 7.dp)
+                        .width(itemWidth - 10.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                        .shadow(10.dp, RoundedCornerShape(20.dp), ambientColor = colors.accent.copy(alpha = 0.4f), spotColor = colors.accent.copy(alpha = 0.45f)),
+                )
+                Row(Modifier.fillMaxSize()) {
+                    tabs.forEachIndexed { index, item ->
+                        val active = selected == item
+                        val tint by animateColorAsState(if (active) Color.White else colors.textSecondary, label = "tab-tint")
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (active) 1.12f else 1f,
+                            animationSpec = if (animated) spring(dampingRatio = 0.55f, stiffness = 520f) else tween(0),
+                            label = "tab-scale",
+                        )
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { onSelect(item) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            val badgeCount = if (item == MainTab.Chats) unreadChats else 0
+                            val showDot = item == MainTab.Notifications && hasUnreadNotifications
+                            androidx.compose.material3.BadgedBox(
+                                badge = {
+                                    if (badgeCount > 0) {
+                                        Badge(
+                                            containerColor = if (active) Color.White else colors.danger,
+                                            contentColor = if (active) colors.accent else Color.White,
+                                            modifier = Modifier.graphicsLayer { scaleX = if (animated) pulse else 1f; scaleY = if (animated) pulse else 1f },
+                                        ) { Text(if (badgeCount > 99) "99+" else "$badgeCount") }
+                                    } else if (showDot) {
+                                        Badge(containerColor = if (active) Color.White else colors.danger)
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    item.icon, item.title, tint = tint,
+                                    modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                item.title, color = tint, fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -899,9 +1006,110 @@ private fun ConvertLogo(size: Int = 46) {
 
 private val avatarCache = mutableMapOf<String, ImageBitmap>()
 
+internal val AVATAR_FRAMES = listOf(
+    "none" to "Без рамки",
+    "aurora" to "Аврора",
+    "gold" to "Золото",
+    "neon" to "Неон",
+    "blossom" to "Сакура",
+    "ocean" to "Океан",
+    "ember" to "Пламя",
+)
+
+internal val NICKNAME_COLORS = listOf(
+    null to "Авто",
+    "#7C3AED" to "Фиолетовый",
+    "#2563EB" to "Синий",
+    "#0891B2" to "Бирюзовый",
+    "#059669" to "Изумруд",
+    "#D97706" to "Янтарь",
+    "#E11D48" to "Роза",
+    "#DB2777" to "Розовый",
+)
+
+private fun JsonObject?.settingString(key: String): String? =
+    this?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+internal val User.avatarFrame: String? get() = settings.settingString("avatarFrame")
+internal val User.nicknameColorHex: String? get() = settings.settingString("nicknameColor")
+
+internal fun parseHexColor(hex: String?): Color? {
+    val clean = hex?.trim()?.removePrefix("#") ?: return null
+    if (!Regex("^[0-9a-fA-F]{6}$").matches(clean)) return null
+    val r = clean.substring(0, 2).toInt(16) / 255f
+    val g = clean.substring(2, 4).toInt(16) / 255f
+    val b = clean.substring(4, 6).toInt(16) / 255f
+    return Color(r, g, b, 1f)
+}
+
 @Composable
-private fun Avatar(name: String, size: Int = 48, url: String? = null) {
-    val colors = convertColors
+private fun AvatarFrameOverlay(frame: String, modifier: Modifier = Modifier) {
+    if (frame.isBlank() || frame == "none") return
+    val dp = androidx.compose.ui.platform.LocalDensity.current
+    Canvas(modifier) {
+        val stroke = 2.7.dp.toPx()
+        val r = (size.minDimension - stroke) / 2f
+        val c = Offset(size.width / 2f, size.height / 2f)
+        when (frame) {
+            "gold" -> {
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFFFFF1A8), Color(0xFFF6B93B), Color(0xFFFFE07A), Color(0xFFD98A1C), Color(0xFFFFF1A8)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawCircle(Color(0xFFFFF6C8).copy(alpha = 0.85f), radius = r - stroke * 1.4f, center = c, style = Stroke(width = stroke * 0.35f))
+                // little crown sparkles
+                listOf(0f to -r, r * 0.72f to r * 0.55f, -r * 0.78f to r * 0.6f).forEach { (dx, dy) ->
+                    drawCircle(Color(0xFFFFF3B0), radius = stroke * 0.75f, center = Offset(c.x + dx, c.y + dy))
+                }
+            }
+            "neon" -> {
+                drawArc(Brush.sweepGradient(listOf(Color(0xFF22D3EE), Color(0xFF8B5CF6), Color(0xFF22D3EE)), center = c), 0f, 300f, false, topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2), style = Stroke(width = stroke, cap = StrokeCap.Round))
+                drawArc(Color(0xFFFF4FD8), 190f, 150f, false, topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2), style = Stroke(width = stroke * 0.6f, cap = StrokeCap.Round))
+                drawCircle(Color(0xFFE0FBFF), radius = stroke * 0.85f, center = Offset(c.x + r * 0.7f, c.y - r * 0.72f))
+            }
+            "blossom" -> {
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFFFFC2DD), Color(0xFFFF7FB5), Color(0xFFFFE3EF), Color(0xFFF472B6), Color(0xFFFFC2DD)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                for (i in 0 until 5) {
+                    val a = Math.toRadians((i * 72 - 30).toDouble())
+                    val px = c.x + kotlin.math.cos(a).toFloat() * r
+                    val py = c.y + kotlin.math.sin(a).toFloat() * r
+                    drawCircle(Color(0xFFFFE4F0), radius = stroke * 0.85f, center = Offset(px, py))
+                }
+            }
+            "ocean" -> {
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFF67E8F9), Color(0xFF0EA5E9), Color(0xFF2563EB), Color(0xFF67E8F9)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawArc(Color(0xFFCFFAFE).copy(alpha = 0.9f), 200f, 95f, false, topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2), style = Stroke(width = stroke * 0.55f, cap = StrokeCap.Round))
+                drawCircle(Color.White.copy(alpha = 0.85f), radius = stroke * 0.55f, center = Offset(c.x + r * 0.72f, c.y - r * 0.68f))
+            }
+            "ember" -> {
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFFFFD166), Color(0xFFF97316), Color(0xFFEF4444), Color(0xFFFFB347), Color(0xFFFFD166)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                listOf(-0.5f to -0.86f, 0.55f to -0.83f, 0.84f to -0.25f).forEach { (dx, dy) ->
+                    drawCircle(Color(0xFFFFD166), radius = stroke * 0.65f, center = Offset(c.x + r * dx, c.y + r * dy))
+                }
+            }
+            else -> { // aurora
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFF8B5CF6), Color(0xFF22D3EE), Color(0xFFFF7AC6), Color(0xFF8B5CF6)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawCircle(Color(0xFFA78BFA).copy(alpha = 0.55f), radius = r - stroke * 1.8f, center = c, style = Stroke(width = stroke * 0.42f))
+                drawCircle(Color.White.copy(alpha = 0.9f), radius = stroke * 0.7f, center = Offset(c.x + r * 0.72f, c.y - r * 0.7f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Avatar(name: String, size: Int = 48, url: String? = null, frame: String? = null) {
     // Signed media URLs rotate their expiry/signature; key the cache by the stable object path so
     // polling never clears an already loaded avatar (which looked like flickering every few seconds).
     val stableKey = remember(url) { url?.substringBefore('?')?.takeIf { it.isNotBlank() } }
@@ -925,21 +1133,26 @@ private fun Avatar(name: String, size: Int = 48, url: String? = null) {
         Color(0xFF9457D6) to Color(0xFFC07EF0),
     )
     val (startColor, endColor) = palettes[((name.hashCode() % palettes.size) + palettes.size) % palettes.size]
-    Box(
-        Modifier.size(size.dp).clip(CircleShape).background(Brush.linearGradient(listOf(startColor, endColor))),
-        contentAlignment = Alignment.Center,
-    ) {
-        val image = bitmap
-        if (image != null) {
-            Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-            Text(
-                name.trim().split(Regex("\\s+")).map { it.firstOrNull()?.uppercase() ?: "" }.take(2).joinToString("").ifBlank { "?" },
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                fontSize = (size * 0.36f).sp,
-            )
+    val hasFrame = !frame.isNullOrBlank() && frame != "none"
+    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().padding(if (hasFrame) 3.dp else 0.dp).clip(CircleShape)
+                .background(Brush.linearGradient(listOf(startColor, endColor))),
+            contentAlignment = Alignment.Center,
+        ) {
+            val image = bitmap
+            if (image != null) {
+                Image(bitmap = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                Text(
+                    name.trim().split(Regex("\\s+")).map { it.firstOrNull()?.uppercase() ?: "" }.take(2).joinToString("").ifBlank { "?" },
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    fontSize = (size * 0.36f).sp,
+                )
+            }
         }
+        if (hasFrame) AvatarFrameOverlay(frame!!, Modifier.matchParentSize())
     }
 }
 
@@ -1003,6 +1216,7 @@ private fun SwipeableChatRow(
     selected: Boolean,
     actionPx: Float,
     index: Int,
+    animated: Boolean,
     onOpen: () -> Unit,
     onPin: () -> Unit,
     onArchive: () -> Unit,
@@ -1011,34 +1225,55 @@ private fun SwipeableChatRow(
     val colors = convertColors
     val scope = rememberCoroutineScope()
     val offset = remember(conv.id) { Animatable(0f) }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(20.dp)
     var menuOpen by remember(conv.id) { mutableStateOf(false) }
-    val itemBrush = if (selected) Brush.linearGradient(listOf(colors.accent.copy(alpha = 0.26f), colors.accent2.copy(alpha = 0.10f))) else Brush.linearGradient(listOf(colors.sidebar, colors.sidebar))
+    var appeared by remember(conv.id) { mutableStateOf(!animated) }
+    LaunchedEffect(conv.id) {
+        if (!appeared) { delay((index.coerceAtMost(8) * 28).toLong()); appeared = true }
+    }
+    val appear by animateFloatAsState(if (appeared) 1f else 0f, tween(if (animated) 320 else 0), label = "row-appear")
+    val pressScale by animateFloatAsState(
+        if (selected) 1.012f else 1f,
+        spring(dampingRatio = 0.62f, stiffness = 480f),
+        label = "row-press",
+    )
+    val unread = conv.unreadCount > 0
+    val titleColor = if (conv.isDirect) parseHexColor(conv.otherUser?.nicknameColorHex) ?: colors.textPrimary else colors.textPrimary
+    val cardColor = if (selected) colors.surface.copy(alpha = 0.94f) else colors.surface.copy(alpha = 0.80f)
+    val itemBrush = if (selected) {
+        Brush.linearGradient(listOf(colors.accent.copy(alpha = 0.20f), colors.accent2.copy(alpha = 0.07f), colors.surface.copy(alpha = 0.94f)))
+    } else {
+        Brush.linearGradient(listOf(cardColor, cardColor))
+    }
 
     val settle: (Float) -> Unit = { target ->
         scope.launch { offset.animateTo(target, tween(200)) }
     }
 
-    Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp).height(70.dp).clip(shape)) {
-        // Background actions are composed only while the row is actually shifted, so nothing leaks through
-        // the rounded corners of a resting row.
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
+            .graphicsLayer {
+                alpha = appear
+                translationY = (1f - appear) * 26f
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .height(76.dp).clip(shape),
+    ) {
         if (offset.value < -1f) {
             Row(Modifier.align(Alignment.CenterEnd).fillMaxHeight()) {
                 SwipeAction(if (conv.isPinned) "Открепить" else "Закрепить", Icons.Default.PushPin, Brush.linearGradient(listOf(colors.gradientStart, colors.accent))) {
-                    settle(0f)
-                    onPin()
+                    settle(0f); onPin()
                 }
                 SwipeAction(if (conv.isArchived) "Вернуть" else "В архив", Icons.Default.Archive, Brush.linearGradient(listOf(Color(0xFF4C5878), Color(0xFF3A4460)))) {
-                    settle(0f)
-                    onArchive()
+                    settle(0f); onArchive()
                 }
             }
         }
         if (offset.value > 1f) {
             Row(Modifier.align(Alignment.CenterStart).fillMaxHeight()) {
                 SwipeAction(if (conv.isMuted) "Звук" else "Без звука", if (conv.isMuted) Icons.Default.Notifications else Icons.Default.NotificationsOff, Brush.linearGradient(listOf(Color(0xFF45506C), Color(0xFF343D55)))) {
-                    settle(0f)
-                    onMute()
+                    settle(0f); onMute()
                 }
             }
         }
@@ -1049,10 +1284,13 @@ private fun SwipeableChatRow(
                 .offset { IntOffset(offset.value.roundToInt(), 0) }
                 .clip(shape)
                 .background(itemBrush, shape)
-                .then(if (selected) Modifier.border(1.dp, colors.accent.copy(alpha = 0.32f), shape) else Modifier)
+                .then(
+                    if (selected) Modifier.border(1.2.dp, Brush.linearGradient(listOf(colors.gradientStart.copy(alpha = 0.75f), colors.gradientEnd.copy(alpha = 0.6f))), shape)
+                    else Modifier.border(1.dp, colors.border, shape)
+                )
                 .pointerInput(conv.id) {
                     detectHorizontalDragGestures(
-                        onDragStart = { /* offset already holds the resting position */ },
+                        onDragStart = { },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             val next = (offset.value + dragAmount).coerceIn(-2 * actionPx, actionPx)
@@ -1077,11 +1315,22 @@ private fun SwipeableChatRow(
                     onLongClickLabel = "Действия с чатом",
                 ),
         ) {
-            Row(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (unread) {
+                Box(
+                    Modifier.align(Alignment.CenterStart).padding(start = 4.dp).width(4.dp).height(38.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Brush.verticalGradient(listOf(colors.gradientStart, colors.accent2))),
+                )
+            }
+            Row(Modifier.fillMaxSize().padding(horizontal = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
-                    Avatar(conv.title, 48, conv.avatarUrl ?: conv.otherUser?.avatarUrl)
+                    Avatar(
+                        conv.title, 50, conv.avatarUrl ?: conv.otherUser?.avatarUrl,
+                        frame = if (conv.isDirect) conv.otherUser?.avatarFrame else null,
+                    )
                     if (conv.otherUser?.isOnline == true) {
-                        Box(Modifier.size(14.dp).clip(CircleShape).background(colors.online).border(2.5.dp, colors.sidebar, CircleShape).align(Alignment.BottomEnd))
+                        val dotColor by animateColorAsState(colors.online, label = "online-dot")
+                        Box(Modifier.size(15.dp).clip(CircleShape).background(dotColor).border(2.5.dp, colors.surface, CircleShape).align(Alignment.BottomEnd))
                     }
                 }
                 Spacer(Modifier.width(12.dp))
@@ -1093,17 +1342,18 @@ private fun SwipeableChatRow(
                         }
                         Text(
                             conv.title,
-                            fontWeight = if (conv.unreadCount > 0) FontWeight.Bold else FontWeight.SemiBold,
-                            color = if (selected) colors.textPrimary else colors.textPrimary,
+                            fontWeight = if (unread) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = titleColor,
+                            fontSize = 15.5.sp,
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                         )
                         if (conv.isMuted) {
                             Icon(Icons.Default.NotificationsOff, null, Modifier.size(14.dp), tint = colors.textTertiary)
                             Spacer(Modifier.width(4.dp))
                         }
-                        Text(formatShortTime(conv.lastMessageAt ?: conv.updatedAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary, fontWeight = FontWeight.Normal)
+                        Text(formatShortTime(conv.lastMessageAt ?: conv.updatedAt), style = MaterialTheme.typography.labelSmall, color = if (unread) colors.accent else colors.textTertiary, fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal)
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (conv.isPinned) {
                             Icon(Icons.Default.PushPin, "Закреплён", Modifier.size(13.dp), tint = colors.accent)
@@ -1116,14 +1366,14 @@ private fun SwipeableChatRow(
                                 else -> conv.preview
                             },
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (!conv.draft.isNullOrBlank()) colors.danger else colors.textSecondary,
+                            color = if (!conv.draft.isNullOrBlank()) colors.danger else if (unread) colors.textPrimary.copy(alpha = 0.86f) else colors.textSecondary,
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f),
                         )
-                        if (conv.unreadCount > 0) {
+                        if (unread) {
                             Spacer(Modifier.width(6.dp))
                             Box(
-                                Modifier.height(22.dp).widthIn(min = 22.dp).clip(RoundedCornerShape(11.dp))
-                                    .background(if (conv.isMuted) Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)) else Brush.linearGradient(listOf(colors.accent, colors.accent2))),
+                                Modifier.height(23.dp).widthIn(min = 23.dp).clip(RoundedCornerShape(12.dp))
+                                    .background(if (conv.isMuted) Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)) else Brush.linearGradient(listOf(colors.gradientStart, colors.accent2))),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1157,6 +1407,7 @@ private fun ConversationListPane(controller: AppController, conversations: List<
     var filter by remember { mutableStateOf("all") }
     val syncing by controller.syncing.collectAsState()
     val listLoading by controller.conversationsLoading.collectAsState()
+    val appSettings by controller.settings.collectAsState()
     val colors = convertColors
     val actionPx = with(LocalDensity.current) { 64.dp.toPx() }
     val unarchived = conversations.filter { !it.isArchived }
@@ -1189,110 +1440,182 @@ private fun ConversationListPane(controller: AppController, conversations: List<
         }
         .sortedWith(compareByDescending<Conversation> { it.isPinned }.thenByDescending { it.lastMessageAt ?: it.updatedAt })
 
-    Column(modifier.background(colors.sidebar)) {
-        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Чаты", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
-                Text(if (unarchived.isEmpty()) "Начните разговор" else "${unarchived.size} чатов", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary)
-            }
-            IconButton(onClick = { controller.refreshAll() }, enabled = !syncing) { Icon(Icons.Default.Refresh, "Обновить", tint = colors.textSecondary) }
-            GradientIconButton(Icons.Default.Add, "Новый чат", onClick = { showNewChat = true })
+    Box(modifier) {
+        if (appSettings.themeBackdrop != "none") {
+            ConvertBackdrop(appSettings.themeBackdrop, Modifier.fillMaxSize())
         }
-        OutlinedTextField(
-            query, { query = it },
-            placeholder = { Text("Поиск чатов и людей", color = colors.textTertiary) },
-            leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textTertiary) },
-            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Очистить", tint = colors.textSecondary) } },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            textStyle = MaterialTheme.typography.bodyMedium,
-            colors = OutlinedTextFieldDefaults.colors(
-                unfocusedContainerColor = colors.surfaceAlt,
-                focusedContainerColor = colors.surfaceAlt,
-                unfocusedBorderColor = Color.Transparent,
-                focusedBorderColor = colors.accent,
-                cursorColor = colors.accent,
-                focusedTextColor = colors.textPrimary,
-                unfocusedTextColor = colors.textPrimary,
-            ),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column(
+            Modifier.fillMaxSize()
+                .background(
+                    if (appSettings.themeBackdrop != "none") colors.canvas.copy(alpha = 0.10f)
+                    else colors.sidebar
+                ),
         ) {
-            filters.forEach { (key, label) ->
-                val active = filter == key
-                val count = counts[key] ?: 0
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, top = 16.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(10.dp).clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(colors.gradientStart, colors.accent2))),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Чаты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                    }
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        if (unarchived.isEmpty()) "Начните разговор" else "${unarchived.size} чатов · ${unarchived.sumOf { it.unreadCount }} новых",
+                        style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                    )
+                }
                 Surface(
-                    shape = RoundedCornerShape(11.dp),
-                    color = if (active) colors.accentSoft else Color.Transparent,
-                    modifier = Modifier.clickable { filter = key },
+                    shape = CircleShape, color = colors.surface.copy(alpha = 0.72f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
                 ) {
-                    Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = if (active) colors.accent else colors.textSecondary, style = MaterialTheme.typography.labelLarge)
-                        if (count > 0) {
-                            Spacer(Modifier.width(5.dp))
-                            Text("$count", color = if (active) colors.accent.copy(alpha = 0.75f) else colors.textTertiary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+                    IconButton(onClick = { controller.refreshAll() }, enabled = !syncing, modifier = Modifier.size(42.dp)) {
+                        Icon(Icons.Default.Refresh, "Обновить", tint = colors.textSecondary, modifier = Modifier.size(19.dp))
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                val addShape = RoundedCornerShape(15.dp)
+                Box(
+                    Modifier.size(42.dp).clip(addShape)
+                        .background(Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                        .clickable { showNewChat = true },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Default.Add, "Новый чат", tint = colors.onAccent, modifier = Modifier.size(21.dp)) }
+            }
+            Surface(
+                shape = RoundedCornerShape(19.dp),
+                color = colors.surface.copy(alpha = 0.82f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            ) {
+                androidx.compose.foundation.text.BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                    cursorBrush = Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent2)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                    decorationBox = { inner ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Search, null, tint = colors.textTertiary, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(9.dp))
+                            Box(Modifier.weight(1f)) {
+                                if (query.isEmpty()) Text("Поиск чатов и людей", color = colors.textTertiary, style = MaterialTheme.typography.bodyMedium)
+                                inner()
+                            }
+                            if (query.isNotEmpty()) {
+                                Icon(
+                                    Icons.Default.Close, "Очистить", tint = colors.textSecondary,
+                                    modifier = Modifier.size(18.dp).clickable { query = "" },
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                filters.forEach { (key, label) ->
+                    val active = filter == key
+                    val count = counts[key] ?: 0
+                    val chipScale by animateFloatAsState(if (active) 1f else 0.96f, spring(dampingRatio = 0.65f, stiffness = 500f), label = "chip-scale")
+                    val chipShape = RoundedCornerShape(14.dp)
+                    Box(
+                        Modifier.graphicsLayer { scaleX = chipScale; scaleY = chipScale }
+                            .clip(chipShape)
+                            .then(
+                                if (active) Modifier.background(Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent, colors.gradientEnd)))
+                                else Modifier.background(colors.surface.copy(alpha = 0.55f)).border(1.dp, colors.border, chipShape)
+                            )
+                            .clickable { filter = key }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                label,
+                                color = if (active) Color.White else colors.textSecondary,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            )
+                            if (count > 0) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(9.dp))
+                                        .background(if (active) Color.White.copy(alpha = 0.24f) else colors.surfaceHigh)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                ) {
+                                    Text("$count", color = if (active) Color.White else colors.textTertiary, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-        if (filtered.isEmpty() && listLoading && conversations.isEmpty() && query.isBlank()) {
-            // Wait for the first fresh list after login: never show the previous account's cache or an empty-state flash.
-            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp)
-                Spacer(Modifier.height(12.dp))
-                Text("Загрузка чатов…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            }
-        } else {
-        if (filtered.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Icon(if (filter == "archive") Icons.Default.Archive else Icons.Default.ChatBubbleOutline, null, Modifier.size(46.dp), tint = colors.textTertiary)
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    when {
-                        query.isNotBlank() -> "Ничего не найдено"
-                        filter == "archive" -> "Архив пуст"
-                        else -> "Чатов пока нет"
-                    },
-                    fontWeight = FontWeight.SemiBold, color = colors.textPrimary,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    if (filter == "archive") "Сюда попадают чаты, которые вы убрали из списка." else "Создайте личный диалог или группу.",
-                    style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
-                )
-            }
-        }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
-            itemsIndexed(filtered, key = { _, conv -> conv.id }) { index, conv ->
-                val prev = filtered.getOrNull(index - 1)
-                val pinnedNow = conv.isPinned && conv.joined
-                val pinnedPrev = prev?.let { it.isPinned && it.joined } == true
-                if (index == 0 || (pinnedNow && !pinnedPrev) || (!pinnedNow && pinnedPrev && filtered.indexOfFirst { c -> c.isPinned && c.joined } >= 0)) {
-                    val label = when {
-                        pinnedNow && !pinnedPrev -> if (index == 0) "Закреплённые" else "Закреплённые"
-                        pinnedPrev && !pinnedNow -> "Все чаты"
-                        else -> if (pinnedNow) "Закреплённые" else "Все чаты"
-                    }
-                    if (index == 0 || pinnedNow != pinnedPrev) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textTertiary, modifier = Modifier.padding(start = 20.dp, top = 10.dp, bottom = 4.dp))
+            if (filtered.isEmpty() && listLoading && conversations.isEmpty() && query.isBlank()) {
+                Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(color = colors.accent, strokeWidth = 2.5.dp)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Загрузка чатов…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+            } else {
+                if (filtered.isEmpty()) {
+                    Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Box(
+                            Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(colors.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(if (filter == "archive") Icons.Default.Archive else Icons.Default.ChatBubbleOutline, null, Modifier.size(34.dp), tint = colors.accent) }
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            when {
+                                query.isNotBlank() -> "Ничего не найдено"
+                                filter == "archive" -> "Архив пуст"
+                                else -> "Чатов пока нет"
+                            },
+                            fontWeight = FontWeight.Bold, color = colors.textPrimary,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (filter == "archive") "Сюда попадают чаты, которые вы убрали из списка." else "Создайте личный диалог или группу.",
+                            style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                        )
                     }
                 }
-                SwipeableChatRow(
-                    conv = conv,
-                    selected = conv.id == activeId,
-                    actionPx = actionPx,
-                    index = index,
-                    onOpen = { controller.openConversation(conv) },
-                    onPin = { controller.togglePinned(conv) },
-                    onArchive = { controller.toggleArchived(conv) },
-                    onMute = { controller.toggleMute(conv) },
-                )
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp)) {
+                    itemsIndexed(filtered, key = { _, conv -> conv.id }) { index, conv ->
+                        val prev = filtered.getOrNull(index - 1)
+                        val pinnedNow = conv.isPinned && conv.joined
+                        val pinnedPrev = prev?.let { it.isPinned && it.joined } == true
+                        if (index == 0 || (pinnedNow && !pinnedPrev) || (!pinnedNow && pinnedPrev && filtered.indexOfFirst { c -> c.isPinned && c.joined } >= 0)) {
+                            val label = if (pinnedNow && !pinnedPrev) "Закреплённые" else if (pinnedPrev && !pinnedNow) "Все чаты" else if (pinnedNow) "Закреплённые" else "Все чаты"
+                            if (index == 0 || pinnedNow != pinnedPrev) {
+                                Row(Modifier.padding(start = 22.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(5.dp).clip(CircleShape).background(colors.accent))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        SwipeableChatRow(
+                            conv = conv,
+                            selected = conv.id == activeId,
+                            actionPx = actionPx,
+                            index = index,
+                            animated = appSettings.animations,
+                            onOpen = { controller.openConversation(conv) },
+                            onPin = { controller.togglePinned(conv) },
+                            onArchive = { controller.toggleArchived(conv) },
+                            onMute = { controller.toggleMute(conv) },
+                        )
+                    }
+                }
             }
-        }
         }
     }
     if (showNewChat) NewChatDialog(controller) { showNewChat = false }
@@ -1351,7 +1674,7 @@ private fun NewChatDialog(controller: AppController, onDismiss: () -> Unit) {
                                 controller.startDirect(u)
                             }
                         }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(u.displayNameOrUsername, 38, u.avatarUrl)
+                            Avatar(u.displayNameOrUsername, 38, u.avatarUrl, frame = u.avatarFrame)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
@@ -1500,14 +1823,21 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        Surface(color = convertColors.sidebar, tonalElevation = 0.dp) {
+        Surface(color = convertColors.sidebar.copy(alpha = 0.86f), tonalElevation = 0.dp) {
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val colors = convertColors
                 IconButton(onClick = { controller.closeConversation() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-                Avatar(conv.title, 38, conv.avatarUrl ?: conv.otherUser?.avatarUrl)
+                Avatar(
+                    conv.title, 40, conv.avatarUrl ?: conv.otherUser?.avatarUrl,
+                    frame = if (conv.isDirect) conv.otherUser?.avatarFrame else null,
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(conv.title, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        conv.title, style = MaterialTheme.typography.titleMedium,
+                        color = (if (conv.isDirect) parseHexColor(conv.otherUser?.nicknameColorHex) else null) ?: colors.textPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold,
+                    )
                     Text(
                         when {
                             typingNames.isNotEmpty() -> "печатает…"
@@ -1652,8 +1982,8 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
             }
         } else {
             val colors = convertColors
-            Surface(color = colors.canvas, tonalElevation = 0.dp) {
-                Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, top = 2.dp, bottom = 10.dp)) {
+            Surface(color = colors.canvas.copy(alpha = 0.88f), tonalElevation = 0.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 10.dp)) {
                     val reply = replyTo
                     val edit = editing
                     if (reply != null || edit != null) {
@@ -2012,11 +2342,33 @@ private fun MessageRow(
     onPlayVoice: () -> Unit = {},
 ) {
     val mine = message.senderId == me.id
+    val colors = convertColors
     var menu by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-        if (showSender) Text(message.senderName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, bottom = 2.dp))
-        val colors = convertColors
-        val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = if (mine) 18.dp else 6.dp, bottomEnd = if (mine) 6.dp else 18.dp)
+    val senderColorHex = if (mine) me.nicknameColorHex else message.senderNicknameColor
+    val senderColor = parseHexColor(senderColorHex) ?: colors.textSecondary
+    val senderFrame = if (mine) me.avatarFrame else message.senderAvatarFrame
+    val senderAvatarUrl = if (mine) (me.avatarUrl ?: message.senderAvatarUrl) else message.senderAvatarUrl
+    val senderLabel = if (mine) me.displayNameOrUsername else message.senderName
+    var appeared by remember(message.id) { mutableStateOf(false) }
+    LaunchedEffect(message.id) { appeared = true }
+    val appear by animateFloatAsState(if (appeared) 1f else 0f, tween(220), label = "message-appear")
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).graphicsLayer { alpha = appear; translationY = (1f - appear) * 14f },
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (!mine) {
+            Avatar(senderLabel, 34, senderAvatarUrl, frame = senderFrame)
+            Spacer(Modifier.width(7.dp))
+        }
+        Column(
+            Modifier.weight(1f),
+            horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+        ) {
+        if (showSender && !mine) Text(
+            message.senderName, style = MaterialTheme.typography.labelSmall, color = senderColor,
+            fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+        )
+        val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = if (mine) 20.dp else 7.dp, bottomEnd = if (mine) 7.dp else 20.dp)
         val isCircle = message.type == "video_note" && !message.deleted
         val bubbleContent = if (isCircle) Color.White else if (mine) colors.bubbleOutText else colors.bubbleInText
         androidx.compose.foundation.layout.Box(
@@ -2162,6 +2514,11 @@ private fun MessageRow(
             }
             }
         }
+        }
+        if (mine) {
+            Spacer(Modifier.width(7.dp))
+            Avatar(me.displayNameOrUsername, 34, me.avatarUrl, frame = me.avatarFrame)
+        }
     }
 }
 
@@ -2224,7 +2581,7 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                     LazyColumn(Modifier.heightIn(max = 180.dp)) {
                         items(results, key = { it.id }) { u ->
                             Row(Modifier.fillMaxWidth().clickable { controller.addMember(conv, u.id, u.address); query = "" }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Avatar(u.displayNameOrUsername, 32, u.avatarUrl)
+                                Avatar(u.displayNameOrUsername, 32, u.avatarUrl, frame = u.avatarFrame)
                                 Spacer(Modifier.width(8.dp))
                                 Text("${u.displayNameOrUsername} (@${u.username})", Modifier.weight(1f))
                                 Icon(Icons.Default.Add, "Добавить")
@@ -2263,7 +2620,7 @@ private fun ContactsPane(controller: AppController, me: User) {
             LazyColumn(Modifier.heightIn(max = 240.dp)) {
                 items(results, key = { it.id }) { u ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
@@ -2288,7 +2645,7 @@ private fun ContactsPane(controller: AppController, me: User) {
             Text("Заявки в друзья (${incoming.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
             incoming.forEach { u ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
@@ -2309,7 +2666,7 @@ private fun ContactsPane(controller: AppController, me: User) {
         LazyColumn(Modifier.fillMaxSize()) {
             items(friends, key = { it.id }) { u ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
@@ -2398,10 +2755,14 @@ private fun ProfilePane(controller: AppController, user: User) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(user.displayNameOrUsername, 64, user.avatarUrl)
+                    Avatar(user.displayNameOrUsername, 68, user.avatarUrl, frame = user.avatarFrame)
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(user.displayNameOrUsername, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            user.displayNameOrUsername, style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = parseHexColor(user.nicknameColorHex) ?: MaterialTheme.colorScheme.onSurface,
+                        )
                         Text("@${user.username} · ${user.email}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(roleLabel(user.role), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                     }
@@ -2411,6 +2772,7 @@ private fun ProfilePane(controller: AppController, user: User) {
                 if (user.isMuted) Text("Отправка сообщений ограничена до ${user.mutedUntil}", color = MaterialTheme.colorScheme.error)
             }
         }
+        ProfileAppearanceCard(controller, user)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Личные данные", fontWeight = FontWeight.SemiBold)
@@ -2512,6 +2874,65 @@ private fun ProfilePane(controller: AppController, user: User) {
     }
 }
 
+@Composable
+private fun ProfileAppearanceCard(controller: AppController, user: User) {
+    val colors = convertColors
+    val currentColor = user.nicknameColorHex
+    val currentFrame = user.avatarFrame ?: "none"
+    val nameColor = parseHexColor(currentColor) ?: colors.textPrimary
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Оформление профиля", fontWeight = FontWeight.SemiBold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Avatar(user.displayNameOrUsername, 66, user.avatarUrl, frame = currentFrame)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(user.displayNameOrUsername, color = nameColor, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+                    Text("Так вас увидят в чатах, списке чатов и профиле", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("Цвет ника", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                NICKNAME_COLORS.forEach { (hex, label) ->
+                    val active = hex == currentColor
+                    val swatch = parseHexColor(hex)
+                    val shape = CircleShape
+                    Box(
+                        Modifier.size(38.dp).clip(shape)
+                            .then(if (active) Modifier.border(2.5.dp, colors.accent, shape) else Modifier)
+                            .padding(if (active) 4.dp else 2.dp).clip(shape)
+                            .background(
+                                if (swatch != null) Brush.linearGradient(listOf(swatch, swatch.copy(alpha = 0.72f)))
+                                else Brush.sweepGradient(listOf(colors.gradientStart, colors.accent2, colors.gradientStart))
+                            )
+                            .clickable { controller.updateProfileAppearance(nicknameColor = hex, avatarFrame = currentFrame) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (swatch == null) Text("A", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                }
+            }
+            Text("Рамка аватарки", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AVATAR_FRAMES.forEach { (id, label) ->
+                    val active = id == currentFrame
+                    Column(
+                        Modifier.clip(RoundedCornerShape(16.dp))
+                            .background(if (active) colors.accentSoft else Color.Transparent)
+                            .clickable { controller.updateProfileAppearance(nicknameColor = currentColor, avatarFrame = id) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Avatar(user.displayNameOrUsername, 52, user.avatarUrl, frame = id)
+                        Spacer(Modifier.height(5.dp))
+                        Text(label, fontSize = 10.5.sp, color = if (active) colors.accent else colors.textSecondary, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun roleLabel(role: String): String = when (role) {
     "admin" -> "Администратор"
     "moderator" -> "Модератор"
@@ -2551,6 +2972,51 @@ private val ACHIEVEMENT_CATALOG = listOf(
     Ach("striker", "Стрикер", "Не терять ежедневную активность 30 дней подряд", "🔥", 30),
     Ach("new_year_miracle", "Новогоднее чудо", "Написать сообщение 1 января в 00:01", "🎄", 1),
 )
+
+@Composable
+private fun BackdropPicker(selected: String, onSelect: (String) -> Unit) {
+    val colors = convertColors
+    val options = listOf(
+        "none" to "Без фона",
+        "aurora" to "Аврора",
+        "sunset" to "Закат",
+        "ocean" to "Океан",
+        "sakura" to "Сакура",
+        "midnight" to "Ночное небо",
+    )
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        options.forEach { (id, label) ->
+            val active = selected == id
+            val shape = RoundedCornerShape(18.dp)
+            Column(
+                Modifier.width(96.dp).clip(shape)
+                    .then(if (active) Modifier.border(2.dp, colors.accent, shape) else Modifier.border(1.dp, colors.border, shape))
+                    .clickable { onSelect(id) }
+                    .padding(6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(82.dp).clip(RoundedCornerShape(13.dp)).then(
+                        if (id == "none") Modifier.background(colors.surfaceAlt) else Modifier
+                    ),
+                ) {
+                    if (id != "none") ConvertBackdrop(id, Modifier.fillMaxSize())
+                    if (active) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd).padding(5.dp).size(18.dp).clip(CircleShape).background(colors.accent),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(12.dp)) }
+                    }
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(label, fontSize = 11.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, color = if (active) colors.accent else colors.textSecondary, maxLines = 1)
+            }
+        }
+    }
+}
 
 @Composable
 private fun SettingsSection(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
@@ -2767,7 +3233,7 @@ private fun AdminUsersSection(controller: AppController, me: User) {
             Surface(shape = RoundedCornerShape(16.dp), color = colors.surface, border = androidx.compose.foundation.BorderStroke(1.dp, colors.border), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl)
+                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(u.displayNameOrUsername + if (isMe) " · это вы" else "", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
@@ -2809,7 +3275,7 @@ private fun AdminUserProfileDialog(u: User, isMe: Boolean, onDismiss: () -> Unit
         Card(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Avatar(u.displayNameOrUsername, 52, u.avatarUrl)
+                    Avatar(u.displayNameOrUsername, 52, u.avatarUrl, frame = u.avatarFrame)
                     Column(Modifier.weight(1f)) {
                         Text(u.displayNameOrUsername, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         Text("@${u.username}${if (isMe) " · это вы" else ""}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
@@ -2923,7 +3389,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.fillMaxWidth().clickable { openSection("profile") }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(user.displayName ?: user.username, 48, user.avatarUrl)
+                            Avatar(user.displayName ?: user.username, 48, user.avatarUrl, frame = user.avatarFrame)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(user.displayName?.takeIf { it.isNotBlank() } ?: user.username, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2978,6 +3444,9 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                     "appearance" -> {
                         SettingsSection("Тема", "Применяется ко всем экранам и сохраняется на устройстве.") {
                             ChoiceRow(listOf("system" to "Система", "light" to "Светлая", "dark" to "Тёмная"), settings.theme) { value -> controller.setSetting { it.copy(theme = value) } }
+                        }
+                        SettingsSection("Фон приложения", "Нарисованные фоны для экранов чатов, списка чатов и остальных разделов.") {
+                            BackdropPicker(settings.themeBackdrop) { value -> controller.setSetting { it.copy(themeBackdrop = value) } }
                         }
                         SettingsSection("Размер текста сообщений", "Влияет на текст в пузырях чата.") {
                             ChoiceRow(listOf("sm" to "Мелкий", "md" to "Обычный", "lg" to "Крупный"), settings.messageTextSize) { value -> controller.setSetting { it.copy(messageTextSize = value) } }

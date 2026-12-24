@@ -2690,3 +2690,11 @@ html.dark .cv-auth-input:focus-within { background: #1b1e2b; }
 .cv-auth-server__more { border: 0; background: none; color: var(--cv-text-3); font-size: 12px; cursor: pointer; padding: 4px 6px; }
 .cv-auth-server__more:hover { color: var(--cv-text-2); }
 .cv-auth-server__advanced { display: grid; gap: 5px; padding-top: 4px; border-top: 1px solid var(--cv-border); }
+
+/* Profile avatar frames (selected in mobile profile settings). */
+.cv-frame-aurora { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #8b5cf6, 0 0 0 5.5px #22d3ee; }
+.cv-frame-gold { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #f4b740, 0 0 0 5.5px #fff1a8; }
+.cv-frame-neon { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #22d3ee, 0 0 0 6px #ff4fd8; }
+.cv-frame-blossom { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #ff8fbf, 0 0 0 5.5px #ffd0e5; }
+.cv-frame-ocean { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #0ea5e9, 0 0 0 5.5px #67e8f9; }
+.cv-frame-ember { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #f97316, 0 0 0 5.5px #ffd166; }

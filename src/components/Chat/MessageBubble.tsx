@@ -21,6 +21,7 @@ import { CustomEmojiPicker } from './CustomEmojiPicker';
 import { parseFileLink } from '../../utils/messagePreview';
 import { FileText, Download, Play as PlayIcon } from 'lucide-react';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
+import { normalizeAvatarFrame, safeNicknameColor } from '../../utils/profileAppearance';
 
 /** Round video message ("кружок"): plays inline inside a circle with a play overlay. */
 function CircleVideoMessage({ src }: { src: string }) {
@@ -606,7 +607,7 @@ export function MessageBubble({
       >
         {/* Avatar - показываем для всех сообщений */}
         <Avatar 
-          className="w-8 h-8 cursor-pointer flex-shrink-0" 
+          className={`w-8 h-8 cursor-pointer flex-shrink-0 ${normalizeAvatarFrame(message.sender_avatar_frame)}`}
           onClick={handleUserClick}
         >
           {message.sender_avatar ? (
@@ -622,7 +623,8 @@ export function MessageBubble({
           {/* Sender name - показываем для всех */}
           <div className="flex items-center gap-2 mb-1">
             <span 
-              className="text-sm cursor-pointer hover:underline"
+              className="text-sm font-semibold cursor-pointer hover:underline"
+              style={{ color: safeNicknameColor(message.sender_nickname_color) }}
               onClick={handleUserClick}
             >
               {isOwnMessage ? 'Вы' : displayName}

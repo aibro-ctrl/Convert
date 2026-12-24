@@ -102,6 +102,9 @@ data class MessageDto(
     val senderUsername: String? = null,
     val senderDisplayName: String? = null,
     val senderAvatarUrl: String? = null,
+    /** Profile appearance fields copied from the sender's profile settings. */
+    val senderNicknameColor: String? = null,
+    val senderAvatarFrame: String? = null,
     val content: String,
     val type: String = "text",
     val replyToId: String? = null,

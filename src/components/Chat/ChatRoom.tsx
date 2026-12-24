@@ -841,6 +841,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             name={chatTitle}
             src={room.type === 'dm' ? dmOtherUser?.avatar_url : currentRoom.avatar_url}
             seed={room.type === 'dm' ? (dmOtherUser?.id || room.id) : room.id}
+            frame={room.type === 'dm' ? (dmOtherUser as any)?.settings?.avatarFrame : undefined}
             group={room.type !== 'dm'}
             online={dmOnline}
           />

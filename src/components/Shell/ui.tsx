@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { normalizeAvatarFrame } from '../../utils/profileAppearance';
 import { fixMediaUrl } from '../../utils/urlFix';
 
 const AVATAR_PALETTES = [
@@ -39,15 +40,17 @@ interface AvatarProps {
   group?: boolean;
   online?: boolean;
   showPresence?: boolean;
+  frame?: string | null;
 }
 
 /** Unified avatar: image when available, otherwise a deterministic two-colour monogram. */
-export function CvAvatar({ name, src, size = 'md', seed, className = '', group, online, showPresence }: AvatarProps) {
+export function CvAvatar({ name, src, size = 'md', seed, className = '', group, online, showPresence, frame }: AvatarProps) {
+  const frameClass = normalizeAvatarFrame(frame);
   const sizeClass = size === 'sm' ? 'cv-avatar--sm' : size === 'lg' ? 'cv-avatar--lg' : size === 'xl' ? 'cv-avatar--xl' : '';
   const resolved = src ? fixMediaUrl(src) : '';
   return (
     <span
-      className={`cv-avatar ${sizeClass} ${group ? 'cv-avatar--group' : ''} ${className}`}
+      className={`cv-avatar ${sizeClass} ${group ? 'cv-avatar--group' : ''} ${frameClass} ${className}`}
       style={{ ['--cv-avatar-bg' as any]: avatarGradient(seed || name || '?') }}
     >
       <span className="cv-avatar__inner">

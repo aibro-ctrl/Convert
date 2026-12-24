@@ -159,6 +159,8 @@ export interface Message {
   sender_username: string;
   sender_display_name?: string;
   sender_avatar?: string;
+  sender_nickname_color?: string;
+  sender_avatar_frame?: string;
   content: string;
   type: 'text' | 'audio' | 'video' | 'video_note' | 'poll' | 'voice' | 'image' | 'file';
   reply_to?: string;
@@ -261,6 +263,8 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
     sender_username: raw.senderUsername ?? raw.sender_username ?? 'unknown',
     sender_display_name: raw.senderDisplayName ?? raw.sender_display_name,
     sender_avatar: raw.senderAvatarUrl ?? raw.sender_avatar ?? raw.sender_avatar_url,
+    sender_nickname_color: raw.senderNicknameColor ?? raw.sender_nickname_color,
+    sender_avatar_frame: raw.senderAvatarFrame ?? raw.sender_avatar_frame,
     content,
     type,
     reply_to: raw.replyToId ?? raw.reply_to,

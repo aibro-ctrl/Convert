@@ -80,6 +80,11 @@ class MessagesRepository(
     private fun ResultSet.toMessageBase(): MessageDto {
         val metadata = strOrNull("metadata")?.let { runCatching { appJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
         val mentions = (metadata?.get("mentions") as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+        val senderSettings = strOrNull("sender_settings")?.let { runCatching { appJson.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        val nicknameColor = senderSettings?.get("nicknameColor")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { Regex("^#[0-9a-fA-F]{6}$").matches(it) }
+        val avatarFrame = senderSettings?.get("avatarFrame")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && it.length <= 32 }
         return MessageDto(
             id = uuid("id").toString(),
             conversationId = uuid("conversation_id").toString(),
@@ -87,6 +92,8 @@ class MessagesRepository(
             senderUsername = strOrNull("sender_username"),
             senderDisplayName = strOrNull("sender_display_name"),
             senderAvatarUrl = mediaResolver(strOrNull("sender_avatar_url")),
+            senderNicknameColor = nicknameColor,
+            senderAvatarFrame = avatarFrame,
             content = getString("content") ?: "",
             type = getString("type"),
             replyToId = uuidOrNull("reply_to_id")?.toString(),
@@ -102,7 +109,7 @@ class MessagesRepository(
 
     fun loadMessage(conn: Connection, messageId: UUID, viewerId: UUID?): MessageDto? {
         val base = conn.queryOne(
-            """select m.*, p.username as sender_username, p.display_name as sender_display_name, p.avatar_url as sender_avatar_url
+            """select m.*, p.username as sender_username, p.display_name as sender_display_name, p.avatar_url as sender_avatar_url, p.settings as sender_settings
                from messages m left join profiles p on p.id = m.sender_id where m.id = ?""",
             messageId,
         ) { it.toMessageBase() } ?: return null

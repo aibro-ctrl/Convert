@@ -447,6 +447,7 @@ export function ChatListPanel({
           name={room.name}
           src={room.avatar_url}
           seed={seed}
+          frame={room.type === 'dm' ? (room.other_user as any)?.settings?.avatarFrame : undefined}
           group={isGroup || isPublic || room.is_favorites}
           online={room.type === 'dm' && prefs.showOnlineStatus && isUserOnline(room.other_user_id || room.other_user?.id, Boolean(room.other_user_online))}
         />

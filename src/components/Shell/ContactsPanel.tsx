@@ -178,7 +178,7 @@ export function ContactsPanel({
               return (
                 <div key={hit.id} className="cv-chat-item" style={{ cursor: 'default' }}>
                   <button type="button" onClick={() => onOpenUser(hit.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} aria-label={`Открыть профиль ${hit.username}`}>
-                    <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} seed={hit.id} size="sm" online={isUserOnline(hit.id, hit.status === 'online')} />
+                    <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} seed={hit.id} size="sm" frame={(hit as any).settings?.avatarFrame} online={isUserOnline(hit.id, hit.status === 'online')} />
                   </button>
                   <div className="cv-chat-item__body" style={{ cursor: 'pointer' }} onClick={() => onOpenUser(hit.id)}>
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{highlightParts(hit.display_name || hit.username, query)}</span></div>
@@ -208,7 +208,7 @@ export function ContactsPanel({
                 <div className="cv-list-label">Заявки в друзья</div>
                 {requests.map((request) => (
                   <div key={request.id} className="cv-chat-item" style={{ cursor: 'default', background: 'var(--cv-accent-soft)' }}>
-                    <CvAvatar name={request.display_name || request.username} src={request.avatar_url} seed={request.id} />
+                    <CvAvatar name={request.display_name || request.username} src={request.avatar_url} seed={request.id} frame={(request as any).settings?.avatarFrame} />
                     <div className="cv-chat-item__body">
                       <div className="cv-chat-item__top"><span className="cv-chat-item__name">{request.display_name || request.username}</span></div>
                       <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{request.username} · хочет добавить вас</span></div>
@@ -232,7 +232,7 @@ export function ContactsPanel({
               filteredFriends.map((friend) => (
                 <div key={friend.id} className="cv-chat-item" style={{ cursor: 'default' }}>
                   <button type="button" onClick={() => onOpenUser(friend.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} aria-label={`Открыть профиль ${friend.username}`}>
-                    <CvAvatar name={friend.display_name || friend.username} src={friend.avatar_url} seed={friend.id} online={isUserOnline(friend.id, friend.status === 'online')} />
+                    <CvAvatar name={friend.display_name || friend.username} src={friend.avatar_url} seed={friend.id} frame={(friend as any).settings?.avatarFrame} online={isUserOnline(friend.id, friend.status === 'online')} />
                   </button>
                   <div className="cv-chat-item__body" style={{ cursor: 'pointer' }} onClick={() => onOpenUser(friend.id)}>
                     <div className="cv-chat-item__top">

@@ -356,7 +356,8 @@ class ConvertApi(
         privacyLastSeen: String? = null,
         privacyReadReceipts: Boolean? = null,
         privacyProfile: String? = null,
-    ): User = send<UpdateProfileBody, UserResponse>(HttpMethod.Patch, "/users/me", UpdateProfileBody(displayName, statusText, avatarUrl, privacyLastSeen, privacyReadReceipts, privacyProfile)).user
+        settings: JsonObject? = null,
+    ): User = send<UpdateProfileBody, UserResponse>(HttpMethod.Patch, "/users/me", UpdateProfileBody(displayName, statusText, avatarUrl, privacyLastSeen, privacyReadReceipts, privacyProfile, settings)).user
     suspend fun blockedUsers(): List<User> = get<UsersResponse>("/users/me/blocked").users
     suspend fun blockUser(id: String): SimpleResponse = post("/users/$id/block")
     suspend fun unblockUser(id: String): SimpleResponse = delete("/users/$id/block")

@@ -197,7 +197,7 @@ class AppController(
     val achievements: StateFlow<Map<String, Achievement>> = _achievements.asStateFlow()
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
-    private val _settings = MutableStateFlow(AppSettings())
+    private val _settings = MutableStateFlow(loadAppSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private val _mesh = MutableStateFlow(MeshUiState())
@@ -240,6 +240,10 @@ class AppController(
     }
 
     // ---- Convert Mesh (discovery, health, gateway selection/failover) ----
+
+    private fun loadAppSettings(): AppSettings = runCatching {
+        convertJson.decodeFromString<AppSettings>(meshStorage.get("app_settings") ?: "{}")
+    }.getOrDefault(AppSettings())
 
     private fun loadMeshPrefs(): MeshClientPrefs = runCatching {
         convertJson.decodeFromString<MeshClientPrefs>(meshStorage.get("prefs") ?: "{}")
@@ -1336,6 +1340,25 @@ class AppController(
             }
         }
     }
+
+    /** Saves nickname colour and/or avatar frame into the profile settings JSON (visible to all clients). */
+    fun updateProfileAppearance(nicknameColor: String? = null, avatarFrame: String? = null, onDone: (Boolean) -> Unit = {}) {
+        val current = (_auth.value as? AuthState.LoggedIn)?.user ?: run { onDone(false); return }
+        scope.launch {
+            try {
+                val merged = current.settings?.toMutableMap() ?: mutableMapOf()
+                if (nicknameColor.isNullOrBlank()) merged.remove("nicknameColor") else merged["nicknameColor"] = JsonPrimitive(nicknameColor)
+                if (avatarFrame.isNullOrBlank() || avatarFrame == "none") merged.remove("avatarFrame") else merged["avatarFrame"] = JsonPrimitive(avatarFrame)
+                val updated = api.updateProfile(settings = JsonObject(merged))
+                _auth.value = AuthState.LoggedIn(updated)
+                emitInfo("Оформление профиля обновлено")
+                onDone(true)
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+                onDone(false)
+            }
+        }
+    }
     fun uploadAvatar(file: PickedFile) {
         scope.launch {
             try {
@@ -1360,7 +1383,9 @@ class AppController(
         }
     }
     fun setSetting(transform: (AppSettings) -> AppSettings) {
-        _settings.value = transform(_settings.value)
+        val next = transform(_settings.value)
+        _settings.value = next
+        runCatching { meshStorage.put("app_settings", convertJson.encodeToString(next)) }
     }
 
     // ---- calls ----
@@ -1609,12 +1634,15 @@ sealed interface UiEvent {
     data class Error(val message: String) : UiEvent
 }
 
+@Serializable
 data class AppSettings(
     val desktopNotifications: Boolean = true,
     val autostart: Boolean = false,
     val minimizeToTray: Boolean = true,
     /** "system", "light" or "dark" — see Settings → Оформление. */
     val theme: String = "system",
+    /** Painted app backdrop: "none", "aurora", "sunset", "ocean", "sakura" or "midnight". */
+    val themeBackdrop: String = "aurora",
     /** Message text size: "sm", "md" or "lg". */
     val messageTextSize: String = "md",
     /** Interface motion; off disables message/composer animations. */
