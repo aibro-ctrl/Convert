@@ -41,7 +41,7 @@ function EmptyState({ onNewChat }: { onNewChat: () => void }) {
   return (
     <div className="cv-empty">
       <div className="cv-empty__mark"><ConvertLogoMark size={96} /></div>
-      <h2>Добро пожаловать в Convert</h2>
+      <h2>Добро пожаловать в Конверт</h2>
       <p>Выберите чат слева или начните новый разговор. Сообщения синхронизируются между вебом, Android и Windows.</p>
       <div className="cv-empty__hints">
         <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={onNewChat}><Plus style={{ width: 15, height: 15 }} /> Новый чат</button>
@@ -313,7 +313,7 @@ function MainApp() {
     return (
       <div className="cv-empty" style={{ height: '100vh' }}>
         <div className="cv-skeleton" style={{ width: 64, height: 64, borderRadius: 20 }} />
-        <p>Загружаем Convert…</p>
+        <p>Загружаем Конверт…</p>
       </div>
     );
   }
@@ -345,7 +345,7 @@ function MainApp() {
   return (
     <div className="cv-app" data-mobile-view={mobileView}>
       <nav className="cv-rail" aria-label="Основная навигация">
-        <button type="button" className="cv-rail__logo" title="Convert Messenger" aria-label="Convert Messenger — на главную" onClick={() => { setSection('chats'); setViewingUserId(null); }}>
+        <button type="button" className="cv-rail__logo" title="Конверт" aria-label="Конверт — на главную" onClick={() => { setSection('chats'); setViewingUserId(null); }}>
           <ConvertLogoMark size={46} />
         </button>
         <div className="cv-rail__nav">

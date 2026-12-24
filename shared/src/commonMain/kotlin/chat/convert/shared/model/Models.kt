@@ -91,6 +91,8 @@ data class Message(
     val type: String = "text",
     val replyToId: String? = null,
     val replyToPreview: String? = null,
+    val forwardedFromUsername: String? = null,
+    val forwardedFromDisplayName: String? = null,
     val forwarded: Boolean = false,
     val mentions: List<String> = emptyList(),
     val reactions: Map<String, List<String>> = emptyMap(),

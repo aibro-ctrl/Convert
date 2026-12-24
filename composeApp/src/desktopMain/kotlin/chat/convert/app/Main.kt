@@ -47,7 +47,7 @@ fun main() {
                 if (trayAvailable) hiddenToTray = true else exitApplication()
             },
             visible = !hiddenToTray,
-            title = "Convert",
+            title = "Конверт",
             icon = icon,
             state = windowState,
         ) {
@@ -57,9 +57,9 @@ fun main() {
         if (trayAvailable) {
             Tray(
                 icon = icon,
-                tooltip = "Convert",
+                tooltip = "Конверт",
                 menu = {
-                    Item("Открыть Convert", onClick = {
+                    Item("Открыть Конверт", onClick = {
                         hiddenToTray = false
                         windowState.isMinimized = false
                     })

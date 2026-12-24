@@ -7,7 +7,7 @@ import { Input } from '../ui/input';
 import { Card, CardContent } from '../ui/card';
 import { Badge } from '../ui/badge';
 import { toast } from '../ui/sonner';
-import { Search, ArrowRight, Check } from '../ui/icons';
+import { Search, ArrowRight, Check, X as XIcon, Users, MessageCircle } from '../ui/icons';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
 import { encryptMessageContent, decryptMessageContent } from '../../utils/messageEncryption';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
@@ -146,7 +146,8 @@ export function ForwardMessagesDialog({
               roomId,
               content,
               message.type,
-              undefined
+              undefined,
+              { forwardedFromId: message.id },
             );
           } catch (error: any) {
             console.error(`Ошибка пересылки сообщения ${message.id} в комнату ${roomId}:`, error);
@@ -175,94 +176,108 @@ export function ForwardMessagesDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[80vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle>
-            Переслать {messages.length} {messages.length === 1 ? 'сообщение' : 'сообщений'}
-          </DialogTitle>
-        </DialogHeader>
-        
-        <div className="flex-1 overflow-hidden flex flex-col space-y-4">
-          {/* Поиск */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск чатов..."
-              className="pl-10"
-            />
+      <DialogContent className="cv-forward-dialog">
+        <div className="cv-forward-head">
+          <span className="cv-forward-head__icon"><ArrowRight /></span>
+          <div className="cv-forward-head__text">
+            <h2>Переслать {messages.length} {messages.length === 1 ? 'сообщение' : messages.length < 5 ? 'сообщения' : 'сообщений'}</h2>
+            <p>Выберите один или несколько чатов</p>
           </div>
+          <button type="button" className="cv-icon-btn" onClick={() => onOpenChange(false)} aria-label="Закрыть">
+            <XIcon />
+          </button>
+        </div>
 
-          {/* Список чатов */}
-          <div className="flex-1 overflow-y-auto space-y-2">
-            {loading ? (
-              <div className="text-center py-8 text-muted-foreground">Загрузка...</div>
-            ) : filteredRooms.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">
-                {searchQuery ? 'Чаты не найдены' : 'Нет доступных чатов'}
+        <div className="cv-forward-search">
+          <Search />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Поиск чатов…"
+            aria-label="Поиск чатов для пересылки"
+            autoFocus
+          />
+          {searchQuery && (
+            <button type="button" onClick={() => setSearchQuery('')} aria-label="Очистить поиск"><XIcon /></button>
+          )}
+        </div>
+
+        <div className="cv-forward-list">
+          {loading ? (
+            Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="cv-forward-room cv-forward-room--skeleton">
+                <span className="cv-forward-room__avatar cv-skeleton" />
+                <span className="cv-forward-room__body">
+                  <span className="cv-skeleton" style={{ width: '42%', height: 13 }} />
+                  <span className="cv-skeleton" style={{ width: '70%', height: 11 }} />
+                </span>
               </div>
-            ) : (
-              filteredRooms.map((room) => (
-                <Card
+            ))
+          ) : filteredRooms.length === 0 ? (
+            <div className="cv-forward-empty">
+              <MessageCircle />
+              <span>{searchQuery ? 'Чаты не найдены' : 'Нет доступных чатов'}</span>
+            </div>
+          ) : (
+            filteredRooms.map((room) => {
+              const selected = selectedRooms.has(room.id);
+              const isDm = room.type === 'dm';
+              const preview = decryptedPreviews.get(room.id) || room.last_message?.content || '';
+              const safePreview = preview.includes('convert.e2ee.v1') ? 'Зашифрованное сообщение' : preview;
+              const name = room.name || 'Чат';
+              const initials = name.trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+              return (
+                <button
                   key={room.id}
-                  className={`cursor-pointer transition-all hover:bg-accent ${
-                    selectedRooms.has(room.id) ? 'ring-2 ring-primary' : ''
-                  }`}
+                  type="button"
+                  className={`cv-forward-room${selected ? ' is-selected' : ''}`}
                   onClick={() => toggleRoomSelection(room.id)}
+                  aria-pressed={selected}
                 >
-                  <CardContent className="p-4 flex items-center justify-between">
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="font-semibold">{room.name}</h3>
-                        <Badge variant="secondary" className="text-xs">
-                          {room.type === 'public' ? 'Публичный' : 'Приватный'}
-                        </Badge>
-                      </div>
-                      {room.last_message && (
-                        <p className="text-sm text-muted-foreground mt-1 line-clamp-1">
-                          {room.last_message.sender_username}: {previewOf({
-                            ...room.last_message,
-                            content: decryptedPreviews.get(room.id) || room.last_message.content,
-                          }).substring(0, 70)}
-                        </p>
-                      )}
-                    </div>
-                    {selectedRooms.has(room.id) && (
-                      <Check className="w-5 h-5 text-primary" />
-                    )}
-                  </CardContent>
-                </Card>
-              ))
-            )}
-          </div>
+                  <span className="cv-forward-room__avatar">
+                    {room.avatar_url ? <img src={room.avatar_url} alt="" /> : isDm ? initials : <Users />}
+                  </span>
+                  <span className="cv-forward-room__body">
+                    <span className="cv-forward-room__title-row">
+                      <span className="cv-forward-room__name">{name}</span>
+                      <span className="cv-forward-room__tag">{room.type === 'public' ? 'Канал' : room.type === 'dm' ? 'Личный' : 'Группа'}</span>
+                    </span>
+                    <span className="cv-forward-room__preview">
+                      {room.last_message?.sender_username ? `${(room.last_message as any).sender_display_name || room.last_message.sender_username}: ` : ''}
+                      {(previewOf({ ...(room.last_message || {} as any), content: safePreview }) || 'Нет сообщений').slice(0, 90)}
+                    </span>
+                  </span>
+                  <span className={`cv-forward-room__check${selected ? ' is-selected' : ''}`}>
+                    {selected && <Check />}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
 
-          {/* Кнопки */}
-          <div className="flex justify-end gap-2 pt-4 border-t">
-            <Button
-              variant="outline"
-              onClick={() => {
-                onOpenChange(false);
-                setSelectedRooms(new Set());
-                setSearchQuery('');
-              }}
-              disabled={forwarding}
-            >
-              Отмена
-            </Button>
-            <Button
-              onClick={handleForward}
-              disabled={selectedRooms.size === 0 || forwarding}
-            >
-              <ArrowRight className="w-4 h-4 mr-2" />
-              {selectedRooms.size === 0
-                ? 'Выберите чат'
-                : `Переслать в ${selectedRooms.size} ${selectedRooms.size === 1 ? 'чат' : selectedRooms.size < 5 ? 'чата' : 'чатов'}`}
-            </Button>
-          </div>
+        <div className="cv-forward-foot">
+          <span className="cv-forward-foot__hint">
+            {selectedRooms.size > 0 ? `Выбрано чатов: ${selectedRooms.size}` : 'Можно выбрать несколько чатов'}
+          </span>
+          <button
+            type="button"
+            className="cv-btn cv-btn--soft"
+            onClick={() => { onOpenChange(false); setSelectedRooms(new Set()); setSearchQuery(''); }}
+            disabled={forwarding}
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            className="cv-btn cv-btn--primary cv-forward-submit"
+            onClick={() => void handleForward()}
+            disabled={selectedRooms.size === 0 || forwarding}
+          >
+            {forwarding ? 'Пересылаем…' : <><ArrowRight /> {selectedRooms.size === 0 ? 'Выберите чат' : `Переслать · ${selectedRooms.size}`}</>}
+          </button>
         </div>
       </DialogContent>
     </Dialog>
   );
 }
-

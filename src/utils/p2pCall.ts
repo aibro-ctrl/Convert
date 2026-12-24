@@ -117,7 +117,7 @@ export class P2PCallSession {
     this.setStatus('Получение доступа к микрофону…');
     if (!navigator.mediaDevices?.getUserMedia) {
       this.status = 'Ошибка доступа';
-      this.opts.onError?.('Браузер разрешает звонки с микрофоном и камерой только на HTTPS или localhost. Откройте Convert по защищённому адресу.');
+      this.opts.onError?.('Для звонка с микрофоном и камерой откройте Конверт по защищённому адресу (HTTPS).');
       this.emit();
       return;
     }
@@ -160,8 +160,11 @@ export class P2PCallSession {
     if (existing) return existing;
     const pc = new RTCPeerConnection({
       iceServers: [
-        { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
       ],
+      iceCandidatePoolSize: 4,
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
     });
     const entry: PeerEntry = { pc, remoteStream: null, pendingIce: [] };
     this.peers.set(userId, entry);

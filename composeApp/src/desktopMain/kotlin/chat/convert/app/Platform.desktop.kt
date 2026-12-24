@@ -196,7 +196,7 @@ actual object PlatformBridge {
             g.color = java.awt.Color.WHITE
             g.drawString("C", 4, 12)
             g.dispose()
-            val icon = TrayIcon(image, "Convert")
+            val icon = TrayIcon(image, "Конверт")
             icon.isImageAutoSize = true
             SystemTray.getSystemTray().add(icon)
             trayIcon = icon
@@ -275,7 +275,7 @@ actual object PlatformBridge {
 
     actual fun setUnreadBadge(count: Int) {
         // Tray tooltip is the portable Windows badge without native WinRT dependencies.
-        runCatching { trayIcon?.toolTip = if (count > 0) "Convert — $count новых" else "Convert" }
+        runCatching { trayIcon?.toolTip = if (count > 0) "Конверт — $count новых" else "Конверт" }
     }
 
     actual fun pushToken(): String? = null

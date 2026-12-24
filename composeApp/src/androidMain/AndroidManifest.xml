@@ -16,8 +16,10 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false"
-        android:label="Convert"
+        android:label="Конверт"
         android:supportsRtl="true"
         android:theme="@style/Theme.Convert"
         android:usesCleartextTraffic="true">

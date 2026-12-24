@@ -738,6 +738,16 @@ export function MessageBubble({
                 Закреплено
               </div>
             )}
+            {message.forwarded && (
+              <div className="cv-forwarded-label">
+                <ArrowRight className="w-3 h-3" />
+                <span>
+                  Переслано{message.forwarded_from_display_name || message.forwarded_from_username
+                    ? ` от ${message.forwarded_from_display_name || message.forwarded_from_username}`
+                    : ''}
+                </span>
+              </div>
+            )}
             
             {isEditing ? (
               <div className="space-y-2">

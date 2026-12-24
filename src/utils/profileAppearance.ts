@@ -5,7 +5,7 @@ export interface ProfileAppearance {
 }
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
-const ALLOWED_FRAMES = new Set(['none', 'aurora', 'gold', 'neon', 'blossom', 'ocean', 'ember']);
+const ALLOWED_FRAMES = new Set(['none', 'leaves', 'web', 'snow', 'sun', 'moon', 'stars', 'hearts', 'fire', 'frost', 'flower', 'aurora', 'gold', 'neon', 'blossom', 'ocean', 'ember']);
 
 export function parseProfileAppearance(settings: any): ProfileAppearance {
   const out: ProfileAppearance = {};
@@ -25,14 +25,26 @@ export function safeNicknameColor(color: string | null | undefined): string | un
   return typeof color === 'string' && HEX_COLOR.test(color) ? color : undefined;
 }
 
+export const DRAWN_AVATAR_FRAMES = new Set(['leaves', 'web', 'snow', 'sun', 'moon', 'stars', 'hearts', 'fire', 'frost', 'flower']);
+
 export const AVATAR_FRAME_OPTIONS: Array<{ id: string; label: string }> = [
   { id: 'none', label: 'Без рамки' },
+  { id: 'leaves', label: 'Листья' },
+  { id: 'web', label: 'Паутина' },
+  { id: 'snow', label: 'Снежинка' },
+  { id: 'sun', label: 'Солнце' },
+  { id: 'moon', label: 'Луна' },
+  { id: 'stars', label: 'Звёзды' },
+  { id: 'hearts', label: 'Сердечки' },
+  { id: 'fire', label: 'Пламя' },
+  { id: 'frost', label: 'Мороз' },
+  { id: 'flower', label: 'Цветы' },
   { id: 'aurora', label: 'Аврора' },
   { id: 'gold', label: 'Золото' },
   { id: 'neon', label: 'Неон' },
   { id: 'blossom', label: 'Сакура' },
   { id: 'ocean', label: 'Океан' },
-  { id: 'ember', label: 'Пламя' },
+  { id: 'ember', label: 'Угли' },
 ];
 
 export const NICKNAME_COLOR_OPTIONS: Array<{ hex: string | null; label: string }> = [

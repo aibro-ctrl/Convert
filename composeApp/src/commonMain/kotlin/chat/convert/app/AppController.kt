@@ -57,6 +57,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -1110,7 +1112,7 @@ class AppController(
                     for (targetId in targetIds.distinct()) {
                         val target = conversations.firstOrNull { it.id == targetId } ?: continue
                         val wire = if (plain.type == "poll") plain.content else encryptForConversation(target, plain.content, type)
-                        api.sendMessage(target.id, randomUuid(), wire, type)
+                        api.sendMessage(target.id, randomUuid(), wire, type, metadata = buildJsonObject { put("forwardedFromId", original.id) })
                         sent += 1
                     }
                 }
@@ -1612,7 +1614,7 @@ class AppController(
                     PlatformBridge.stopRingtone()
                 } else if (fresh.isNotEmpty() && _activeCall.value == null) {
                     fresh.forEach { call ->
-                        PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Convert"}")
+                        PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Конверт"}")
                     }
                 }
             }
@@ -1732,7 +1734,7 @@ class AppController(
                     val call = convertJson.decodeFromJsonElement(Call.serializer(), payload)
                     if (call.id != activeCallId && call.startedBy != currentUserId() && _incomingCalls.value.none { it.id == call.id }) {
                         _incomingCalls.value = _incomingCalls.value + call
-                        PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Convert"}")
+                        PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Конверт"}")
                     }
                 }
                 "call.ended", "call.declined" -> {

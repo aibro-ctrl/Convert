@@ -113,7 +113,7 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Поиск" aria-label="Поиск по настройкам" />
         </label>
         <button type="button" className="cv-settings__profile" onClick={() => openSection('profile')}>
-          <CvAvatar name={user?.display_name || user?.username || 'Convert'} src={user?.avatar_url || (user as any)?.avatar} size="lg" />
+          <CvAvatar name={user?.display_name || user?.username || 'Конверт'} src={user?.avatar_url || (user as any)?.avatar} size="lg" />
           <span className="cv-settings__profile-text">
             <strong>{user?.display_name || user?.username}</strong>
             <span>@{user?.username}</span>
@@ -183,7 +183,7 @@ function AchievementsSection() {
   if (!user) return null;
   return (
     <>
-      <Heading title="Достижения" desc="Награды за активность в Convert. Прогресс синхронизируется между всеми устройствами." />
+      <Heading title="Достижения" desc="Награды за активность в Конверт. Прогресс синхронизируется между всеми устройствами." />
       <AchievementsPanel userId={user.id} />
     </>
   );
@@ -256,7 +256,7 @@ function ProfileSection() {
 
   return (
     <>
-      <Heading title="Мой профиль" desc="Так вас видят другие пользователи Convert" />
+      <Heading title="Мой профиль" desc="Так вас видят другие пользователи Конверт" />
       <div className="cv-card">
         <div className="cv-avatar-editor">
           <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="lg" frame={appearance.avatarFrame} />
@@ -470,7 +470,7 @@ function PrivacySection() {
         <div className="cv-card__pad">
           <div className="cv-field__hint">
             Блокировка пользователей доступна из их профиля. Публичные чаты видны всем, приватные и групповые — только участникам.
-            Сервер не использует сквозное шифрование: сообщения хранятся на вашем сервере Convert и защищены TLS и правами доступа.
+            Сервер не использует сквозное шифрование: сообщения хранятся на вашем сервере Конверт и защищены TLS и правами доступа.
           </div>
         </div>
       </div>
@@ -835,7 +835,7 @@ function AppearanceSection({
 function LanguageSection() {
   return (
     <>
-      <Heading title="Язык" desc="Язык интерфейса Convert" />
+      <Heading title="Язык" desc="Язык интерфейса Конверт" />
       <div className="cv-card">
         <div className="cv-avatar-editor" style={{ paddingTop: 14 }}>
           <CvAvatar name="RU" seed="lang-ru" size="sm" />
@@ -923,7 +923,7 @@ function DevicesSection() {
               <div key={device.id} className="cv-row">
                 <span className="cv-file-row__icon">{platformIcon(device.platform)}</span>
                 <div className="cv-row__main">
-                  <div className="cv-row__title">{device.deviceName || (device.platform === 'web' ? 'Веб-браузер' : device.platform === 'windows' ? 'Convert для Windows' : device.platform === 'android' ? 'Convert для Android' : 'Устройство')}</div>
+                  <div className="cv-row__title">{device.deviceName || (device.platform === 'web' ? 'Веб-браузер' : device.platform === 'windows' ? 'Конверт для Windows' : device.platform === 'android' ? 'Конверт для Android' : 'Устройство')}</div>
                   <div className="cv-row__desc">
                     {device.hasPushToken ? 'Push-уведомления подключены' : 'Без push-уведомлений'} · активность {new Date(device.lastSeenAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
                   </div>
@@ -1215,7 +1215,7 @@ function StorageSection() {
 
   return (
     <>
-      <Heading title="Хранилище" desc="Данные, которые Convert хранит на этом устройстве" />
+      <Heading title="Хранилище" desc="Данные, которые Конверт хранит на этом устройстве" />
       <div className="cv-card">
         <Row title="Настройки и сессия в браузере" desc="Токены входа, выбранная тема и локальные параметры интерфейса" >
           <span className="cv-badge-soft">{formatBytes(localSize)}</span>
@@ -1459,7 +1459,7 @@ function AdminMeshSection() {
             <Row title="Входящие конверты" desc="Идемпотентный inbox узла"><span className="cv-badge-soft">{data.inboxCount}</span></Row>
           </section>
           <section className="cv-settings__section">
-            <Heading title="Проверенная директория" desc="Узлы Convert Mesh, известные этому серверу" />
+            <Heading title="Проверенная директория" desc="Узлы федеративной сети Конверт, известные этому серверу" />
             <div style={{ display: 'grid', gap: 8 }}>
               {data.servers.map((server) => (
                 <div key={server.serverId} className="cv-row" style={{ alignItems: 'flex-start' }}>
@@ -1483,7 +1483,7 @@ function AdminMeshSection() {
 function AboutSection() {
   return (
     <>
-      <Heading title="О приложении" desc="Convert — кроссплатформенный мессенджер" />
+      <Heading title="О приложении" desc="Конверт — кроссплатформенный мессенджер" />
       <div className="cv-card">
         <div className="cv-avatar-editor" style={{ paddingTop: 16 }}>
           <span className="cv-rail__logo" style={{ margin: 0, width: 48, height: 48, borderRadius: 15 }}>

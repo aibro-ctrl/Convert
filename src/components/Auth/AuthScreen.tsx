@@ -360,7 +360,7 @@ export function AuthScreen() {
         <div className="cv-auth-brand__mark">
           <ConvertLogoMark size={132} />
         </div>
-        <div className="cv-auth-brand__name">Convert</div>
+        <div className="cv-auth-brand__name">Конверт</div>
         <div className="cv-auth-brand__sub">Messenger</div>
         <p className="cv-auth-brand__tagline">Общайтесь. Звоните. Будьте ближе.</p>
         <div className="cv-auth-brand__cards" aria-hidden="true">
@@ -372,7 +372,7 @@ export function AuthScreen() {
 
       <main className="cv-auth-panel">
         <div className="cv-auth-card">
-          <div className="cv-auth-card__mobile-logo"><ConvertLogoMark size={44} /><span>Convert <em>Messenger</em></span></div>
+          <div className="cv-auth-card__mobile-logo"><ConvertLogoMark size={44} /><span>Конверт</span></div>
 
           {(mode === 'login' || mode === 'register') && (
             <div className="cv-auth-tabs" role="tablist" aria-label="Вход или регистрация">
@@ -394,7 +394,7 @@ export function AuthScreen() {
             {mode === 'login' && (qrMode ? (
               <div>
                 <h1 className="cv-auth-title">Вход по QR-коду</h1>
-                <p className="cv-auth-subtitle">Откройте Convert на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.</p>
+                <p className="cv-auth-subtitle">Откройте Конверт на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.</p>
                 {qrError && <div className="cv-auth-alert" role="alert"><IconAlert /><span>{qrError}</span></div>}
                 <div style={{ display: 'flex', justifyContent: 'center', margin: '14px 0' }}>
                   {qrInfo?.qrPngBase64 ? (
@@ -460,7 +460,7 @@ export function AuthScreen() {
             {mode === 'register' && (
               <form onSubmit={submitRegister} noValidate>
                 <h1 className="cv-auth-title">Создайте аккаунт</h1>
-                <p className="cv-auth-subtitle">Несколько шагов — и вы в Convert</p>
+                <p className="cv-auth-subtitle">Несколько шагов — и вы в Конверт</p>
 
                 <TextField
                   id="reg-name" label="Отображаемое имя" value={displayName} onChange={setDisplayName}
@@ -604,12 +604,12 @@ export function AuthScreen() {
             <div className="cv-dialog__body">
               {termsOpen === 'terms' ? (
                 <>
-                  <p className="cv-auth-legal">Convert Messenger — корпоративный/личный мессенджер, развёрнутый на сервере вашей организации. Используя его, вы соглашаетесь не рассылать спам, не оскорблять других участников и не публиковать противоправный контент.</p>
+                  <p className="cv-auth-legal">Конверт — корпоративный/личный мессенджер, развёрнутый на сервере вашей организации. Используя его, вы соглашаетесь не рассылать спам, не оскорблять других участников и не публиковать противоправный контент.</p>
                   <p className="cv-auth-legal">Администраторы сервера могут модерировать публичные чаты, ограничивать доступ и удалять сообщения, нарушающие эти правила. Данные хранятся на сервере, к которому вы подключаетесь.</p>
                 </>
               ) : (
                 <>
-                  <p className="cv-auth-legal">Мы храним ваш email, имя пользователя, отображаемое имя, аватар и историю сообщений на сервере Convert. Пароль хранится только в виде необратимого хеша.</p>
+                  <p className="cv-auth-legal">Мы храним ваш email, имя пользователя, отображаемое имя, аватар и историю сообщений на сервере Конверт. Пароль хранится только в виде необратимого хеша.</p>
                   <p className="cv-auth-legal">Личные и групповые чаты, вложения и звонки шифруются на устройствах (E2EE). Схема не проходила независимый аудит; публичные каналы, опросы и федеративные чаты между узлами защищены только TLS. Вы можете изменить профиль, удалить чаты и запросить удаление аккаунта у администратора.</p>
                 </>
               )}

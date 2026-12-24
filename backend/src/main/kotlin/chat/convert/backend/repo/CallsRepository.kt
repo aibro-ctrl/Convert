@@ -71,11 +71,21 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
             if (active != null) {
                 val state = c.queryOne("select state from call_participants where call_id = ? and user_id = ?", active, userId) { it.getString("state") }
                 if (state == null) throw ServiceException(409, "В чате уже идёт звонок", "CALL_ACTIVE")
-                if (state == "declined" || state == "left" || state == "missed") {
-                    c.exec("update call_participants set state = 'joined', joined_at = coalesce(joined_at, now()), left_at = null where call_id = ? and user_id = ?", active, userId)
-                }
-                if (c.queryOne("select status from call_sessions where id = ?", active) { it.getString("status") } == "ringing") {
-                    c.exec("update call_sessions set status = 'active', answered_at = coalesce(answered_at, now()) where id = ?", active)
+                // Explicitly starting a call in a chat with an existing/stale session resets it into a fresh
+                // ringing call: caller joins, every other participant is invited again and receives call.incoming.
+                val freshRoom = "convert-${conversationId.toString().replace("-", "").take(16)}-${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                c.exec(
+                    "update call_sessions set status = 'ringing', started_by = ?, room_name = ?, kind = ?, started_at = now(), answered_at = null, ended_at = null, ended_by = null, ended_reason = null where id = ?",
+                    userId, freshRoom, kind, active,
+                )
+                c.exec("update call_participants set state = 'joined', joined_at = now(), left_at = null where call_id = ? and user_id = ?", active, userId)
+                c.exec("update call_participants set state = 'invited', joined_at = null, left_at = null where call_id = ? and user_id <> ?", active, userId)
+                val invitees = c.query("select user_id from call_participants where call_id = ? and user_id <> ?", active, userId) { it.uuid("user_id") }
+                invitees.forEach { member ->
+                    c.exec(
+                        "insert into notifications (user_id, type, actor_id, conversation_id, action_data) values (?, 'incoming_call', ?, ?, jsonb_build_object('callId', ?::text, 'kind', ?::text))",
+                        member, userId, conversationId, active.toString(), kind,
+                    )
                 }
                 return@tx active
             }

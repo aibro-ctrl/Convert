@@ -66,6 +66,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -370,7 +371,7 @@ private fun AuthScreen(controller: AppController) {
             ConvertLogo(84)
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("Convert", style = MaterialTheme.typography.headlineLarge, color = colors.textPrimary)
+                Text("Конверт", style = MaterialTheme.typography.headlineLarge, color = colors.textPrimary)
                 Spacer(Modifier.width(7.dp))
                 Text("Messenger", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Light, color = colors.textSecondary, modifier = Modifier.padding(bottom = 2.dp))
             }
@@ -426,7 +427,7 @@ private fun AuthScreen(controller: AppController) {
                             AuthMode.Login -> {
                                 if (qrMode) {
                                     Text("Вход по QR-коду", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                                    Text("Откройте Convert на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    Text("Откройте Конверт на телефоне: Настройки → Устройства → Подтвердить вход по QR и отсканируйте код.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     val qr = qrLoginState.start
                                     val qrBitmap = remember(qr?.qrPngBase64) {
                                         qr?.qrPngBase64?.takeIf { it.isNotBlank() }?.let { runCatching { decodeImageBitmap(chat.convert.shared.e2ee.E2eeB64.decode(it)) }.getOrNull() }
@@ -489,7 +490,7 @@ private fun AuthScreen(controller: AppController) {
 
                             AuthMode.Register -> {
                                 Text("Создайте аккаунт", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                                Text("Несколько шагов — и вы в Convert", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                                Text("Несколько шагов — и вы в Конверт", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
                                 AuthField(displayName, { displayName = it }, "Отображаемое имя", leadingIcon = { Icon(Icons.Default.Person, null, tint = colors.textTertiary) }, enabled = !loading, error = if (touched && displayName.length > 80) "Слишком длинное имя" else null)
                                 AuthField(
                                     username, { username = it.filterNot { ch -> ch.isWhitespace() } }, "Имя пользователя",
@@ -922,7 +923,7 @@ private fun EmptyChatPlaceholder() {
         Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             ConvertLogo(88)
             Spacer(Modifier.height(4.dp))
-            Text("Добро пожаловать в Convert", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text("Добро пожаловать в Конверт", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
             Text(
                 "Выберите чат слева или начните новый разговор.\nСообщения синхронизируются между Android, Windows и вебом.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -939,26 +940,54 @@ private fun EmptyChatPlaceholder() {
     }
 }
 
-/** Convert Messenger brand mark: rounded "C" painted with the purple → blue gradient. */
+/** Конверт brand mark: letter К on a 3D envelope. */
 @Composable
 private fun ConvertLogo(size: Int = 46) {
-    val colors = convertColors
     Canvas(Modifier.size(size.dp)) {
-        val stroke = this.size.minDimension * 0.2f
-        val inset = stroke / 2f + this.size.minDimension * 0.03f
-        drawArc(
-            brush = Brush.linearGradient(
-                listOf(Color(0xFFA66BFF), colors.accent, colors.accent2),
-                start = Offset(0f, 0f),
-                end = Offset(this.size.width, this.size.height),
-            ),
-            startAngle = 45f,
-            sweepAngle = 270f,
-            useCenter = false,
-            topLeft = Offset(inset, inset),
-            size = Size(this.size.width - inset * 2, this.size.height - inset * 2),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        val w = this.size.width
+        val h = this.size.height
+        val corner = androidx.compose.ui.geometry.CornerRadius(w * 0.26f, w * 0.26f)
+        // Rounded gradient tile
+        drawRoundRect(
+            brush = Brush.linearGradient(listOf(Color(0xFF7B4BFF), Color(0xFF4E55FF), Color(0xFF2486FF)), start = Offset(0f, 0f), end = Offset(w, h)),
+            topLeft = Offset(0f, 0f),
+            size = Size(w, h),
+            cornerRadius = corner,
         )
+        // 3D depth of the envelope
+        drawRoundRect(
+            color = Color(0xFF1E2468).copy(alpha = 0.45f),
+            topLeft = Offset(w * 0.185f, h * 0.365f),
+            size = Size(w * 0.66f, h * 0.42f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.11f, w * 0.11f),
+        )
+        // Envelope body
+        val bodyLeft = w * 0.17f
+        val bodyTop = h * 0.30f
+        val bodyW = w * 0.66f
+        val bodyH = h * 0.44f
+        drawRoundRect(
+            brush = Brush.linearGradient(listOf(Color(0xFFBDA8FF), Color(0xFF8B7BFF), Color(0xFF3E8CFF)), start = Offset(bodyLeft, bodyTop), end = Offset(bodyLeft + bodyW, bodyTop + bodyH)),
+            topLeft = Offset(bodyLeft, bodyTop),
+            size = Size(bodyW, bodyH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.11f, w * 0.11f),
+        )
+        // Top flap
+        val flap = Path().apply {
+            moveTo(bodyLeft + w * 0.04f, bodyTop + h * 0.05f)
+            lineTo(w * 0.5f, h * 0.56f)
+            lineTo(bodyLeft + bodyW - w * 0.04f, bodyTop + h * 0.05f)
+            close()
+        }
+        drawPath(flap, Brush.linearGradient(listOf(Color(0xFFF0EAFF), Color(0xFFAFC6FF)), start = Offset(w * 0.5f, h * 0.3f), end = Offset(w * 0.5f, h * 0.6f)))
+        // Letter К
+        val kStroke = w * 0.075f
+        val kTop = h * 0.52f
+        val kBottom = h * 0.78f
+        val kX = w * 0.42f
+        drawLine(Color.White, Offset(kX, kTop), Offset(kX, kBottom), strokeWidth = kStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(kX, (kTop + kBottom) / 2f), Offset(w * 0.61f, kTop), strokeWidth = kStroke, cap = StrokeCap.Round)
+        drawLine(Color.White, Offset(kX, (kTop + kBottom) / 2f), Offset(w * 0.63f, kBottom), strokeWidth = kStroke, cap = StrokeCap.Round)
     }
 }
 
@@ -966,12 +995,22 @@ private val avatarCache = mutableMapOf<String, ImageBitmap>()
 
 internal val AVATAR_FRAMES = listOf(
     "none" to "Без рамки",
+    "leaves" to "Листья",
+    "web" to "Паутина",
+    "snow" to "Снежинка",
+    "sun" to "Солнце",
+    "moon" to "Луна",
+    "stars" to "Звёзды",
+    "hearts" to "Сердечки",
+    "fire" to "Пламя",
+    "frost" to "Мороз",
+    "flower" to "Цветы",
     "aurora" to "Аврора",
     "gold" to "Золото",
     "neon" to "Неон",
     "blossom" to "Сакура",
     "ocean" to "Океан",
-    "ember" to "Пламя",
+    "ember" to "Угли",
 )
 
 internal val NICKNAME_COLORS = listOf(
@@ -1008,7 +1047,128 @@ private fun AvatarFrameOverlay(frame: String, modifier: Modifier = Modifier) {
         val stroke = 2.7.dp.toPx()
         val r = (size.minDimension - stroke) / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
+        fun point(degrees: Float, radius: Float): Offset {
+            val rad = Math.toRadians(degrees.toDouble())
+            return Offset(c.x + kotlin.math.cos(rad).toFloat() * radius, c.y + kotlin.math.sin(rad).toFloat() * radius)
+        }
         when (frame) {
+            "leaves" -> {
+                drawCircle(Color(0xFF2F9E63), radius = r, center = c, style = Stroke(width = stroke))
+                for (i in 0 until 12) {
+                    rotate(i * 30f, pivot = c) {
+                        val color = when (i % 3) { 0 -> Color(0xFF86EFAC); 1 -> Color(0xFF34D399); else -> Color(0xFF22C55E) }
+                        drawOval(color, topLeft = Offset(c.x - stroke * 2.0f, c.y - r - stroke * 3.0f), size = Size(stroke * 4.0f, stroke * 3.8f))
+                    }
+                }
+            }
+            "web" -> {
+                drawCircle(Color(0xFF94A3B8), radius = r, center = c, style = Stroke(width = stroke))
+                drawCircle(Color(0xFFE2E8F0), radius = r * 0.90f, center = c, style = Stroke(width = stroke * 0.35f))
+                drawCircle(Color(0xFFE2E8F0), radius = r * 1.06f, center = c, style = Stroke(width = stroke * 0.32f))
+                for (i in 0 until 10) {
+                    val a = point(i * 36f, r * 0.78f)
+                    val b = point(i * 36f, r * 1.18f)
+                    drawLine(Color(0xFFE2E8F0), a, b, strokeWidth = stroke * 0.45f, cap = StrokeCap.Round)
+                }
+            }
+            "snow" -> {
+                drawCircle(Color(0xFF93C5FD), radius = r, center = c, style = Stroke(width = stroke))
+                drawCircle(Color(0xFFE0F2FE).copy(alpha = 0.85f), radius = r * 0.92f, center = c, style = Stroke(width = stroke * 0.35f))
+                for (i in 0 until 6) {
+                    val base = point(i * 60f, r * 1.12f)
+                    val inner = point(i * 60f, r * 0.86f)
+                    drawLine(Color(0xFFE0F2FE), base, inner, strokeWidth = stroke * 0.55f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFE0F2FE), base, point(i * 60f - 14f, r * 1.02f), strokeWidth = stroke * 0.45f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFFE0F2FE), base, point(i * 60f + 14f, r * 1.02f), strokeWidth = stroke * 0.45f, cap = StrokeCap.Round)
+                    drawCircle(Color.White, radius = stroke * 0.4f, center = point(i * 60f, r * 1.2f))
+                }
+            }
+            "sun" -> {
+                drawCircle(Color(0xFFF59E0B), radius = r, center = c, style = Stroke(width = stroke * 1.25f))
+                drawCircle(Color(0xFFFDE68A), radius = r * 0.9f, center = c, style = Stroke(width = stroke * 0.45f))
+                for (i in 0 until 16) {
+                    drawLine(if (i % 2 == 0) Color(0xFFFBBF24) else Color(0xFFF97316), point(i * 22.5f, r * 1.08f), point(i * 22.5f, r * 1.28f), strokeWidth = stroke * 0.7f, cap = StrokeCap.Round)
+                }
+            }
+            "moon" -> {
+                drawCircle(Color(0xFFA5B4FC), radius = r, center = c, style = Stroke(width = stroke))
+                for (a in listOf(20f, 120f, 210f, 305f)) drawCircle(Color(0xFFFDE68A), radius = stroke * 0.55f, center = point(a, r * 1.05f))
+                drawCircle(Color(0xFFFEF3C7), radius = stroke * 1.15f, center = point(45f, r * 1.05f))
+            }
+            "stars" -> {
+                drawCircle(Color(0xFF8B5CF6), radius = r, center = c, style = Stroke(width = stroke))
+                for (i in 0 until 6) {
+                    rotate(i * 60f, pivot = c) {
+                        val star = Path()
+                        val cx0 = c.x
+                        val cy0 = c.y - r - stroke * 0.5f
+                        for (k in 0 until 10) {
+                            val rad = if (k % 2 == 0) stroke * 1.65f else stroke * 0.78f
+                            val ang = Math.toRadians((k * 36 - 90).toDouble())
+                            val x = cx0 + kotlin.math.cos(ang).toFloat() * rad
+                            val y = cy0 + kotlin.math.sin(ang).toFloat() * rad
+                            if (k == 0) star.moveTo(x, y) else star.lineTo(x, y)
+                        }
+                        star.close()
+                        drawPath(star, if (i % 2 == 0) Color(0xFFFACC15) else Color(0xFFFDE047))
+                    }
+                }
+            }
+            "hearts" -> {
+                drawCircle(Color(0xFFFB7185), radius = r, center = c, style = Stroke(width = stroke))
+                for (i in 0 until 8) {
+                    rotate(i * 45f, pivot = c) {
+                        val hx = c.x
+                        val hy = c.y - r - stroke * 0.6f
+                        val heart = Path().apply {
+                            moveTo(hx, hy + stroke * 1.4f)
+                            cubicTo(hx - stroke * 2.2f, hy - stroke * 0.3f, hx - stroke * 1.0f, hy - stroke * 1.8f, hx, hy - stroke * 0.5f)
+                            cubicTo(hx + stroke * 1.0f, hy - stroke * 1.8f, hx + stroke * 2.2f, hy - stroke * 0.3f, hx, hy + stroke * 1.4f)
+                            close()
+                        }
+                        drawPath(heart, if (i % 2 == 0) Color(0xFFF472B6) else Color(0xFFFB7185))
+                    }
+                }
+            }
+            "fire" -> {
+                drawCircle(
+                    Brush.sweepGradient(listOf(Color(0xFFFDE047), Color(0xFFF97316), Color(0xFFEF4444), Color(0xFFFACC15), Color(0xFFFDE047)), center = c),
+                    radius = r, center = c, style = Stroke(width = stroke * 1.2f),
+                )
+                for (i in 0 until 10) {
+                    rotate(i * 36f, pivot = c) {
+                        val y0 = c.y - r - stroke * 1.8f
+                        val flame = Path().apply {
+                            moveTo(c.x, y0 - stroke * 1.8f)
+                            cubicTo(c.x - stroke * 1.5f, y0, c.x - stroke * 1.0f, y0 + stroke * 1.2f, c.x, y0 + stroke * 1.4f)
+                            cubicTo(c.x + stroke * 1.0f, y0 + stroke * 1.2f, c.x + stroke * 1.5f, y0, c.x, y0 - stroke * 1.8f)
+                            close()
+                        }
+                        drawPath(flame, if (i % 2 == 0) Color(0xFFFACC15) else Color(0xFFFB923C))
+                    }
+                }
+            }
+            "frost" -> {
+                drawCircle(Color(0xFF38BDF8), radius = r, center = c, style = Stroke(width = stroke))
+                for (i in 0 until 12) {
+                    rotate(i * 30f, pivot = c) {
+                        val y0 = c.y - r - stroke * 0.4f
+                        val diamond = Path().apply {
+                            moveTo(c.x, y0 - stroke * 1.7f); lineTo(c.x + stroke * 1.0f, y0); lineTo(c.x, y0 + stroke * 1.7f); lineTo(c.x - stroke * 1.0f, y0); close()
+                        }
+                        drawPath(diamond, if (i % 2 == 0) Color(0xFFBAE6FD) else Color(0xFF7DD3FC))
+                    }
+                }
+            }
+            "flower" -> {
+                drawCircle(Color(0xFF34D399), radius = r, center = c, style = Stroke(width = stroke))
+                for (i in 0 until 8) {
+                    rotate(i * 45f, pivot = c) {
+                        drawOval(if (i % 2 == 0) Color(0xFFF472B6) else Color(0xFFF9A8D4), topLeft = Offset(c.x - stroke * 1.25f, c.y - r - stroke * 2.0f), size = Size(stroke * 2.5f, stroke * 3.0f))
+                        drawCircle(Color(0xFFFDE047), radius = stroke * 0.5f, center = Offset(c.x, c.y - r - stroke * 0.5f))
+                    }
+                }
+            }
             "gold" -> {
                 drawCircle(
                     Brush.sweepGradient(listOf(Color(0xFFFFF1A8), Color(0xFFF6B93B), Color(0xFFFFE07A), Color(0xFFD98A1C), Color(0xFFFFF1A8)), center = c),
@@ -2592,7 +2752,16 @@ private fun MessageRow(
                         Text(message.replyToPreview ?: "", Modifier.padding(6.dp), style = MaterialTheme.typography.bodySmall, color = bubbleContent.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (message.forwarded) Text("Переслано", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (message.forwarded) {
+                    val fromName = message.forwardedFromDisplayName?.takeIf { it.isNotBlank() } ?: message.forwardedFromUsername?.takeIf { it.isNotBlank() }
+                    Text(
+                        if (fromName != null) "Переслано от $fromName" else "Переслано",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = bubbleContent.copy(alpha = 0.72f),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 3.dp),
+                    )
+                }
                 if (message.deleted) {
                     Text("[сообщение удалено]", color = colors.bubbleMeta)
                 } else {
@@ -4408,7 +4577,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                     }
                     "users" -> if (user.role == "admin") AdminUsersSection(controller, user)
                     "about" -> SettingsSection("О приложении") {
-                        Text("Convert ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("Конверт ${PlatformInfo.version} · ${PlatformInfo.platform} · ${PlatformInfo.deviceName}", color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         Text("Пользователь: @${user.username} (${user.id})", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
                         Text("Пароли и токены хранятся в защищённом хранилище устройства. Клиентское шифрование включено как неаудированная база; независимый аудит не проводился, поэтому E2EE не заявляется как проверенное.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     }
@@ -4483,7 +4652,7 @@ private fun IncomingCallDialog(controller: AppController, call: Call) {
         onDismissRequest = { controller.declineCall(call) },
         icon = { Icon(if (call.kind == "video") Icons.Default.Videocam else Icons.Default.Call, null) },
         title = { Text(if (call.kind == "video") "Входящий видеозвонок" else "Входящий звонок") },
-        text = { Text("${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Convert"}") },
+        text = { Text("${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Конверт"}") },
         confirmButton = { Button(onClick = { controller.acceptCall(call) }) { Text("Принять") } },
         dismissButton = { OutlinedButton(onClick = { controller.declineCall(call) }) { Text("Отклонить") } },
     )

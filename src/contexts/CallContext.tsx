@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { toast } from '../components/ui/sonner';
 import { sendRealtimeFrame } from '../utils/realtime';
 import { P2PCallSession, P2PSignal, P2PView } from '../utils/p2pCall';
+import { getSecureCallUrl } from '../utils/secureCall';
 
 interface ActiveCall {
   call: BackendCall;
@@ -211,12 +212,12 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     const call = incoming[0];
     const stopRing = startRingtone();
     const previousTitle = document.title;
-    document.title = '📞 Входящий звонок — Convert';
+    document.title = '📞 Входящий звонок — Конверт';
     let notification: Notification | null = null;
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try {
         notification = new Notification(call.kind === 'video' ? 'Входящий видеозвонок' : 'Входящий звонок', {
-          body: `${call.startedByName || 'Пользователь'} · ${call.conversationName || 'Convert'}`,
+          body: `${call.startedByName || 'Пользователь'} · ${call.conversationName || 'Конверт'}`,
           tag: `convert-call-${call.id}`,
           requireInteraction: true,
           silent: true,
@@ -474,7 +475,12 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
       {error && (
         <div className="cv-call__error" role="alert">
           <span>{error}</span>
-          <button type="button" onClick={() => setError(null)}>Скрыть</button>
+          <span className="cv-call__error-actions">
+            {getSecureCallUrl() && (
+              <a href={getSecureCallUrl()!} target="_blank" rel="noopener noreferrer" className="cv-call__secure-link">Открыть защищённый Конверт</a>
+            )}
+            <button type="button" onClick={() => setError(null)}>Скрыть</button>
+          </span>
         </div>
       )}
 

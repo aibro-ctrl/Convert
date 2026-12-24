@@ -134,6 +134,14 @@ class MessagesRepository(
         }
         val readBy = conn.query("select user_id from message_reads where message_id = ? order by read_at limit 100", messageId) { it.uuid("user_id").toString() }
         val poll = loadPoll(conn, messageId, viewerId)
+        val forwardedSender = base.forwardedFromId?.let { fid ->
+            runCatching { UUID.fromString(fid) }.getOrNull()?.let { sourceId ->
+                conn.queryOne(
+                    "select p.username, p.display_name from messages fm left join profiles p on p.id = fm.sender_id where fm.id = ?",
+                    sourceId,
+                ) { it.strOrNull("username") to it.strOrNull("display_name") }
+            }
+        }
         val replyPreview = base.replyToId?.let { rid ->
             conn.queryOne("select content, deleted_at, type from messages where id = ?", UUID.fromString(rid)) {
                 when {
@@ -142,7 +150,11 @@ class MessagesRepository(
                 }
             }
         }
-        return base.copy(attachments = attachments, reactions = reactions, readBy = readBy, poll = poll, replyToPreview = replyPreview)
+        return base.copy(
+            attachments = attachments, reactions = reactions, readBy = readBy, poll = poll, replyToPreview = replyPreview,
+            forwardedFromUsername = forwardedSender?.first,
+            forwardedFromDisplayName = forwardedSender?.second,
+        )
     }
 
     fun loadPoll(conn: Connection, messageId: UUID, viewerId: UUID?): PollDto? {
@@ -232,6 +244,10 @@ class MessagesRepository(
             options.forEachIndexed { index, text ->
                 c.exec("insert into poll_options (poll_id, option_index, text) values (?, ?, ?)", messageId, index, text.take(200))
             }
+        }
+        val fwdSource = metadata?.get("forwardedFromId")?.jsonPrimitive?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        if (fwdSource != null) {
+            c.exec("update messages set forwarded_from_id = ? where id = ?", fwdSource, messageId)
         }
         attachmentIds.distinct().forEach { attachmentId ->
             val updated = c.exec("update message_attachments set message_id = ? where id = ? and uploader_id = ? and message_id is null", messageId, attachmentId, senderId)

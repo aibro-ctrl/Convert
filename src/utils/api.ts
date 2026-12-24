@@ -175,6 +175,8 @@ export interface Message {
   read_by?: string[];
   reply_preview?: string;
   forwarded_from?: string;
+  forwarded_from_username?: string;
+  forwarded_from_display_name?: string;
   attachments?: Array<{
     id: string;
     file_name: string;
@@ -279,6 +281,8 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
     read_by: raw.readBy || [],
     reply_preview: raw.replyToPreview ?? undefined,
     forwarded_from: raw.forwardedFromId ?? undefined,
+    forwarded_from_username: raw.forwardedFromUsername ?? raw.forwarded_from_username ?? undefined,
+    forwarded_from_display_name: raw.forwardedFromDisplayName ?? raw.forwarded_from_display_name ?? undefined,
     attachments: (raw.attachments || []).map((a: any) => ({
       id: a.id,
       file_name: a.fileName,
@@ -1069,7 +1073,7 @@ export const roomsAPI = {
   },
 };
 
-async function sendNewMessage(roomId: string, content: string, type: Message['type'], replyTo?: string) {
+async function sendNewMessage(roomId: string, content: string, type: Message['type'], replyTo?: string, metadata?: Record<string, unknown>) {
   if (type === 'poll') {
     const poll = parseLegacyPollContent(content);
     if (poll.options.length < 2) throw new Error('Опрос должен содержать минимум два варианта');
@@ -1081,14 +1085,15 @@ async function sendNewMessage(roomId: string, content: string, type: Message['ty
     content,
     type,
     replyToId: replyTo || null,
+    ...(metadata ? { metadata } : {}),
   }));
   return { message: legacyMessage(data, roomId) };
 }
 
 // Messages APIs
 export const messagesAPI = {
-  send: (roomId: string, content: string, type: Message['type'] = 'text', replyTo?: string) =>
-    sendNewMessage(roomId, content, type, replyTo),
+  send: (roomId: string, content: string, type: Message['type'] = 'text', replyTo?: string, metadata?: Record<string, unknown>) =>
+    sendNewMessage(roomId, content, type, replyTo, metadata),
 
   get: async (roomId: string, limit: number = 100, before?: string | null) => {
     const beforeQuery = before ? `&before=${encodeURIComponent(before)}` : '';

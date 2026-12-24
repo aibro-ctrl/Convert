@@ -469,8 +469,8 @@ actual object PlatformBridge {
             .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Сообщения Convert", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Сообщения, упоминания и реакции Convert"
+            NotificationChannel(CHANNEL_ID, "Сообщения Конверт", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Сообщения, упоминания и реакции Конверт"
                 setSound(messageSound, messageAttrs)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 220, 120, 220)
@@ -478,8 +478,8 @@ actual object PlatformBridge {
             },
         )
         manager.createNotificationChannel(
-            NotificationChannel(CALL_CHANNEL_ID, "Звонки Convert", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Входящие звонки Convert"
+            NotificationChannel(CALL_CHANNEL_ID, "Звонки Конверт", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Входящие звонки Конверт"
                 setSound(callSound, callAttrs)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 600, 400, 600, 400)
@@ -506,8 +506,8 @@ actual object PlatformBridge {
                 .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
             manager.createNotificationChannel(
-                NotificationChannel(CALL_CHANNEL_ID, "Звонки Convert", NotificationManager.IMPORTANCE_HIGH).apply {
-                    description = "Входящие звонки Convert"
+                NotificationChannel(CALL_CHANNEL_ID, "Звонки Конверт", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Входящие звонки Конверт"
                     setSound(callSound, attrs)
                     enableVibration(true)
                     vibrationPattern = longArrayOf(0, 600, 400, 600, 400)
@@ -571,7 +571,7 @@ actual object PlatformBridge {
     actual fun copyToClipboard(text: String): Boolean = runCatching {
         val context = appContext ?: return@runCatching false
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        manager.setPrimaryClip(android.content.ClipData.newPlainText("Convert", text))
+        manager.setPrimaryClip(android.content.ClipData.newPlainText("Конверт", text))
         true
     }.getOrDefault(false)
 
