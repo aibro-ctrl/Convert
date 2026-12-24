@@ -364,6 +364,9 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
         else hash.replace(Regex("([#&]ws=)[^&]*"), "$1${android.net.Uri.encode(localWs)}")
     }
     val localUrl = remember(localHash) { "$LOCAL_CALL_ORIGIN/call$localHash" }
+    val callId = remember(url) {
+        runCatching { android.net.Uri.parse("http://localhost/?${url.substringAfter('#', "")}").getQueryParameter("callId") }.getOrNull().orEmpty()
+    }
     var webView by remember { mutableStateOf<WebView?>(null) }
     DisposableEffect(wsProxy) {
         onDispose { wsProxy?.close() }
@@ -388,6 +391,9 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
 
                             @android.webkit.JavascriptInterface
                             fun ended() { post { onEnded() } }
+
+                            @android.webkit.JavascriptInterface
+                            fun takeSignals(): String = PlatformBridge.takeCallSignals(callId)
                         }, "ConvertCall")
                         webChromeClient = object : WebChromeClient() {
                             override fun onPermissionRequest(request: PermissionRequest) {
@@ -449,6 +455,7 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
 actual object PlatformBridge {
     private var appContext: Context? = null
     private var ringtonePlayer: MediaPlayer? = null
+    private val callSignalQueues = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentLinkedQueue<String>>()
 
     private const val CHANNEL_ID = "convert_messages_v2"
     private const val CALL_CHANNEL_ID = "convert_calls_v2"
@@ -577,6 +584,30 @@ actual object PlatformBridge {
                 }
             }
         }
+    }
+
+    actual fun queueCallSignal(callId: String, fromUserId: String, dataJson: String) {
+        if (callId.isBlank() || fromUserId.isBlank()) return
+        val queue = callSignalQueues.computeIfAbsent(callId) { java.util.concurrent.ConcurrentLinkedQueue() }
+        runCatching {
+            val entry = org.json.JSONObject().put("fromUserId", fromUserId).put("dataJson", dataJson)
+            queue.add(entry.toString())
+            while (queue.size > 160) queue.poll()
+        }
+    }
+
+    actual fun takeCallSignals(callId: String): String {
+        val queue = callSignalQueues[callId] ?: return "[]"
+        val result = org.json.JSONArray()
+        while (true) {
+            val item = queue.poll() ?: break
+            runCatching { result.put(org.json.JSONObject(item)) }
+        }
+        return result.toString()
+    }
+
+    actual fun clearCallSignals(callId: String) {
+        if (callId.isNotBlank()) callSignalQueues.remove(callId)
     }
 
     actual fun openUrl(url: String) {

@@ -89,6 +89,7 @@ export default function CallPage() {
     let disposed = false;
     let session: P2PCallSession | null = null;
     let ws: WebSocket | null = null;
+    let nativePoll: number | null = null;
     const gateway = params.home ? `/gateway/${encodeURIComponent(params.home)}` : '';
     const apiBase = `${params.api}/api/v1${gateway}`;
     const wsUrl = `${params.ws}/api/v1${gateway}/ws`;
@@ -109,6 +110,33 @@ export default function CallPage() {
       try { ws?.close(); } catch { /* ignore */ }
       notifyNativeEnded();
     };
+
+    // Android WebView receives realtime frames on the app's main WebSocket. Signals that arrived
+    // while the call was still ringing are queued natively and drained here as soon as the call
+    // stage mounts; live frames from the call WebSocket are merged by P2PCallSession.
+    const bridge = (window as any).ConvertCall;
+    if (bridge && typeof bridge.takeSignals === 'function') {
+      nativePoll = window.setInterval(() => {
+        if (disposed) return;
+        try {
+          const raw = bridge.takeSignals();
+          if (!raw || raw === '[]') return;
+          const list = JSON.parse(String(raw));
+          if (!Array.isArray(list)) return;
+          for (const item of list) {
+            const fromUserId = String(item?.fromUserId || '');
+            if (!fromUserId) continue;
+            let data: any = item?.dataJson;
+            if (typeof data === 'string') {
+              try { data = JSON.parse(data); } catch { continue; }
+            }
+            if (!data?.kind) continue;
+            if (sessionReadyRef.current && session) session.handleSignal(fromUserId, data as P2PSignal);
+            else signalQueueRef.current.push({ fromUserId, data: data as P2PSignal });
+          }
+        } catch { /* ignore malformed bridge frames */ }
+      }, 80);
+    }
 
     const loadCall = async () => {
       // Compose/Android passes participants in the URL hash so the call screen needs no cross-origin fetch.
@@ -203,6 +231,7 @@ export default function CallPage() {
     return () => {
       disposed = true;
       sessionReadyRef.current = false;
+      if (nativePoll != null) window.clearInterval(nativePoll);
       session?.destroy();
       sessionRef.current = null;
       try { ws?.close(); } catch { /* ignore */ }

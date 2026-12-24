@@ -43,6 +43,11 @@ expect object PlatformBridge {
     fun stopRingtone()
     /** Removes an ongoing incoming-call notification once the call is accepted, declined or ended. */
     fun cancelCallNotifications()
+    /** Queues a WebRTC signaling frame received before the call WebView is mounted. */
+    fun queueCallSignal(callId: String, fromUserId: String, dataJson: String)
+    /** Drains queued signaling frames for a call as a JSON array. */
+    fun takeCallSignals(callId: String): String
+    fun clearCallSignals(callId: String)
     fun setAutostart(enabled: Boolean): Boolean
     fun setUnreadBadge(count: Int)
     fun pushToken(): String?

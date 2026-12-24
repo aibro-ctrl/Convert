@@ -33,6 +33,9 @@ interface PeerEntry {
   pc: RTCPeerConnection;
   remoteStream: MediaStream | null;
   pendingIce: RTCIceCandidateInit[];
+  localCandidates: RTCIceCandidateInit[];
+  lastOfferSdp?: string;
+  restarting?: boolean;
 }
 
 export interface P2PCallOptions {
@@ -60,6 +63,7 @@ export class P2PCallSession {
   private started = false;
   private startPromise: Promise<void> = Promise.resolve();
   private signalChain: Promise<void> = Promise.resolve();
+  private retryTimer: number | null = null;
 
   constructor(opts: P2PCallOptions) {
     this.opts = opts;
@@ -153,6 +157,11 @@ export class P2PCallSession {
         try { await this.createOffer(userId); } catch (e) { console.warn('P2P offer failed', e); }
       }
     }
+    // Signaling frames can be lost while the callee is still ringing / opening the call stage.
+    // Re-send the current local description and ICE candidates until media actually connects.
+    if (this.retryTimer == null) {
+      this.retryTimer = window.setInterval(() => this.retryPendingSignals(), 1200);
+    }
   }
 
   private ensurePeer(userId: string): PeerEntry {
@@ -171,15 +180,23 @@ export class P2PCallSession {
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require',
     });
-    const entry: PeerEntry = { pc, remoteStream: null, pendingIce: [] };
+    const entry: PeerEntry = { pc, remoteStream: null, pendingIce: [], localCandidates: [] };
     this.peers.set(userId, entry);
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) pc.addTrack(track, this.localStream);
     }
     pc.onicecandidate = (event) => {
       if (event.candidate && !this.destroyed) {
-        this.opts.sendSignal(userId, { kind: 'ice', candidate: event.candidate.toJSON() });
+        const candidate = event.candidate.toJSON();
+        entry.localCandidates.push(candidate);
+        if (entry.localCandidates.length > 80) entry.localCandidates.shift();
+        this.opts.sendSignal(userId, { kind: 'ice', candidate });
       }
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (this.destroyed) return;
+      if (this.isConnected()) this.status = 'Подключено';
+      this.emit();
     };
     pc.ontrack = (event) => {
       if (!entry.remoteStream) entry.remoteStream = new MediaStream();
@@ -210,6 +227,47 @@ export class P2PCallSession {
     this.opts.sendSignal(userId, { kind: 'offer', sdp: entry.pc.localDescription || offer });
   }
 
+  private sendCandidates(userId: string, entry: PeerEntry): void {
+    for (const candidate of entry.localCandidates.slice(-40)) {
+      this.opts.sendSignal(userId, { kind: 'ice', candidate });
+    }
+  }
+
+  private retryPendingSignals(): void {
+    if (this.destroyed) return;
+    for (const [userId, entry] of this.peers) {
+      const pc = entry.pc;
+      const connected = pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed';
+      if (connected || pc.connectionState === 'closed') continue;
+      const local = pc.localDescription;
+      if (local?.type === 'offer' && pc.signalingState === 'have-local-offer' && !pc.remoteDescription) {
+        this.opts.sendSignal(userId, { kind: 'offer', sdp: local });
+      } else if (local?.type === 'answer' && pc.signalingState === 'stable') {
+        this.opts.sendSignal(userId, { kind: 'answer', sdp: local });
+      }
+      this.sendCandidates(userId, entry);
+      if (pc.connectionState === 'failed' && !entry.restarting && this.opts.selfUserId < userId) {
+        entry.restarting = true;
+        window.setTimeout(() => { entry.restarting = false; }, 4000);
+        void this.restartIce(userId, entry);
+      }
+    }
+  }
+
+  private async restartIce(userId: string, entry: PeerEntry): Promise<void> {
+    try {
+      const pc = entry.pc;
+      if (this.destroyed || pc.signalingState !== 'stable') return;
+      pc.restartIce();
+      const offer = await pc.createOffer({ iceRestart: true });
+      await pc.setLocalDescription(offer);
+      entry.localCandidates = [];
+      this.opts.sendSignal(userId, { kind: 'offer', sdp: pc.localDescription || offer });
+    } catch (error) {
+      console.warn('P2P ICE restart failed', error);
+    }
+  }
+
   handleSignal(fromUserId: string, data: P2PSignal): void {
     this.signalChain = this.signalChain.then(async () => {
       await this.startPromise.catch(() => {});
@@ -220,11 +278,21 @@ export class P2PCallSession {
       try {
         if (data.kind === 'offer') {
           if (pc.signalingState !== 'stable') return;
+          const offerSdp = data.sdp?.sdp || '';
+          // The same offer may be retried while ringing or when the answer was lost; reply with
+          // the existing answer and candidates instead of renegotiating the peer connection.
+          if (entry.lastOfferSdp && entry.lastOfferSdp === offerSdp && pc.remoteDescription && pc.localDescription?.type === 'answer') {
+            this.opts.sendSignal(fromUserId, { kind: 'answer', sdp: pc.localDescription });
+            this.sendCandidates(fromUserId, entry);
+            return;
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
+          entry.lastOfferSdp = offerSdp;
           await this.flushIce(entry);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           this.opts.sendSignal(fromUserId, { kind: 'answer', sdp: pc.localDescription || answer });
+          this.sendCandidates(fromUserId, entry);
         } else if (data.kind === 'answer') {
           if (pc.signalingState !== 'have-local-offer') return;
           await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
@@ -363,6 +431,7 @@ export class P2PCallSession {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (this.retryTimer != null) { window.clearInterval(this.retryTimer); this.retryTimer = null; }
     for (const entry of this.peers.values()) {
       try { entry.pc.onicecandidate = null; entry.pc.ontrack = null; entry.pc.onconnectionstatechange = null; entry.pc.close(); } catch { /* ignore */ }
     }

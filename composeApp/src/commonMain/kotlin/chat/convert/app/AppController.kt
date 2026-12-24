@@ -1226,6 +1226,7 @@ class AppController(
                 openConversation(conv)
                 val response = api.startCall(conv.id, kind)
                 activeCallId = response.call.id
+                PlatformBridge.clearCallSignals(response.call.id)
                 _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conv.title)
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
             } catch (e: Exception) {
@@ -1630,6 +1631,7 @@ class AppController(
                 if (conv == null) { emitError("Чат этого звонка недоступен"); return@launch }
                 val response = api.startCall(conv.id, kind)
                 activeCallId = response.call.id
+                PlatformBridge.clearCallSignals(response.call.id)
                 _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conv.title.ifBlank { fallbackTitle })
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
             } catch (e: Exception) {
@@ -1643,6 +1645,7 @@ class AppController(
             try {
                 val response = api.startCall(conversation.id, kind)
                 activeCallId = response.call.id
+                PlatformBridge.clearCallSignals(response.call.id)
                 _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conversation.title)
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
             } catch (e: Exception) {
@@ -1670,6 +1673,7 @@ class AppController(
     fun declineCall(call: Call) {
         PlatformBridge.stopRingtone()
         PlatformBridge.cancelCallNotifications()
+        PlatformBridge.clearCallSignals(call.id)
         scope.launch {
             _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
             runCatching { api.declineCall(call.id) }
@@ -1683,7 +1687,10 @@ class AppController(
         val callId = activeCallId ?: _activeCall.value?.call?.id
         activeCallId = null
         _activeCall.value = null
-        if (callId != null) scope.launch { runCatching { api.leaveCall(callId) } }
+        if (callId != null) {
+            PlatformBridge.clearCallSignals(callId)
+            scope.launch { runCatching { api.leaveCall(callId) } }
+        }
     }
 
     fun cancelActiveCall() {
@@ -1692,6 +1699,7 @@ class AppController(
         val callId = activeCallId ?: return
         activeCallId = null
         _activeCall.value = null
+        PlatformBridge.clearCallSignals(callId)
         scope.launch { runCatching { api.endCall(callId) } }
     }
 
@@ -1735,15 +1743,23 @@ class AppController(
                     cache.removeConversation(id)
                     if (_activeConversation.value?.id == id) closeConversation()
                 }
+                "call.signal" -> {
+                    val callId = payload["callId"]?.jsonPrimitive?.contentOrNull ?: return
+                    val fromUserId = payload["fromUserId"]?.jsonPrimitive?.contentOrNull ?: return
+                    val data = payload["data"] ?: return
+                    PlatformBridge.queueCallSignal(callId, fromUserId, data.toString())
+                }
                 "call.incoming" -> {
                     val call = convertJson.decodeFromJsonElement(Call.serializer(), payload)
                     if (call.id != activeCallId && call.startedBy != currentUserId() && _incomingCalls.value.none { it.id == call.id }) {
+                        PlatformBridge.clearCallSignals(call.id)
                         _incomingCalls.value = _incomingCalls.value + call
                         PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Конверт"}")
                     }
                 }
                 "call.ended", "call.declined" -> {
                     val call = convertJson.decodeFromJsonElement(Call.serializer(), payload)
+                    PlatformBridge.clearCallSignals(call.id)
                     _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
                     if (_incomingCalls.value.isEmpty()) {
                         PlatformBridge.stopRingtone()

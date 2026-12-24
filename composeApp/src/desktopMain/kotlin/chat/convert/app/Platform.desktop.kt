@@ -255,6 +255,10 @@ actual object PlatformBridge {
         // System tray balloons dismiss on their own; nothing persistent to clear here.
     }
 
+    actual fun queueCallSignal(callId: String, fromUserId: String, dataJson: String) {}
+    actual fun takeCallSignals(callId: String): String = "[]"
+    actual fun clearCallSignals(callId: String) {}
+
     actual fun setAutostart(enabled: Boolean): Boolean {
         val os = System.getProperty("os.name", "").lowercase()
         if (!os.contains("win")) return false

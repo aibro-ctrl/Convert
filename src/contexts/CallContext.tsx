@@ -237,6 +237,34 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [incomingKey, active?.call.id]);
 
+  // Reconcile the active call with the backend so a missed call.ended event can never leave
+  // the UI stuck on a finished call or hide new incoming calls.
+  useEffect(() => {
+    if (!user || !active) return;
+    const callId = active.call.id;
+    let cancelled = false;
+    const verify = async () => {
+      try {
+        const fresh = await callsAPI.get(callId);
+        if (cancelled) return;
+        if (fresh?.status === 'ended' || fresh?.status === 'declined') {
+          setIncoming((prev) => prev.filter((c) => c.id !== callId));
+          setActive((prev) => prev && prev.call.id === callId ? null : prev);
+          toast.info('Звонок завершён');
+        }
+      } catch (error: any) {
+        if (!cancelled && (error?.status === 404 || error?.status === 410)) {
+          setActive((prev) => prev && prev.call.id === callId ? null : prev);
+        }
+      }
+    };
+    const timer = window.setInterval(verify, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user?.id, active?.call.id]);
+
   const startCall = useCallback(async (conversationId: string, title: string, kind: 'audio' | 'video') => {
     if (activeRef.current) {
       toast.info('Вы уже в звонке');

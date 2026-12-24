@@ -928,6 +928,10 @@ export const callsAPI = {
     const data = (await request('/calls/history')) as { calls: BackendCall[] };
     return { calls: (data.calls || []).map(rewriteCall) };
   },
+  get: async (callId: string) => {
+    const data: any = await request(`/calls/${encodeURIComponent(callId)}`);
+    return rewriteCall(data.call || data);
+  },
   accept: async (callId: string) =>
     rewriteCallStart(await request(`/calls/${encodeURIComponent(callId)}/accept`, { method: 'POST' })),
   decline: (callId: string) => request(`/calls/${encodeURIComponent(callId)}/decline`, { method: 'POST' }),
