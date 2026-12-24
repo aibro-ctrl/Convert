@@ -20,6 +20,7 @@ object DevServer {
         val bindHost = System.getenv("DEV_SERVER_HOST")?.takeIf { it.isNotBlank() } ?: "0.0.0.0"
         val persistentDataDir = System.getenv("DEV_DATA_DIR")?.takeIf { it.isNotBlank() }
         // External PostgreSQL mode keeps the database alive across backend slot restarts (zero-downtime deploys).
+        val replicaMode = System.getenv("MESH_REPLICA_MODE")?.lowercase() in setOf("1", "true", "yes")
         val externalJdbcUrl = System.getenv("DEV_PG_JDBC_URL")?.takeIf { it.isNotBlank() }
         val postgres: EmbeddedPostgres?
         val jdbcUrl: String
@@ -47,14 +48,16 @@ object DevServer {
             dbUser = "postgres"
             dbPassword = ""
         }
-        val bootstrapConnection = if (postgres != null) postgres.postgresDatabase.connection else java.sql.DriverManager.getConnection(jdbcUrl, dbUser, dbPassword)
-        bootstrapConnection.use { c ->
-            c.createStatement().use { st ->
-                st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end \$\$")
-                st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; end \$\$")
-                st.execute("create schema if not exists auth")
-                st.execute("create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())")
-                st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
+        if (!replicaMode) {
+            val bootstrapConnection = if (postgres != null) postgres.postgresDatabase.connection else java.sql.DriverManager.getConnection(jdbcUrl, dbUser, dbPassword)
+            bootstrapConnection.use { c ->
+                c.createStatement().use { st ->
+                    st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if; end \$\$")
+                    st.execute("do \$\$ begin if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if; end \$\$")
+                    st.execute("create schema if not exists auth")
+                    st.execute("create table if not exists auth.users (id uuid primary key, email text, created_at timestamptz default now())")
+                    st.execute("""create or replace function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$""")
+                }
             }
         }
         val uploadDir = System.getenv("DEV_UPLOAD_DIR")?.takeIf { it.isNotBlank() }?.let {
@@ -78,9 +81,20 @@ object DevServer {
             livekitApiKey = System.getenv("LIVEKIT_API_KEY") ?: "devkey",
             livekitApiSecret = System.getenv("LIVEKIT_API_SECRET") ?: "dev-secret-change-me-at-least-32-characters",
             corsOrigins = (System.getenv("CORS_ORIGINS") ?: "http://localhost:3000,http://localhost:5173").split(',').map { it.trim() }.filter { it.isNotEmpty() },
-            migrateOnStart = true,
+            migrateOnStart = !replicaMode,
             webStaticDir = System.getenv("WEB_STATIC_DIR") ?: "",
             registerPowDifficulty = (System.getenv("REGISTER_POW_DIFFICULTY") ?: "4").toIntOrNull()?.coerceIn(0, 6) ?: 4,
+            meshReplicaMode = replicaMode,
+            meshFailoverTargets = (System.getenv("MESH_FAILOVER_TARGETS") ?: "").split(',')
+                .mapNotNull { raw ->
+                    val idx = raw.indexOf('=')
+                    if (idx <= 0) null else raw.substring(0, idx).trim() to raw.substring(idx + 1).trim().trimEnd('/')
+                }
+                .filter { it.first.isNotEmpty() && (it.second.startsWith("http://") || it.second.startsWith("https://")) }
+                .toMap(),
+            meshAllowlist = (System.getenv("MESH_ALLOWLIST") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            meshTrustAnchors = (System.getenv("MESH_TRUST_ANCHORS") ?: "").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
+            meshPublicDiscovery = System.getenv("MESH_PUBLIC_DISCOVERY")?.lowercase() !in setOf("0", "false", "no"),
             meshCapabilities = (System.getenv("MESH_CAPABILITIES") ?: "messaging,media,storage,federation,relay").split(',').map { it.trim() }.filter { it.isNotEmpty() },
             meshServices = (System.getenv("MESH_SERVICES") ?: "api,auth,realtime,storage,media,federation").split(',').map { it.trim() }.filter { it.isNotEmpty() },
             meshName = System.getenv("MESH_NAME") ?: "Convert Dev Node",
@@ -91,7 +105,7 @@ object DevServer {
         )
         val db = Db.connect(config)
         val auth: chat.convert.backend.auth.AuthGateway = if (System.getenv("DEV_PERSIST_AUTH")?.lowercase() in setOf("1", "true", "yes")) {
-            PersistentTestAuthGateway(db, System.getenv("DEV_SEED_USERS") ?: "")
+            PersistentTestAuthGateway(db, if (replicaMode) "" else (System.getenv("DEV_SEED_USERS") ?: ""), bootstrap = !replicaMode)
         } else {
             val fakeAuth = FakeAuthGateway()
             fakeAuth.onUserCreated = { id, email ->

@@ -16,11 +16,15 @@ import java.util.UUID
  * Passwords live only in this test database (never in production); tokens are in-memory so a
  * service restart requires signing in again, while accounts survive.
  */
-class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : AuthGateway {
+class PersistentTestAuthGateway(
+    private val db: Db,
+    seedUsers: String = "",
+    bootstrap: Boolean = true,
+) : AuthGateway {
     private val log = LoggerFactory.getLogger("TestAuth")
 
     init {
-        db.tx { c ->
+        if (bootstrap) db.tx { c ->
             c.exec("""create table if not exists local_test_auth_users (
                 id uuid primary key, email text not null unique, password text not null,
                 created_at timestamptz not null default now())""")
@@ -37,7 +41,7 @@ class PersistentTestAuthGateway(private val db: Db, seedUsers: String = "") : Au
                 used boolean not null default false,
                 created_at timestamptz not null default now())""")
         }
-        seedFromEnv(seedUsers)
+        if (seedUsers.isNotBlank()) seedFromEnv(seedUsers)
     }
 
     private fun seedFromEnv(raw: String) {

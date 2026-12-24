@@ -426,7 +426,9 @@ A home node can have a hot standby replica that serves the exact same node ident
 - Federation outbox delivery uses the same verified fallback for the destination home server, so
   cross-node envelopes keep flowing while the primary is unreachable.
 - A standby promotion (`scripts/hot-standby.sh promote ...`) promotes PostgreSQL
-  (`pg_ctl promote`) and restarts the standby backend with `MESH_REPLICA_MODE=false`. Only one side
-  may be writable at a time; use fencing/quorum for unattended automatic failover to avoid
-  split-brain. `scripts/hot-standby.sh setup ...` prepares PostgreSQL streaming replication,
-  uploads sync, identity/release copy and the standby systemd services.
+  (`pg_ctl promote`) and stops reverse uploads sync / the primary tunnel. The standby backend can
+  keep running and immediately serves writes over the promoted database (no slow JVM restart).
+  Only one side may be writable at a time; use fencing/quorum for unattended automatic failover to
+  avoid split-brain, and re-seed the old standby from the primary before returning to normal.
+  `scripts/hot-standby.sh setup ...` prepares PostgreSQL streaming replication, uploads sync,
+  identity/release copy and the standby systemd services.

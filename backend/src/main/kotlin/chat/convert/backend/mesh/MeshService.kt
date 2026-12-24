@@ -208,6 +208,7 @@ class MeshService(
     }
 
     private suspend fun refreshSelf() {
+        if (config.meshReplicaMode) return
         val now = Instant.now()
         val record = buildOwnRecord(now)
         val report = signedHealth(force = false)
@@ -216,7 +217,7 @@ class MeshService(
 
     private fun signSelf(record: ServerRecord, raw: HealthReport, now: Instant): HealthReport {
         val signed = identity.signHealth(raw.copy(serverId = identity.serverId, status = raw.status, updatedAt = now.toString()))
-        store.upsert(selfEntry(record, signed, now))
+        if (!config.meshReplicaMode) store.upsert(selfEntry(record, signed, now))
         return signed
     }
 

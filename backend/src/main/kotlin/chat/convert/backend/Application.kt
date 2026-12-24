@@ -92,7 +92,7 @@ class ConvertApp(
     private val mediaResolver: (String?) -> String? = { signer.resolve(it) }
     val users = UsersRepository(db, mediaResolver, config.superadminUsername)
     val registrationGuard = RegistrationGuard(config.registerPowDifficulty)
-    val totp = TotpService(db)
+    val totp = TotpService(db, ensureSchema = config.migrateOnStart)
     val qrLogin = QrLoginService(config.publicUrl)
     val messages = MessagesRepository(db, { bucket, path -> signer.url(bucket, path) }, mediaResolver)
     val conversations = ConversationsRepository(db, messages, mediaResolver)
@@ -268,8 +268,8 @@ fun Application.module(app: ConvertApp) {
     }
 
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    app.realtimeBus.start(meshScope) { targets, event -> app.hub.deliverRemote(targets, event) }
     if (!app.config.meshReplicaMode) {
+        app.realtimeBus.start(meshScope) { targets, event -> app.hub.deliverRemote(targets, event) }
         app.mesh?.start(meshScope)
         app.federation?.start(meshScope)
     }

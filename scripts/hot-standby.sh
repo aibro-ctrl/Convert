@@ -134,13 +134,13 @@ cat > /etc/systemd/system/convert-standby.service <<UNIT
 [Unit]
 Description=Convert backend hot standby
 After=network-online.target convert-pg-standby.service
-Requires=convert-pg-standby.service
+Wants=convert-pg-standby.service
 [Service]
 User=convert
 Group=convert
 WorkingDirectory=/opt/convert-test
 EnvironmentFile=/opt/convert-test/standby.env
-ExecStart=/usr/bin/java -Xms32m -Xmx160m -cp /opt/convert-test/standby-app/classes:/opt/convert-test/standby-app/lib/* chat.convert.backend.DevServer
+ExecStart=/usr/bin/java -XX:TieredStopAtLevel=1 -Xms32m -Xmx160m -cp /opt/convert-test/standby-app/classes:/opt/convert-test/standby-app/test-classes:/opt/convert-test/standby-app/lib/* chat.convert.backend.DevServer
 Restart=always
 RestartSec=2
 LimitNOFILE=4096
@@ -172,8 +172,8 @@ if [ \"\$R\" = t ]; then
   runuser -u convert -- /opt/convert-test/pgbin/bin/pg_ctl -D /opt/convert-test/var/pg-standby promote
   for i in \$(seq 1 30); do R=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true); [ \"\$R\" = f ] && break; sleep 1; done
 fi
-sed -i 's/^MESH_REPLICA_MODE=.*/MESH_REPLICA_MODE=false/' /opt/convert-test/standby.env
-systemctl restart convert-standby
+systemctl disable --now convert-uploads-sync.timer 2>/dev/null || true
+systemctl disable --now convert-standby-tunnel 2>/dev/null || true
 echo promoted; echo \"recovery=\$R\""
 }
 

@@ -16,11 +16,11 @@ import javax.crypto.spec.SecretKeySpec
  * RFC 6238 TOTP (SHA-1, 6 digits, 30 s) compatible with Google Authenticator, Aegis, 1Password, etc.
  * Secret provisioning is confirmed with a live code before login starts requiring it.
  */
-class TotpService(private val db: Db) {
+class TotpService(private val db: Db, ensureSchema: Boolean = true) {
     private val random = SecureRandom()
 
     init {
-        db.tx { c ->
+        if (ensureSchema) db.tx { c ->
             c.exec("""create table if not exists user_totp (
                 user_id uuid primary key,
                 secret text not null,
