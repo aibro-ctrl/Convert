@@ -950,7 +950,7 @@ class AppController(
     }
 
     /** Sends text or an already uploaded attachment. Returns true when the server accepted the message. */
-    fun sendMessage(content: String, replyToId: String? = null, attachmentIds: List<String> = emptyList(), type: String = "text", editingId: String? = null, onDone: () -> Unit = {}) {
+    fun sendMessage(content: String, replyToId: String? = null, attachmentIds: List<String> = emptyList(), type: String = "text", editingId: String? = null, onDone: () -> Unit = {}, onError: (String) -> Unit = {}) {
         val conv = _activeConversation.value ?: return
         val trimmed = content.trim()
         Validation.message(trimmed, attachmentIds.isNotEmpty())?.let { emitError(it); return }
@@ -967,7 +967,9 @@ class AppController(
                 upsertConversation(conv.copy(lastMessage = local, lastMessageAt = local.createdAt))
                 onDone()
             } catch (e: Exception) {
-                emitError(friendlyError(e))
+                val message = friendlyError(e)
+                emitError(message)
+                onError(message)
             }
         }
     }

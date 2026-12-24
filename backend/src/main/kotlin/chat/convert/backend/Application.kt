@@ -2041,6 +2041,7 @@ private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertAp
         app.users.findById(authUser.id, authUser.id)
     } ?: run { close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "profile missing")); return }
     val uid = UUID.fromString(profile.id)
+    val wasOnline = app.hub.isOnline(uid)
     val handle = app.hub.register(uid, this)
     app.users.touch(uid)
     try {
@@ -2048,6 +2049,11 @@ private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertAp
             put("userId", profile.id.toString())
             put("online", appJson.encodeToJsonElement(app.hub.onlineUserIds().map { it.toString() }))
         }, null, Instant.now().toString()))))
+        if (!wasOnline) {
+            app.hub.broadcastAll("presence", buildJsonObject {
+                put("userId", profile.id.toString()); put("online", true)
+            })
+        }
         for (frame in incoming) {
             if (frame !is Frame.Text) continue
             val obj = runCatching { appJson.parseToJsonElement(frame.readText()).jsonObject }.getOrNull() ?: continue
@@ -2078,7 +2084,9 @@ private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertAp
     } finally {
         app.hub.unregister(uid, handle)
         runCatching { app.users.touch(uid) }
-        runCatching { app.hub.broadcastAll("presence", buildJsonObject { put("userId", profile.id.toString()); put("online", false) }) }
+        if (!app.hub.isOnline(uid)) {
+            runCatching { app.hub.broadcastAll("presence", buildJsonObject { put("userId", profile.id.toString()); put("online", false) }) }
+        }
     }
 }
 

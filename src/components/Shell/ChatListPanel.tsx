@@ -8,6 +8,8 @@ import { IconArchive, IconBellOff, IconCheckCheck, IconInbox, IconStar, IconMess
 import { MoreHorizontal, Pin, Plus, Search as SearchIcon, Trash2, Reply, Check } from '../ui/icons';
 import { previewOf } from '../../utils/messagePreview';
 import { decryptMessageContent } from '../../utils/messageEncryption';
+import { isUserOnline } from '../../utils/presence';
+import { usePresenceVersion } from '../../hooks/usePresence';
 
 type FilterKey = 'all' | 'direct' | 'groups' | 'channels' | 'favorites' | 'archive';
 
@@ -58,6 +60,7 @@ export function ChatListPanel({
 }: ChatListPanelProps) {
   const { user } = useAuth();
   const { prefs, reduceMotion } = useUiPreferences();
+  usePresenceVersion();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; room: Room } | null>(null);
@@ -417,7 +420,7 @@ export function ChatListPanel({
           src={room.avatar_url}
           seed={seed}
           group={isGroup || isPublic || room.is_favorites}
-          online={room.type === 'dm' && prefs.showOnlineStatus && room.other_user_online}
+          online={room.type === 'dm' && prefs.showOnlineStatus && isUserOnline(room.other_user_id || room.other_user?.id, Boolean(room.other_user_online))}
         />
         <div className="cv-chat-item__body">
           <div className="cv-chat-item__top">
@@ -804,7 +807,7 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
               const picked = selected.some((s) => s.id === hit.id);
               return (
                 <div key={hit.id} className="cv-chat-item" style={{ cursor: 'pointer' }} onClick={() => mode === 'direct' ? !creating && startDirect(hit) : setSelected(picked ? selected.filter((s) => s.id !== hit.id) : [...selected, hit])}>
-                  <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} online={hit.status === 'online'} />
+                  <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} size="sm" seed={hit.id} online={isUserOnline(hit.id, hit.status === 'online')} />
                   <div className="cv-chat-item__body">
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{hit.display_name || hit.username}</span></div>
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{hit.username} · {serverLabel(hit)}{hit.status_text ? ` · ${hit.status_text}` : ''}</span></div>

@@ -1,4 +1,5 @@
 import { authStorage, getRealtimeWsUrl } from './api';
+import { applyPresenceEvent, resetPresence } from './presence';
 
 let socket: WebSocket | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -16,6 +17,7 @@ export function stopRealtime(): void {
   if (timer) { clearTimeout(timer); timer = null; }
   try { socket?.close(); } catch { /* ignore */ }
   socket = null;
+  resetPresence();
 }
 
 function connect(): void {
@@ -36,7 +38,9 @@ function connect(): void {
     ws.onmessage = (event) => {
       try {
         const data = JSON.parse(String(event.data));
-        if (!data || data.type === 'hello' || data.type === 'pong') return;
+        if (!data || data.type === 'pong') return;
+        if (data.type === 'hello' || data.type === 'presence') applyPresenceEvent(data);
+        if (data.type === 'hello') return;
         window.dispatchEvent(new CustomEvent('convert:realtime', { detail: data }));
       } catch { /* ignore malformed frames */ }
     };

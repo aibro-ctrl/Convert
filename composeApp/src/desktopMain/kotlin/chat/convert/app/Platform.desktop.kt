@@ -368,3 +368,8 @@ actual fun PlatformVideoNote(url: String, modifier: Modifier) {
 actual fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit {
     return { onResult(null) }
 }
+
+@androidx.compose.runtime.Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
+    // Desktop windows use the on-screen back button; there is no system back gesture to intercept.
+}

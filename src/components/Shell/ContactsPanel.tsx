@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Room, User, dmAPI, roomsAPI, usersAPI } from '../../utils/api';
 import { toast } from '../ui/sonner';
 import { CvAvatar, highlightParts } from './ui';
+import { isUserOnline } from '../../utils/presence';
+import { usePresenceVersion } from '../../hooks/usePresence';
 import { Search as SearchIcon, UserPlus, UserMinus, Check, X as XIcon, MessageCircle } from '../ui/icons';
 
 type FriendWithKey = User & { requestKey?: string };
@@ -13,6 +15,7 @@ export function ContactsPanel({
   onOpenRoom: (room: Room) => void;
   onOpenUser: (userId: string) => void;
 }) {
+  usePresenceVersion();
   const [friends, setFriends] = useState<FriendWithKey[]>([]);
   const [requests, setRequests] = useState<FriendWithKey[]>([]);
   const [loading, setLoading] = useState(true);
@@ -175,7 +178,7 @@ export function ContactsPanel({
               return (
                 <div key={hit.id} className="cv-chat-item" style={{ cursor: 'default' }}>
                   <button type="button" onClick={() => onOpenUser(hit.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} aria-label={`Открыть профиль ${hit.username}`}>
-                    <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} seed={hit.id} size="sm" online={hit.status === 'online'} />
+                    <CvAvatar name={hit.display_name || hit.username} src={hit.avatar_url} seed={hit.id} size="sm" online={isUserOnline(hit.id, hit.status === 'online')} />
                   </button>
                   <div className="cv-chat-item__body" style={{ cursor: 'pointer' }} onClick={() => onOpenUser(hit.id)}>
                     <div className="cv-chat-item__top"><span className="cv-chat-item__name">{highlightParts(hit.display_name || hit.username, query)}</span></div>
@@ -229,12 +232,12 @@ export function ContactsPanel({
               filteredFriends.map((friend) => (
                 <div key={friend.id} className="cv-chat-item" style={{ cursor: 'default' }}>
                   <button type="button" onClick={() => onOpenUser(friend.id)} style={{ border: 0, background: 'transparent', padding: 0, cursor: 'pointer' }} aria-label={`Открыть профиль ${friend.username}`}>
-                    <CvAvatar name={friend.display_name || friend.username} src={friend.avatar_url} seed={friend.id} online={friend.status === 'online'} />
+                    <CvAvatar name={friend.display_name || friend.username} src={friend.avatar_url} seed={friend.id} online={isUserOnline(friend.id, friend.status === 'online')} />
                   </button>
                   <div className="cv-chat-item__body" style={{ cursor: 'pointer' }} onClick={() => onOpenUser(friend.id)}>
                     <div className="cv-chat-item__top">
                       <span className="cv-chat-item__name">{friend.display_name || friend.username}</span>
-                      {friend.status === 'online' && <span className="cv-online-dot" title="В сети" />}
+                      {isUserOnline(friend.id, friend.status === 'online') && <span className="cv-online-dot" title="В сети" />}
                     </div>
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{friend.username}{friend.status_text ? ` · ${friend.status_text}` : ''}</span></div>
                   </div>

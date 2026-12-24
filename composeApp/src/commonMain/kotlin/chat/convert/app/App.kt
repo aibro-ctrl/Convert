@@ -725,6 +725,9 @@ private fun MainScreen(controller: AppController, user: User) {
     val snackbar = remember { SnackbarHostState() }
     var tab by remember { mutableStateOf(MainTab.Chats) }
     val unread = conversations.sumOf { it.unreadCount }
+    PlatformBackHandler(enabled = active != null || tab != MainTab.Chats) {
+        if (active != null) controller.closeConversation() else tab = MainTab.Chats
+    }
     LaunchedEffect(controller) {
         controller.events.collectLatest { event ->
             snackbar.showSnackbar(
@@ -1730,10 +1733,14 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                                         text = ""
                                         if (editMessage != null) {
                                             editing = null
-                                            controller.sendMessage(currentText, editingId = editMessage.id)
+                                            controller.sendMessage(currentText, editingId = editMessage.id, onError = {
+                                                if (text.isBlank()) text = currentText
+                                            })
                                         } else {
                                             replyTo = null
-                                            controller.sendMessage(currentText, replyToId = replyMessage?.id)
+                                            controller.sendMessage(currentText, replyToId = replyMessage?.id, onError = {
+                                                if (text.isBlank()) text = currentText
+                                            })
                                         }
                                     },
                                 contentAlignment = Alignment.Center,

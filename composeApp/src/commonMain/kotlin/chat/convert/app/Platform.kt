@@ -94,3 +94,7 @@ expect fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit
 /** Renders a round video message. Android plays it inline with VideoView; desktop shows a compact placeholder. */
 @Composable
 expect fun PlatformVideoNote(url: String, modifier: Modifier)
+
+/** Intercepts the system back gesture/button on Android; no-op on desktop. */
+@androidx.compose.runtime.Composable
+expect fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit)

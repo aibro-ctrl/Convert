@@ -7,6 +7,8 @@ import { useAchievements } from '../../contexts/AchievementsContext';
 import { encryptMessageContent, decryptMessageContent } from '../../utils/messageEncryption';
 import { MessageBubble } from './MessageBubble';
 import { sendRealtimeFrame } from '../../utils/realtime';
+import { isUserOnline } from '../../utils/presence';
+import { usePresenceVersion } from '../../hooks/usePresence';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
@@ -41,6 +43,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
   const { startCall } = useCalls();
+  usePresenceVersion();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
@@ -812,6 +815,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const chatTitle = room.type === 'dm' && dmOtherUser
     ? ((dmOtherUser as any).display_name || dmOtherUser.username)
     : (currentRoom.name || room.name);
+  const dmOtherId = dmOtherUser?.id || room.other_user_id;
+  const dmOnline = room.type === 'dm' && isUserOnline(dmOtherId, Boolean(dmOtherUser && (dmOtherUser as any).status === 'online'));
   const typingNames = Object.values(typingUsers).map((entry) => entry.name);
   const typingLabel = typingNames.length === 0
     ? ''
@@ -846,7 +851,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             src={room.type === 'dm' ? dmOtherUser?.avatar_url : currentRoom.avatar_url}
             seed={room.type === 'dm' ? (dmOtherUser?.id || room.id) : room.id}
             group={room.type !== 'dm'}
-            online={room.type === 'dm' && Boolean(dmOtherUser && (dmOtherUser as any).status === 'online')}
+            online={dmOnline}
           />
           <span className="cv-chat__identity-text">
             <h2 className="flex items-center gap-2 text-lg font-semibold tracking-tight">
@@ -855,13 +860,13 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                 <Badge variant="default" className="flex items-center gap-1 text-xs"><AtSign className="w-3 h-3" />{unreadMentions}</Badge>
               )}
             </h2>
-            <span className={`cv-chat__sub ${typingLabel ? 'is-online' : room.type === 'dm' && dmOtherUser && (dmOtherUser as any).status === 'online' ? 'is-online' : ''}`}>
+            <span className={`cv-chat__sub ${typingLabel || (room.type === 'dm' && dmOnline) ? 'is-online' : ''}`}>
               {typingLabel ? (
                 <span>{typingLabel}</span>
               ) : room.type === 'dm' ? (
                 <>
-                  {dmOtherUser && (dmOtherUser as any).status === 'online' && <span className="cv-online-dot" />}
-                  {dmOtherUser ? formatLastSeen((dmOtherUser as any).last_activity || (dmOtherUser as any).last_seen_at, (dmOtherUser as any).status === 'online') : 'Личные сообщения'}
+                  {dmOnline && <span className="cv-online-dot" />}
+                  {dmOtherUser ? formatLastSeen((dmOtherUser as any).last_activity || (dmOtherUser as any).last_seen_at, dmOnline) : (dmOnline ? 'в сети' : 'Личные сообщения')}
                 </>
               ) : (
                 <button

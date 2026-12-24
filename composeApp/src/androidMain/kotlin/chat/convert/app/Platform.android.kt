@@ -632,3 +632,8 @@ actual fun PlatformVideoNote(url: String, modifier: Modifier) {
         }
     }
 }
+
+@androidx.compose.runtime.Composable
+actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
+    androidx.activity.compose.BackHandler(enabled = enabled, onBack = onBack)
+}
