@@ -15,6 +15,7 @@ import {
 import { User as UserIcon, Mail, LogOut, Trash2, Check, Bell as IconBell } from '../ui/icons';
 import { formatBytes } from '../../contexts/UiPreferencesContext';
 import { AchievementsPanel } from '../Profile/AchievementsPanel';
+import { useAchievements } from '../../contexts/AchievementsContext';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
@@ -754,6 +755,9 @@ function AppearanceSection({
   backdrop: string; setBackdrop: (b: any) => void;
   prefs: UiPreferences; update: <K extends keyof UiPreferences>(k: K, v: UiPreferences[K]) => void; reset: () => void;
 }) {
+  const { tracker } = useAchievements();
+  const chooseTheme = (next: any) => { setTheme(next); void tracker?.checkCustomTheme(); };
+  const chooseBackdrop = (next: any) => { setBackdrop(next); void tracker?.checkCustomTheme(); };
   const themeIcon = (value: string) => value === 'light' ? <IconSun /> : value === 'dark' ? <IconMoon /> : <IconMonitor />;
   return (
     <>
@@ -762,7 +766,7 @@ function AppearanceSection({
         <div className="cv-card__header">Тема · сейчас {resolvedTheme === 'dark' ? 'тёмная' : 'светлая'}</div>
         <div className="cv-choice-grid">
           {themes.map((option) => (
-            <button key={option.value} type="button" className={`cv-choice ${theme === option.value ? 'is-active' : ''}`} onClick={() => setTheme(option.value)} aria-pressed={theme === option.value}>
+            <button key={option.value} type="button" className={`cv-choice ${theme === option.value ? 'is-active' : ''}`} onClick={() => chooseTheme(option.value)} aria-pressed={theme === option.value}>
               {theme === option.value && <Check className="cv-choice__check" />}
               <span className={`cv-swatch cv-swatch--${option.value}`} />
               <span className="cv-choice__label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{themeIcon(option.value)}{option.label}</span>
@@ -780,7 +784,7 @@ function AppearanceSection({
               type="button"
               className={`cv-backdrop-card ${backdrop === option.value ? 'is-active' : ''}`}
               aria-pressed={backdrop === option.value}
-              onClick={() => setBackdrop(option.value)}
+              onClick={() => chooseBackdrop(option.value)}
             >
               <span className="cv-backdrop-card__preview" data-backdrop={option.value} />
               {backdrop === option.value && <span className="cv-backdrop-card__check"><Check className="w-3.5 h-3.5" /></span>}

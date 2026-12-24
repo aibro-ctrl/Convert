@@ -174,28 +174,226 @@ class AchievementsRepository(private val db: Db) {
         }.associateBy { it.achievementId }
     }
 
+    /**
+     * Recomputes data-driven achievements from the database (messages, reactions, favorites, pins, groups,
+     * friends, reads, streak, etc.) and persists max progress / unlock timestamps. Text-only or client-detected
+     * achievements (beacon, perfect_taste, paradox, new_year_miracle) are left to /unlock and /progress.
+     */
+    fun sync(userId: UUID, touchActivity: Boolean = true): Map<String, chat.convert.backend.api.AchievementDto> {
+        val streak = if (touchActivity) runCatching { activity(userId).currentStreak }.getOrDefault(0) else 0
+        val metrics = db.readOnly { c ->
+            val m = mutableMapOf<String, Int>()
+
+            val msg = c.queryOne(
+                """select
+                     count(*) as total_all,
+                     count(*) filter (where deleted_at is null) as total,
+                     count(*) filter (where deleted_at is null and type = 'voice') as voice,
+                     count(*) filter (where deleted_at is null and type = 'image') as images,
+                     count(*) filter (where deleted_at is null and type = 'file') as files,
+                     count(distinct reply_to_id) filter (where deleted_at is null and reply_to_id is not null) as replies,
+                     count(*) filter (where deleted_at is not null and deleted_at <= created_at + interval '2 seconds') as quick_deleted,
+                     count(*) filter (where deleted_at is null and extract(hour from created_at) >= 2 and extract(hour from created_at) < 5) as night,
+                     count(distinct conversation_id) filter (where deleted_at is null) as convs
+                   from messages where sender_id = ?""",
+                userId,
+            ) {
+                listOf(
+                    it.getInt("total_all") to "total_all",
+                    it.getInt("total") to "total",
+                    it.getInt("voice") to "voice",
+                    it.getInt("images") to "images",
+                    it.getInt("files") to "files",
+                    it.getInt("replies") to "replies",
+                    it.getInt("quick_deleted") to "quick_deleted",
+                    it.getInt("night") to "night",
+                    it.getInt("convs") to "convs",
+                )
+            }.orEmpty().forEach { (v, k) -> m[k] = v }
+
+            val ninja = c.queryOne(
+                """select count(*) as cnt from messages m
+                   where m.sender_id = ? and m.deleted_at is not null
+                     and not exists (select 1 from message_reads r where r.message_id = m.id and r.user_id is distinct from ?)
+                     and not exists (select 1 from message_reactions rr where rr.message_id = m.id)""",
+                userId, userId,
+            ) { it.getInt("cnt") } ?: 0
+            if (ninja > 0) m["ninja"] = 1
+
+            val old = c.queryOne(
+                """select count(*) as cnt from messages m
+                   join conversation_members cm on cm.conversation_id = m.conversation_id and cm.user_id = ? and cm.left_at is null
+                   where m.created_at < now() - interval '1 year' and m.deleted_at is null""",
+                userId,
+            ) { it.getInt("cnt") } ?: 0
+            if (old > 0) m["nostalgia"] = 1
+
+            val speed = c.queryOne(
+                """select coalesce(max(cnt), 0) as cnt from (
+                     select count(*) over (order by created_at range between interval '15 seconds' preceding and current row) as cnt
+                     from (select created_at from messages where sender_id = ? and deleted_at is null order by created_at desc limit 200) recent
+                   ) t""",
+                userId,
+            ) { it.getInt("cnt") } ?: 0
+            m["speed"] = speed
+
+            val readGroup = c.queryOne(
+                """select count(*) as cnt from message_reads r
+                   join messages m on m.id = r.message_id
+                   join conversations c on c.id = m.conversation_id
+                   where r.user_id = ? and m.sender_id is distinct from ? and m.deleted_at is null and c.type = 'group'""",
+                userId, userId,
+            ) { it.getInt("cnt") } ?: 0
+            m["read_group"] = readGroup
+
+            val conv = c.queryOne(
+                """select
+                     (select count(*) from conversations where created_by = ? and type = 'group' and deleted_at is null) as groups_created,
+                     (select count(distinct cm.user_id) from conversation_members cm join conversations c on c.id = cm.conversation_id
+                        where c.created_by = ? and c.type = 'group' and c.deleted_at is null and cm.user_id <> ? and cm.left_at is null) as invited,
+                     (select count(*) from pinned_messages where pinned_by = ?) as pins,
+                     (select count(*) from notifications where actor_id = ? and type = 'room_invite') as rescues""",
+                userId, userId, userId, userId, userId,
+            ) {
+                listOf(
+                    it.getInt("groups_created") to "groups_created",
+                    it.getInt("invited") to "invited",
+                    it.getInt("pins") to "pins",
+                    it.getInt("rescues") to "rescues",
+                )
+            }.orEmpty().forEach { (v, k) -> m[k] = v }
+
+            val favorites = c.queryOne(
+                """select count(*) as cnt from messages m
+                   join conversation_members cm on cm.conversation_id = m.conversation_id and cm.user_id = ? and cm.is_favorites
+                   where m.sender_id = ? and m.deleted_at is null""",
+                userId, userId,
+            ) { it.getInt("cnt") } ?: 0
+            m["favorites"] = favorites
+
+            val react = c.queryOne(
+                """select
+                     (select count(distinct emoji) from message_reactions where user_id = ?) as distinct_emojis,
+                     (select coalesce(max(cnt), 0) from (
+                        select count(*) cnt from message_reactions mr join messages m on m.id = mr.message_id
+                        where m.sender_id = ? and m.deleted_at is null group by mr.message_id
+                     ) t) as max_received,
+                     (select coalesce(max(cnt), 0) from (
+                        select count(*) cnt from message_reactions mr join messages m on m.id = mr.message_id
+                        where mr.user_id = ? group by m.conversation_id
+                     ) t) as max_given_room""",
+                userId, userId, userId,
+            ) {
+                listOf(
+                    it.getInt("distinct_emojis") to "distinct_emojis",
+                    it.getInt("max_received") to "max_received",
+                    it.getInt("max_given_room") to "max_given_room",
+                )
+            }.orEmpty().forEach { (v, k) -> m[k] = v }
+
+            val videos = c.queryOne(
+                """select coalesce(max(cnt), 0) as cnt from (
+                     select count(*) cnt from messages
+                     where sender_id = ? and deleted_at is null and type in ('video', 'video_note')
+                     group by conversation_id
+                   ) t""",
+                userId,
+            ) { it.getInt("cnt") } ?: 0
+            m["max_video_circle"] = videos
+
+            val friends = c.queryOne(
+                """select
+                     (select count(*) from (
+                        select addressee_id as fid from friendships where requester_id = ? and status = 'accepted'
+                        union
+                        select requester_id as fid from friendships where addressee_id = ? and status = 'accepted'
+                     ) local_friends) as local_count,
+                     (select count(*) from federated_friendships where owner_user_id = ? and status = 'accepted') as remote_count""",
+                userId, userId, userId,
+            ) { it.getInt("local_count") to it.getInt("remote_count") } ?: (0 to 0)
+            m["friends"] = friends.first + friends.second
+            if (touchActivity) m["streak"] = streak
+            m
+        }
+
+        val computed = mapOf(
+            "first_message" to ((if ((metrics["total_all"] ?: 0) > 0) 1 else 0)),
+            "voice_master" to (metrics["voice"] ?: 0),
+            "reaction_brain" to (metrics["distinct_emojis"] ?: 0),
+            "soul_of_party" to (metrics["groups_created"] ?: 0),
+            "magnet" to (metrics["invited"] ?: 0),
+            "popular_person" to (metrics["max_received"] ?: 0),
+            "rescuer" to (metrics["rescues"] ?: 0),
+            "silent_listener" to (metrics["read_group"] ?: 0),
+            "initiator" to (metrics["convs"] ?: 0),
+            "chatterbox" to (metrics["total"] ?: 0),
+            "night_owl" to (if ((metrics["night"] ?: 0) > 0) 1 else 0),
+            "speed_shooter" to (metrics["speed"] ?: 0),
+            "quote_king" to (metrics["replies"] ?: 0),
+            "history_keeper" to (metrics["pins"] ?: 0),
+            "photographer" to (metrics["images"] ?: 0),
+            "reactor" to (metrics["max_given_room"] ?: 0),
+            "documentalist" to (metrics["files"] ?: 0),
+            "collector" to (metrics["favorites"] ?: 0),
+            "self_director" to (metrics["max_video_circle"] ?: 0),
+            "oops_all" to (if ((metrics["quick_deleted"] ?: 0) > 0) 1 else 0),
+            "chips_pretzel" to (metrics["friends"] ?: 0),
+            "ninja" to (metrics["ninja"] ?: 0),
+            "nostalgia" to (metrics["nostalgia"] ?: 0),
+            "striker" to (metrics["streak"] ?: 0),
+        )
+
+        db.tx { c ->
+            computed.forEach { (id, raw) ->
+                val max = MAX_PROGRESS[id] ?: return@forEach
+                val value = raw.coerceIn(0, max)
+                val row = c.queryOne(
+                    """insert into user_achievements (user_id, achievement_id, progress, unlocked_at)
+                       values (?, ?, ?, case when ? >= ? then now() else null end)
+                       on conflict (user_id, achievement_id) do update set
+                         progress = greatest(user_achievements.progress, excluded.progress),
+                         unlocked_at = case
+                           when user_achievements.unlocked_at is not null then user_achievements.unlocked_at
+                           when greatest(user_achievements.progress, excluded.progress) >= ? then now()
+                           else null
+                         end
+                       returning achievement_id, progress, unlocked_at""",
+                    userId, id, value, value, max, max,
+                ) { Triple(it.getString("achievement_id"), it.getInt("progress"), it.instantOrNull("unlocked_at")) }
+                row
+            }
+        }
+        return get(userId)
+    }
+
     fun progress(userId: UUID, achievementId: String, increment: Int): chat.convert.backend.api.AchievementDto {
         validateId(achievementId)
+        val max = MAX_PROGRESS[achievementId] ?: 1
         val inc = increment.coerceIn(1, 1000)
         return db.tx { c ->
             val row = c.queryOne(
-                """insert into user_achievements (user_id, achievement_id, progress) values (?, ?, ?)
-                   on conflict (user_id, achievement_id) do update set progress = user_achievements.progress + excluded.progress
+                """insert into user_achievements (user_id, achievement_id, progress, unlocked_at) values (?, ?, least(?, ?), case when ? >= ? then now() else null end)
+                   on conflict (user_id, achievement_id) do update set
+                     progress = least(?, greatest(user_achievements.progress, 0) + excluded.progress),
+                     unlocked_at = coalesce(user_achievements.unlocked_at, case when least(?, greatest(user_achievements.progress, 0) + excluded.progress) >= ? then now() else null end)
                    returning achievement_id, progress, unlocked_at""",
-                userId, achievementId, inc,
+                userId, achievementId, inc, max, inc, max, max, max, max,
             ) { Triple(it.getString("achievement_id"), it.getInt("progress"), it.instantOrNull("unlocked_at")) }!!
-            chat.convert.backend.api.AchievementDto(row.first, row.second.coerceAtMost(1_000_000), row.third != null, row.third?.toString())
+            chat.convert.backend.api.AchievementDto(row.first, row.second, row.third != null, row.third?.toString())
         }
     }
 
     fun unlock(userId: UUID, achievementId: String): chat.convert.backend.api.AchievementDto {
         validateId(achievementId)
+        val max = MAX_PROGRESS[achievementId] ?: 1
         return db.tx { c ->
             val row = c.queryOne(
-                """insert into user_achievements (user_id, achievement_id, progress, unlocked_at) values (?, ?, 1, now())
-                   on conflict (user_id, achievement_id) do update set unlocked_at = coalesce(user_achievements.unlocked_at, now())
+                """insert into user_achievements (user_id, achievement_id, progress, unlocked_at) values (?, ?, ?, now())
+                   on conflict (user_id, achievement_id) do update set
+                     progress = greatest(user_achievements.progress, excluded.progress),
+                     unlocked_at = coalesce(user_achievements.unlocked_at, now())
                    returning achievement_id, progress, unlocked_at""",
-                userId, achievementId,
+                userId, achievementId, max,
             ) { Triple(it.getString("achievement_id"), it.getInt("progress"), it.instantOrNull("unlocked_at")) }!!
             chat.convert.backend.api.AchievementDto(row.first, row.second, true, row.third?.toString())
         }
@@ -206,7 +404,7 @@ class AchievementsRepository(private val db: Db) {
             """select
                  count(*) filter (where m.deleted_at is null) as total,
                  count(*) filter (where m.type = 'voice' and m.deleted_at is null) as voice,
-                 count(*) filter (where m.type = 'video' and m.deleted_at is null) as video,
+                 count(*) filter (where m.type in ('video', 'video_note') and m.deleted_at is null) as video,
                  count(*) filter (where m.type = 'image' and m.deleted_at is null) as images,
                  count(*) filter (where m.type = 'file' and m.deleted_at is null) as files,
                  count(*) filter (where m.reply_to_id is not null and m.deleted_at is null) as replies
@@ -249,12 +447,36 @@ class AchievementsRepository(private val db: Db) {
     }
 
     companion object {
-        val VALID_IDS: Set<String> = setOf(
-            "first_message", "voice_master", "reaction_brain", "soul_of_party", "magnet", "popular_person",
-            "rescuer", "silent_listener", "initiator", "chatterbox", "night_owl", "speed_shooter",
-            "quote_king", "history_keeper", "photographer", "reactor", "documentalist", "collector",
-            "self_director", "oops_all", "paradox", "chips_pretzel", "ninja", "nostalgia", "beacon",
-            "perfect_taste", "striker", "new_year_miracle",
+        val MAX_PROGRESS: Map<String, Int> = linkedMapOf(
+            "first_message" to 1,
+            "voice_master" to 250,
+            "reaction_brain" to 10,
+            "soul_of_party" to 1,
+            "magnet" to 10,
+            "popular_person" to 20,
+            "rescuer" to 1,
+            "silent_listener" to 1000,
+            "initiator" to 10,
+            "chatterbox" to 10000,
+            "night_owl" to 1,
+            "speed_shooter" to 10,
+            "quote_king" to 300,
+            "history_keeper" to 20,
+            "photographer" to 500,
+            "reactor" to 500,
+            "documentalist" to 200,
+            "collector" to 100,
+            "self_director" to 50,
+            "oops_all" to 1,
+            "paradox" to 1,
+            "chips_pretzel" to 50,
+            "ninja" to 1,
+            "nostalgia" to 1,
+            "beacon" to 1,
+            "perfect_taste" to 1,
+            "striker" to 30,
+            "new_year_miracle" to 1,
         )
+        val VALID_IDS: Set<String> = MAX_PROGRESS.keys
     }
 }

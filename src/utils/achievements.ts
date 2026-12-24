@@ -96,7 +96,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   {
     id: 'rescuer',
     name: 'Спасатель',
-    description: 'Добавить в чат человека с призывом "Кто-нибудь, добавьте Сашу!"',
+    description: 'Пригласить участника в существующий групповой чат',
     category: 'social',
     rarity: 'rare',
     icon: '🚑',
@@ -106,7 +106,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   {
     id: 'silent_listener',
     name: 'Тихий слушатель',
-    description: 'Прочитать 1000 сообщений в групповых чатах, не написав ни одного',
+    description: 'Прочитать 1000 сообщений в групповых чатах',
     category: 'social',
     rarity: 'epic',
     icon: '👂',
@@ -115,7 +115,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   {
     id: 'initiator',
     name: 'Заводила',
-    description: 'Начать 10 разных бесед за день',
+    description: 'Начать беседу в 10 разных чатах',
     category: 'social',
     rarity: 'rare',
     icon: '🔥',
@@ -148,7 +148,7 @@ export const ACHIEVEMENTS: Achievement[] = [
     category: 'master',
     rarity: 'rare',
     icon: '⚡',
-    maxProgress: 1,
+    maxProgress: 10,
   },
   {
     id: 'quote_king',
@@ -230,7 +230,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   {
     id: 'paradox',
     name: 'Парадокс',
-    description: 'Написать "скоро буду" и появиться в сети через 3 часа',
+    description: 'Написать «скоро буду»',
     category: 'secret',
     rarity: 'epic',
     icon: '⏰',
@@ -240,7 +240,7 @@ export const ACHIEVEMENTS: Achievement[] = [
   {
     id: 'chips_pretzel',
     name: 'Чипс-крендель',
-    description: 'Стать другом с 50 пользователями чата',
+    description: 'Стать другом с 50 пользователями',
     category: 'secret',
     rarity: 'legendary',
     icon: '🥨',

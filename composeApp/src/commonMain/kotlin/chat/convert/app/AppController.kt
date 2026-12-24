@@ -31,6 +31,8 @@ import chat.convert.shared.validation.Validation
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import io.ktor.client.call.body
@@ -989,6 +991,8 @@ class AppController(
                 val local = decryptMessageLocal(result)
                 if (editingId == null) upsertMessage(local) else replaceMessage(local)
                 upsertConversation(conv.copy(lastMessage = local, lastMessageAt = local.createdAt))
+                if (editingId == null) reportClientAchievements(trimmed, type)
+                refreshAchievements()
                 onDone()
             } catch (e: Exception) {
                 val message = friendlyError(e)
@@ -1036,6 +1040,7 @@ class AppController(
                 }
                 upsertMessage(message)
                 upsertConversation(conv.copy(lastMessage = message, lastMessageAt = message.createdAt))
+                refreshAchievements()
                 onDone()
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -1052,6 +1057,7 @@ class AppController(
                 val wire = encryptForConversation(fav, plain.content, type)
                 api.sendMessage(fav.id, randomUuid(), wire, type)
                 emitInfo("Сообщение добавлено в избранное")
+                refreshAchievements()
                 refreshConversations(silent = true)
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -1080,6 +1086,7 @@ class AppController(
                 }
                 if (sent > 0) {
                     emitInfo("Переслано в ${if (sent == 1) "1 чат" else "$sent чатов"}")
+                    refreshAchievements()
                     refreshConversations(silent = true)
                 }
                 onDone(sent)
@@ -1096,6 +1103,7 @@ class AppController(
                 api.deleteMessage(messageId)
                 _messages.value = _messages.value.filterNot { it.id == messageId }
                 cache.removeMessage(messageId)
+                refreshAchievements()
             } catch (e: Exception) {
                 emitError(friendlyError(e))
             }
@@ -1112,6 +1120,7 @@ class AppController(
                 if (mine) users.remove(currentUserId() ?: "") else users.add(currentUserId() ?: "")
                 if (users.isEmpty()) updatedReactions.remove(emoji) else updatedReactions[emoji] = users
                 replaceMessage(message.copy(reactions = updatedReactions))
+                refreshAchievements()
             } catch (e: Exception) {
                 emitError(friendlyError(e))
             }
@@ -1332,6 +1341,7 @@ class AppController(
             runCatching { api.acceptFriendRequest(actor) }.onSuccess {
                 markNotificationRead(notification.id)
                 emitInfo("Заявка в друзья принята")
+                refreshAchievements()
             }.onFailure { emitError(friendlyError(it)) }
         }
     }
@@ -1400,7 +1410,7 @@ class AppController(
     }
 
     fun acceptFriendRequestFrom(userId: String, onDone: () -> Unit = {}) {
-        scope.launch { runCatching { api.acceptFriendRequest(userId) }.onSuccess { emitInfo("Заявка принята"); onDone() }.onFailure { emitError(friendlyError(it)) } }
+        scope.launch { runCatching { api.acceptFriendRequest(userId) }.onSuccess { emitInfo("Заявка принята"); refreshAchievements(); onDone() }.onFailure { emitError(friendlyError(it)) } }
     }
 
     fun rejectFriendRequestFrom(userId: String, onDone: () -> Unit = {}) {
@@ -1462,9 +1472,32 @@ class AppController(
         }
     }
     fun setSetting(transform: (AppSettings) -> AppSettings) {
-        val next = transform(_settings.value)
+        val previous = _settings.value
+        val next = transform(previous)
         _settings.value = next
         runCatching { meshStorage.put("app_settings", convertJson.encodeToString(next)) }
+        if (next.themeBackdrop != previous.themeBackdrop) {
+            scope.launch {
+                runCatching { api.unlockAchievement("perfect_taste") }
+                refreshAchievements()
+            }
+        }
+    }
+
+    /** Reports achievements that depend on plaintext only available on the client (E2EE). */
+    private fun reportClientAchievements(content: String, type: String) {
+        val text = content.trim()
+        if (text.contains("@")) {
+            val mentions = Regex("@[A-Za-z0-9_.-]{2,32}").findAll(text).map { it.value.lowercase() }.toSet().size
+            if (mentions >= 5) scope.launch { runCatching { api.unlockAchievement("beacon") } }
+        }
+        if (text.contains("скоро буду", ignoreCase = true) || text.contains("скоро приду", ignoreCase = true)) {
+            scope.launch { runCatching { api.unlockAchievement("paradox") } }
+        }
+        val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+        if (now.monthNumber == 1 && now.dayOfMonth == 1 && now.hour == 0 && now.minute <= 1) {
+            scope.launch { runCatching { api.unlockAchievement("new_year_miracle") } }
+        }
     }
 
     // ---- calls ----

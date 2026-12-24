@@ -173,10 +173,10 @@ export class AchievementTracker {
   }
 
   // Парадокс (написал "скоро буду")
-  async checkParadoxMessage(text: string, sentTime: string) {
-    if (text.toLowerCase().includes('скоро буду') || text.toLowerCase().includes('скоро приду')) {
-      // Запомнить время отправки
-      localStorage.setItem(`paradox_message:${this.userId}`, sentTime);
+  async checkParadoxMessage(text: string, _sentTime: string) {
+    const lower = text.toLowerCase();
+    if (lower.includes('скоро буду') || lower.includes('скоро приду')) {
+      await this.unlock('paradox');
     }
   }
 
@@ -195,28 +195,15 @@ export class AchievementTracker {
     }
   }
 
-  // Друзья - проверяем текущее количество друзей
+  // Друзья - сервер синхронизирует прогресс по реальному числу друзей (локальных и федеративных)
   async checkFriendsCount(count: number) {
     try {
-      // Получаем текущее состояние ачивки
-      const achievementData = await fetchAPI(`/achievements/${this.userId}`);
-      
-      if (achievementData.achievements && achievementData.achievements.chips_pretzel) {
-        const chipsPretzel = achievementData.achievements.chips_pretzel;
-        
-        // Если ачивка уже разблокирована, не делаем ничего (она остается навсегда)
-        if (chipsPretzel.isUnlocked) {
-          return;
-        }
-      }
-      
-      // Если ачивка еще не разблокирована и друзей >= 50, разблокируем
+      await fetchAPI(`/achievements/${this.userId}`);
       if (count >= 50) {
         await this.unlock('chips_pretzel');
       }
     } catch (error) {
       console.error('Error checking friends count achievement:', error);
-      // Если не удалось проверить состояние, все равно пытаемся разблокировать при >= 50
       if (count >= 50) {
         await this.unlock('chips_pretzel');
       }

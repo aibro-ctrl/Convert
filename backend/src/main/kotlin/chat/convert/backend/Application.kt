@@ -587,6 +587,7 @@ fun Application.module(app: ConvertApp) {
 
                 // ---- achievements ----
                 get("/achievements/me") { call.handleAchievements(app) }
+                get("/achievements/users/{id}") { call.handleUserAchievements(app) }
                 post("/achievements/progress") { call.handleAchievementProgress(app) }
                 post("/achievements/unlock") { call.handleAchievementUnlock(app) }
                 get("/achievements/stats") { call.handleAchievementStats(app) }
@@ -1124,6 +1125,7 @@ private suspend fun ApplicationCall.handleFriendRequestDecision(app: ConvertApp,
         handled = app.federatedChat?.respondToFriendRequest(p.id, requester, accept) ?: false
     }
     if (!handled) throw ServiceException(404, "Заявка не найдена")
+    if (accept) runCatching { app.achievements.sync(p.id); app.achievements.sync(requester, touchActivity = false) }
     app.emitToUsers(listOf(requester, p.id), if (accept) "friend.accepted" else "friend.rejected", buildJsonObject { put("userId", p.id.toString()); put("otherId", requester.toString()) })
     respond(OkResponse())
 }
@@ -1305,6 +1307,7 @@ private suspend fun ApplicationCall.handleCreateConversation(app: ConvertApp) {
     val p = auth(app)
     val req = receive<CreateConversationRequest>()
     val created = app.conversations.create(p.id, req)
+    runCatching { app.achievements.sync(p.id) }
     app.emitToUsers(created.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.created", jsonPayload(created), created.id)
     respond(HttpStatusCode.Created, buildJsonObject { put("conversation", appJson.encodeToJsonElement(created)); put("room", appJson.encodeToJsonElement(created)) })
 }
@@ -1385,6 +1388,7 @@ private suspend fun ApplicationCall.handleAddMembers(app: ConvertApp) {
         return
     }
     val conv = app.conversations.addMembers(id, p.id, req)
+    runCatching { app.achievements.sync(p.id) }
     app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)) })
 }
@@ -1471,6 +1475,7 @@ private suspend fun ApplicationCall.handlePin(app: ConvertApp, pin: Boolean) {
         val messageId = parameters["messageId"]?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         app.conversations.unpin(id, p.id, messageId, p.canPin)
     }
+    runCatching { app.achievements.sync(p.id) }
     app.emitToUsers(conv.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(conv), conv.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(conv)); put("room", appJson.encodeToJsonElement(conv)) })
 }
@@ -1511,6 +1516,7 @@ private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
         replyToId = req.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() },
         attachmentIds = req.attachmentIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, metadata = req.metadata,
     )
+    runCatching { app.achievements.sync(p.id) }
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.emitToUsers(memberIds, "message.created", jsonPayload(message), id.toString())
     // Native push for offline devices; message content is never included when the message is encrypted
@@ -1556,6 +1562,7 @@ private suspend fun ApplicationCall.handleDeleteMessage(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указано сообщение"))
     val convId = app.db.readOnly { c -> c.queryOne("select conversation_id from messages where id = ?", id) { it.uuid("conversation_id") } }
     app.messages.delete(id, p)
+    runCatching { app.achievements.sync(p.id) }
     if (convId != null) {
         val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, convId) }
         app.emitToUsers(memberIds, "message.deleted", buildJsonObject { put("id", id.toString()); put("conversationId", convId.toString()) }, convId.toString())
@@ -1585,6 +1592,7 @@ private suspend fun ApplicationCall.handleReaction(app: ConvertApp, add: Boolean
             }, convId.toString())
         }
     }
+    runCatching { app.achievements.sync(p.id) }
     respond(OkResponse())
 }
 
@@ -1601,6 +1609,7 @@ private suspend fun ApplicationCall.handleForward(app: ConvertApp) {
     val req = receive<ForwardRequest>()
     val targets = req.conversationIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }
     val created = app.messages.forward(id, p.id, targets)
+    runCatching { app.achievements.sync(p.id) }
     created.groupBy { it.conversationId }.forEach { (convId, list) ->
         val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, UUID.fromString(convId)) }
         list.forEach { app.emitToUsers(memberIds, "message.created", jsonPayload(it), convId) }
@@ -1613,6 +1622,7 @@ private suspend fun ApplicationCall.handleCreatePoll(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = receive<CreatePollRequest>()
     val message = app.messages.createPoll(id, p.id, req.question, req.options, req.anonymous)
+    runCatching { app.achievements.sync(p.id) }
     val memberIds = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
     app.emitToUsers(memberIds, "message.created", jsonPayload(message), id.toString())
     respond(HttpStatusCode.Created, message)
@@ -1644,9 +1654,21 @@ private suspend fun ApplicationCall.handleVote(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleAchievements(app: ConvertApp) {
     val p = auth(app)
+    val data = runCatching { app.achievements.sync(p.id, touchActivity = true) }.getOrElse { app.achievements.get(p.id) }
     respond(buildJsonObject {
         put("userId", p.id.toString())
-        put("achievements", appJson.encodeToJsonElement(app.achievements.get(p.id)))
+        put("achievements", appJson.encodeToJsonElement(data))
+        put("lastUpdated", Instant.now().toString())
+    })
+}
+
+private suspend fun ApplicationCall.handleUserAchievements(app: ConvertApp) {
+    val p = auth(app)
+    val target = runCatching { UUID.fromString(parameters["id"]) }.getOrNull() ?: throw ServiceException(400, "Не указан пользователь")
+    val data = runCatching { app.achievements.sync(target, touchActivity = target == p.id) }.getOrElse { app.achievements.get(target) }
+    respond(buildJsonObject {
+        put("userId", target.toString())
+        put("achievements", appJson.encodeToJsonElement(data))
         put("lastUpdated", Instant.now().toString())
     })
 }

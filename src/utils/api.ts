@@ -596,7 +596,7 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
     if (action === 'unlock') return request('/achievements/unlock', jsonBody({ achievementId: body?.achievementId }));
     if (action === 'stats') return request('/achievements/stats');
     if (action === 'activity') return request('/achievements/activity', { method: 'POST' });
-    return request('/achievements/me');
+    return request(`/achievements/users/${encodeURIComponent(achievement[1])}`);
   }
   if (endpoint === '/heartbeat') return request('/auth/activity', { method: 'POST' });
   return request(endpoint, options);
