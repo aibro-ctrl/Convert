@@ -16,7 +16,7 @@ interface ChatListPanelProps {
   loading: boolean;
   error: string | null;
   activeId: string | null;
-  onSelect: (room: Room) => void;
+  onSelect: (room: Room, messageId?: string | null) => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
   onOpenArchive?: () => void;
@@ -65,6 +65,7 @@ export function ChatListPanel({
   const [drafting, setDrafting] = useState<Room | null>(null);
   const [userHits, setUserHits] = useState<User[]>([]);
   const [searchingUsers, setSearchingUsers] = useState(false);
+  const [searchingMessages, setSearchingMessages] = useState(false);
   const [messageHits, setMessageHits] = useState<Array<{ room: Room; id: string; content: string; sender: string; createdAt: string }>>([]);
   const [decryptedPreviews, setDecryptedPreviews] = useState<Record<string, string>>({});
   const searchRef = useRef<HTMLInputElement>(null);
@@ -151,7 +152,8 @@ export function ChatListPanel({
   const publicRooms = useMemo(() => (filter === 'all' && !query.trim() ? regular.filter((r) => r.joined === false) : []), [regular, filter, query]);
   const owned = useMemo(() => regular.filter((r) => r.joined !== false), [regular]);
 
-  // Live search: users on the server + messages in the most recent chats (bounded to 6 to keep it fast).
+  // Live search: users across trusted nodes + messages decrypted locally. The server cannot
+  // search E2EE envelopes, so the Web client fetches recent pages and decrypts them on demand.
   useEffect(() => {
     const q = query.trim();
     const seq = ++searchSeq.current;
@@ -159,32 +161,61 @@ export function ChatListPanel({
       setUserHits([]);
       setMessageHits([]);
       setSearchingUsers(false);
+      setSearchingMessages(false);
       return;
     }
     const timer = setTimeout(async () => {
       setSearchingUsers(true);
+      setSearchingMessages(true);
+      const needle = q.toLowerCase();
       try {
         const usersPromise = usersAPI.search(q).then((r) => r.users.slice(0, 6)).catch(() => []);
-        const chatPool = sortRooms(conversations.filter((c) => c.joined !== false && !c.is_archived)).slice(0, 6);
-        const messagesPromise = Promise.all(
-          chatPool.map(async (room) => {
+        const chatPool = sortRooms(conversations.filter((c) => c.joined !== false && !c.is_archived)).slice(0, 40);
+        const hits: Array<{ room: Room; id: string; content: string; sender: string; createdAt: string }> = [];
+        let nextIndex = 0;
+        const worker = async () => {
+          while (seq === searchSeq.current) {
+            const index = nextIndex++;
+            if (index >= chatPool.length) return;
+            const room = chatPool[index];
             try {
-              const res = await messagesAPI.search(room.id, q);
-              return res.messages.slice(0, 4).map((m) => ({ room, id: m.id, content: m.content, sender: m.sender_display_name || m.sender_username, createdAt: m.created_at }));
+              const res = await messagesAPI.get(room.id, 100);
+              let roomHits = 0;
+              for (let i = res.messages.length - 1; i >= 0 && roomHits < 4; i--) {
+                const m = res.messages[i];
+                if (!m || m.deleted) continue;
+                let readable = m.content || '';
+                if (readable.includes('convert.e2ee.v1')) {
+                  try {
+                    readable = await decryptMessageContent(readable, null, m);
+                  } catch {
+                    continue;
+                  }
+                }
+                if (!readable.toLowerCase().includes(needle)) continue;
+                hits.push({ room, id: m.id, content: readable, sender: m.sender_display_name || m.sender_username, createdAt: m.created_at });
+                roomHits += 1;
+              }
             } catch {
-              return [];
+              // Skip chats that failed to load; the search remains best-effort.
             }
-          }),
-        ).then((groups) => groups.flat().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 12));
+          }
+        };
+        const workerCount = Math.min(4, Math.max(1, chatPool.length));
+        const messagesPromise = Promise.all(Array.from({ length: workerCount }, () => worker()))
+          .then(() => hits.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20));
         const [users, msgs] = await Promise.all([usersPromise, messagesPromise]);
         if (seq !== searchSeq.current) return;
         setUserHits(users.filter((u) => u.id !== user?.id));
         setMessageHits(msgs);
       } finally {
-        if (seq === searchSeq.current) setSearchingUsers(false);
+        if (seq === searchSeq.current) {
+          setSearchingUsers(false);
+          setSearchingMessages(false);
+        }
       }
-    }, 280);
-    return () => clearTimeout(timer);
+    }, 300);
+    return () => { clearTimeout(timer); };
   }, [query, conversations, user?.id]);
 
   const setPrefs = async (room: Room, prefsPatch: { pinned?: boolean; archived?: boolean; draft?: string }, successMessage?: string) => {
@@ -572,14 +603,14 @@ export function ChatListPanel({
                   </div>
                 ))}
 
-                <div className="cv-list-label">Сообщения</div>
-                {messageHits.length === 0 && !searchingUsers && <div className="cv-empty-inline">Совпадений в последних чатах нет</div>}
+                <div className="cv-list-label">Сообщения {searchingMessages && '· поиск…'}</div>
+                {messageHits.length === 0 && !searchingMessages && <div className="cv-empty-inline">Совпадений в чатах нет</div>}
                 {messageHits.map((hit) => (
                   <button
                     key={`${hit.room.id}-${hit.id}`}
                     type="button"
                     className="cv-search-hit"
-                    onClick={() => { onSelect(hit.room); setQuery(''); }}
+                    onClick={() => { onSelect(hit.room, hit.id); setQuery(''); }}
                   >
                     <span className="cv-search-hit__title">{hit.room.name} <span style={{ color: 'var(--cv-text-3)', fontWeight: 500 }}>· {hit.sender}</span></span>
                     <span className="cv-search-hit__text">{highlightParts(hit.content, query)}</span>
