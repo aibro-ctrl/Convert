@@ -452,6 +452,7 @@ actual object PlatformBridge {
 
     private const val CHANNEL_ID = "convert_messages_v2"
     private const val CALL_CHANNEL_ID = "convert_calls_v2"
+    private const val CALL_NOTIFICATION_ID = 77012
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -532,7 +533,7 @@ actual object PlatformBridge {
             startRingtone()
         }
         val notification = builder.build()
-        runCatching { NotificationManagerCompat.from(context).notify(if (isCall) title.hashCode() else System.currentTimeMillis().toInt(), notification) }
+        runCatching { NotificationManagerCompat.from(context).notify(if (isCall) CALL_NOTIFICATION_ID else System.currentTimeMillis().toInt(), notification) }
     }
 
     actual fun startRingtone() {
@@ -561,6 +562,21 @@ actual object PlatformBridge {
             ringtonePlayer?.let { if (it.isPlaying) it.stop(); it.release() }
         }
         ringtonePlayer = null
+    }
+
+    actual fun cancelCallNotifications() {
+        val context = appContext ?: return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { manager.cancel(CALL_NOTIFICATION_ID) }
+        // Also clear anything posted by the legacy/FCM call channels or older app versions.
+        runCatching {
+            manager.activeNotifications.forEach { entry ->
+                val channel = entry.notification.channelId
+                if (channel == CALL_CHANNEL_ID || channel == "convert_calls") {
+                    manager.cancel(entry.key, entry.id)
+                }
+            }
+        }
     }
 
     actual fun openUrl(url: String) {

@@ -1612,6 +1612,7 @@ class AppController(
                 _incomingCalls.value = filtered
                 if (filtered.isEmpty()) {
                     PlatformBridge.stopRingtone()
+                    PlatformBridge.cancelCallNotifications()
                 } else if (fresh.isNotEmpty() && _activeCall.value == null) {
                     fresh.forEach { call ->
                         PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Конверт"}")
@@ -1652,6 +1653,7 @@ class AppController(
 
     fun acceptCall(call: Call) {
         PlatformBridge.stopRingtone()
+        PlatformBridge.cancelCallNotifications()
         scope.launch {
             try {
                 val response = api.acceptCall(call.id)
@@ -1667,6 +1669,7 @@ class AppController(
 
     fun declineCall(call: Call) {
         PlatformBridge.stopRingtone()
+        PlatformBridge.cancelCallNotifications()
         scope.launch {
             _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
             runCatching { api.declineCall(call.id) }
@@ -1676,6 +1679,7 @@ class AppController(
     /** Called when the WebView/Web call UI ends or the user presses "Завершить". */
     fun finishCall() {
         PlatformBridge.stopRingtone()
+        PlatformBridge.cancelCallNotifications()
         val callId = activeCallId ?: _activeCall.value?.call?.id
         activeCallId = null
         _activeCall.value = null
@@ -1684,6 +1688,7 @@ class AppController(
 
     fun cancelActiveCall() {
         PlatformBridge.stopRingtone()
+        PlatformBridge.cancelCallNotifications()
         val callId = activeCallId ?: return
         activeCallId = null
         _activeCall.value = null
@@ -1740,7 +1745,10 @@ class AppController(
                 "call.ended", "call.declined" -> {
                     val call = convertJson.decodeFromJsonElement(Call.serializer(), payload)
                     _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
-                    if (_incomingCalls.value.isEmpty()) PlatformBridge.stopRingtone()
+                    if (_incomingCalls.value.isEmpty()) {
+                        PlatformBridge.stopRingtone()
+                        PlatformBridge.cancelCallNotifications()
+                    }
                     if (activeCallId == call.id) {
                         activeCallId = null
                         _activeCall.value = null

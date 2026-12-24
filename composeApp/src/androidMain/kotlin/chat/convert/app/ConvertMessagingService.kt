@@ -28,19 +28,23 @@ class ConvertMessagingService : FirebaseMessagingService() {
 
     private fun showNotification(title: String, body: String, isCall: Boolean) {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channelId = if (isCall) "convert_calls" else "convert_messages"
-        manager.createNotificationChannel(NotificationChannel(channelId, if (isCall) "Звонки" else "Сообщения", NotificationManager.IMPORTANCE_HIGH))
+        val channelId = if (isCall) "convert_calls_v2" else "convert_messages_v2"
+        manager.createNotificationChannel(
+            NotificationChannel(channelId, if (isCall) "Звонки Конверт" else "Сообщения Конверт", NotificationManager.IMPORTANCE_HIGH),
+        )
         val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
+            .setSmallIcon(chat.convert.app.R.drawable.ic_convert_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pending)
+            .apply { if (isCall) setOngoing(true).setCategory(NotificationCompat.CATEGORY_CALL) }
             .build()
-        runCatching { NotificationManagerCompat.from(this).notify(System.currentTimeMillis().toInt(), notification) }
+        val notificationId = if (isCall) 77012 else System.currentTimeMillis().toInt()
+        runCatching { NotificationManagerCompat.from(this).notify(notificationId, notification) }
     }
 }

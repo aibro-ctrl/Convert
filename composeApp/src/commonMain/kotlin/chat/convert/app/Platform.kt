@@ -41,6 +41,8 @@ expect object PlatformBridge {
     fun copyToClipboard(text: String): Boolean
     fun startRingtone()
     fun stopRingtone()
+    /** Removes an ongoing incoming-call notification once the call is accepted, declined or ended. */
+    fun cancelCallNotifications()
     fun setAutostart(enabled: Boolean): Boolean
     fun setUnreadBadge(count: Int)
     fun pushToken(): String?

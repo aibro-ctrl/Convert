@@ -251,6 +251,10 @@ actual object PlatformBridge {
         ringtoneRunning = false
     }
 
+    actual fun cancelCallNotifications() {
+        // System tray balloons dismiss on their own; nothing persistent to clear here.
+    }
+
     actual fun setAutostart(enabled: Boolean): Boolean {
         val os = System.getProperty("os.name", "").lowercase()
         if (!os.contains("win")) return false
