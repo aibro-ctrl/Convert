@@ -20,13 +20,14 @@ import { startRealtime, stopRealtime } from './utils/realtime';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
 import { ContactsPanel } from './components/Shell/ContactsPanel';
 import { NotificationsList } from './components/Shell/NotificationsList';
+import { CallsPanel } from './components/Shell/CallsPanel';
 import { SettingsPanel } from './components/Shell/SettingsPanel';
 import { InfoPanel } from './components/Shell/InfoPanel';
 import { ConvertLogoMark } from './components/Shell/Brand';
 import {
   IconBell, IconInbox, IconMessageSquare, IconMonitor, IconMoon, IconSun,
 } from './components/ui/cv-icons';
-import { Settings as SettingsIcon, WifiOff, Plus } from './components/ui/icons';
+import { Settings as SettingsIcon, WifiOff, Plus, Phone } from './components/ui/icons';
 
 const ChatRoom = lazy(() => import('./components/Chat/ChatRoom').then((m) => ({ default: m.ChatRoom })));
 const UserProfile = lazy(() => import('./components/Profile/UserProfile').then((m) => ({ default: m.UserProfile })));
@@ -34,7 +35,7 @@ const UserProfile = lazy(() => import('./components/Profile/UserProfile').then((
 // Validate/clean stale tokens before React renders (keeps deep-link / reset-password flows intact).
 validateAndCleanToken();
 
-type Section = 'chats' | 'contacts' | 'notifications' | 'settings';
+type Section = 'chats' | 'contacts' | 'notifications' | 'calls' | 'settings';
 
 function EmptyState({ onNewChat }: { onNewChat: () => void }) {
   return (
@@ -336,6 +337,7 @@ function MainApp() {
   const railItems: { key: Section; label: string; icon: React.ReactNode; badge?: number; title: string }[] = [
     { key: 'chats', label: 'Чаты', icon: <IconMessageSquare />, badge: unreadChats, title: 'Чаты' },
     { key: 'contacts', label: 'Контакты', icon: <IconInbox />, title: 'Контакты' },
+    { key: 'calls', label: 'Звонки', icon: <Phone size={20} />, title: 'Звонки' },
     { key: 'notifications', label: 'Уведомления', icon: <IconBell />, badge: notifUnread, title: 'Уведомления' },
     { key: 'settings', label: 'Настройки', icon: <SettingsIcon />, title: 'Настройки (Ctrl+,)' },
   ];
@@ -403,6 +405,12 @@ function MainApp() {
               onOpenRoom={(roomId, messageId) => { setViewingUserId(null); setSection('chats'); openRoomById(roomId, messageId); }}
               onOpenUser={(userId) => { setViewingUserId(userId); setSection('chats'); setActiveId(null); }}
               onUnreadChange={setNotifUnread}
+            />
+          )}
+          {section === 'calls' && (
+            <CallsPanel
+              rooms={conversations}
+              onOpenRoom={(room) => { setViewingUserId(null); setSection('chats'); selectRoom(room); }}
             />
           )}
           {/* Mobile-only bottom navigation replaces the desktop rail on small screens. */}

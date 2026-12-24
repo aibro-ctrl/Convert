@@ -516,6 +516,7 @@ class ConvertApi(
     }
     suspend fun incomingCalls(): List<Call> = get<IncomingCallsResponse>("/calls/incoming").calls.map { relayCall(it) }
     suspend fun callHistory(conversationId: String): List<Call> = get<IncomingCallsResponse>("/calls/history?conversationId=$conversationId").calls.map { relayCall(it) }
+    suspend fun callHistoryAll(): List<Call> = get<IncomingCallsResponse>("/calls/history").calls.map { relayCall(it) }
     suspend fun getCall(callId: String): Call {
         val obj: JsonObject = get("/calls/$callId")
         return relayCall(convertJson.decodeFromJsonElement(Call.serializer(), obj["call"]!!))

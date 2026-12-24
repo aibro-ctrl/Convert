@@ -99,7 +99,7 @@ private enum class MainTab(val title: String, val icon: androidx.compose.ui.grap
     Chats("Чаты", Icons.Default.Chat),
     Contacts("Контакты", Icons.Default.Contacts),
     Notifications("События", Icons.Default.Notifications),
-    Profile("Профиль", Icons.Default.Person),
+    Calls("Звонки", Icons.Default.Call),
     Settings("Настройки", Icons.Default.Settings),
 }
 
@@ -770,7 +770,7 @@ private fun MainScreen(controller: AppController, user: User) {
                             MainTab.Chats -> if (active != null) ChatPane(controller, active!!, user) else EmptyChatPlaceholder()
                             MainTab.Contacts -> ContactsPane(controller, user)
                             MainTab.Notifications -> NotificationsPane(controller, notifications)
-                            MainTab.Profile -> ProfilePane(controller, user)
+                            MainTab.Calls -> CallsPane(controller, user)
                             MainTab.Settings -> SettingsPane(controller, user) { tab = MainTab.Chats }
                         }
                     }
@@ -804,7 +804,7 @@ private fun MainScreen(controller: AppController, user: User) {
                         MainTab.Chats -> ConversationListPane(controller, conversations, null, Modifier.fillMaxSize())
                         MainTab.Contacts -> ContactsPane(controller, user)
                         MainTab.Notifications -> NotificationsPane(controller, notifications)
-                        MainTab.Profile -> ProfilePane(controller, user)
+                        MainTab.Calls -> CallsPane(controller, user)
                         MainTab.Settings -> SettingsPane(controller, user) { tab = MainTab.Chats }
                     }
                 }
@@ -2947,6 +2947,125 @@ private fun groupNotifications(items: List<Notification>): List<NotificationGrou
     return groups
 }
 
+private fun formatCallDuration(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0)
+    val h = s / 3600
+    val m = (s % 3600) / 60
+    val sec = s % 60
+    return when {
+        h > 0 -> "$h ч $m мин"
+        m > 0 -> "$m мин $sec сек"
+        else -> "$sec сек"
+    }
+}
+
+private fun formatCallDateTime(iso: String): String {
+    if (iso.isBlank()) return ""
+    return runCatching {
+        val zone = kotlinx.datetime.TimeZone.currentSystemDefault()
+        val dt = kotlinx.datetime.Instant.parse(iso).toLocalDateTime(zone)
+        val dd = dt.dayOfMonth.toString().padStart(2, '0')
+        val mm = dt.monthNumber.toString().padStart(2, '0')
+        val hh = dt.hour.toString().padStart(2, '0')
+        val mi = dt.minute.toString().padStart(2, '0')
+        "$dd.$mm.${dt.year}, $hh:$mi"
+    }.getOrElse { iso.replace("T", " ").take(16) }
+}
+
+@Composable
+private fun CallsPane(controller: AppController, me: User) {
+    var calls by remember { mutableStateOf<List<Call>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshKey by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshKey) {
+        loading = true
+        runCatching { controller.api.callHistoryAll() }
+            .onSuccess { calls = it.filter { c -> c.status != "ringing" }; error = null }
+            .onFailure { error = it.message ?: "Не удалось загрузить историю звонков" }
+        loading = false
+    }
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Звонки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(if (calls.isEmpty()) "История звонков" else "История · ${calls.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Обновить историю звонков") }
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (loading && calls.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        } else if (calls.isEmpty() && error == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.Call, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(36.dp))
+                    Text("Звонков пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(calls, key = { it.id }) { call ->
+                val outgoing = call.startedBy == me.id
+                val mine = call.participants.firstOrNull { it.userId == me.id }
+                val missed = !outgoing && call.status == "ended" && (call.answeredAt == null || mine?.state == "missed")
+                val declined = call.status == "ended" && call.answeredAt == null && call.endedReason == "declined"
+                val title = call.conversationName?.takeIf { it.isNotBlank() } ?: call.startedByName ?: "Звонок"
+                val direction = when {
+                    missed -> "Пропущенный"
+                    declined -> if (outgoing) "Отклонён собеседником" else "Отклонён"
+                    outgoing -> "Исходящий"
+                    else -> "Входящий"
+                }
+                val duration = when {
+                    call.status == "active" -> "идёт сейчас"
+                    call.durationSeconds != null -> formatCallDuration(call.durationSeconds!!)
+                    call.answeredAt != null && call.endedAt != null -> runCatching {
+                        val ended = call.endedAt.orEmpty()
+                        val answered = call.answeredAt.orEmpty()
+                        formatCallDuration((kotlinx.datetime.Instant.parse(ended).toEpochMilliseconds() - kotlinx.datetime.Instant.parse(answered).toEpochMilliseconds()) / 1000)
+                    }.getOrDefault("")
+                    else -> ""
+                }
+                Card(Modifier.fillMaxWidth().clickable { controller.openConversationById(call.conversationId) }) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(42.dp).clip(CircleShape).background(
+                                if (missed) Color(0xFFE5484D) else MaterialTheme.colorScheme.primary,
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(if (call.kind == "video") Icons.Default.Videocam else Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                buildString {
+                                    append(direction)
+                                    append(" · ")
+                                    append(formatCallDateTime(call.startedAt))
+                                    if (duration.isNotBlank()) append(" · $duration")
+                                },
+                                color = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = { controller.callConversationById(call.conversationId, "audio", title) }) {
+                            Icon(Icons.Default.Call, "Позвонить", tint = MaterialTheme.colorScheme.primary)
+                        }
+                        IconButton(onClick = { controller.callConversationById(call.conversationId, "video", title) }) {
+                            Icon(Icons.Default.Videocam, "Видеозвонок", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun NotificationsPane(controller: AppController, notifications: List<Notification>) {
     LaunchedEffect(Unit) { controller.refreshNotifications() }
@@ -3603,7 +3722,6 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
     val mesh by controller.mesh.collectAsState()
     val colors = convertColors
     val sections = buildList {
-        add(Triple("profile", "Профиль", Icons.Default.Person))
         add(Triple("appearance", "Оформление", Icons.Default.Palette))
         add(Triple("chats", "Чаты", Icons.Default.Chat))
         add(Triple("notifications", "Уведомления", Icons.Default.Notifications))
@@ -3658,7 +3776,6 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к чатам", tint = colors.textPrimary)
                         }
                         Text("Настройки", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { openSection("profile") }) { Text("Изм.", color = colors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
                     }
                     Spacer(Modifier.height(6.dp))
                     Surface(
@@ -3709,7 +3826,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         IconButton(onClick = { if (wide) onClose() else mobileDetail = false }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = colors.textPrimary)
                         }
-                        Text(sections.firstOrNull { it.first == section }?.second ?: "Настройки", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(if (section == "profile") "Профиль" else sections.firstOrNull { it.first == section }?.second ?: "Настройки", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     if (section == "profile") {
                         ProfilePane(controller, user)

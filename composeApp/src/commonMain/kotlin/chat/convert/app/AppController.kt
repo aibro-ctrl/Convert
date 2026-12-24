@@ -1528,6 +1528,22 @@ class AppController(
         scope.launch { runCatching { api.incomingCalls() }.onSuccess { list -> _incomingCalls.value = list.filter { it.id != activeCallId } } }
     }
 
+    fun callConversationById(conversationId: String, kind: String, fallbackTitle: String) {
+        scope.launch {
+            try {
+                val conv = _conversations.value.firstOrNull { it.id == conversationId }
+                    ?: api.conversations().firstOrNull { it.id == conversationId }
+                if (conv == null) { emitError("Чат этого звонка недоступен"); return@launch }
+                val response = api.startCall(conv.id, kind)
+                activeCallId = response.call.id
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conv.title.ifBlank { fallbackTitle })
+                _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
     fun startCall(conversation: Conversation, kind: String) {
         scope.launch {
             try {

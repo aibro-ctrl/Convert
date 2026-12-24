@@ -204,6 +204,7 @@ data class CallDto(
     val answeredAt: String? = null,
     val endedAt: String? = null,
     val endedReason: String? = null,
+    val durationSeconds: Long? = null,
     val participants: List<CallParticipantDto> = emptyList(),
     val livekitUrl: String? = null,
 )

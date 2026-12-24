@@ -1714,8 +1714,13 @@ private suspend fun ApplicationCall.handleIncomingCalls(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleCallHistory(app: ConvertApp) {
     val p = auth(app)
-    val convId = request.queryParameters["conversationId"]?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: throw ServiceException(400, "Не указан чат")
-    val list = app.calls.history(convId, p.id).map { it.copy(livekitUrl = app.config.livekitUrl) }
+    val convParam = request.queryParameters["conversationId"]
+    val list = if (convParam != null) {
+        val convId = runCatching { UUID.fromString(convParam) }.getOrNull() ?: throw ServiceException(400, "Не указан чат")
+        app.calls.history(convId, p.id)
+    } else {
+        app.calls.historyForUser(p.id)
+    }.map { it.copy(livekitUrl = app.config.livekitUrl) }
     respond(buildJsonObject { put("calls", appJson.encodeToJsonElement(list)) })
 }
 

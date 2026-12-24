@@ -206,6 +206,7 @@ data class Call(
     val answeredAt: String? = null,
     val endedAt: String? = null,
     val endedReason: String? = null,
+    val durationSeconds: Long? = null,
     val participants: List<CallParticipant> = emptyList(),
     val livekitUrl: String? = null,
 )

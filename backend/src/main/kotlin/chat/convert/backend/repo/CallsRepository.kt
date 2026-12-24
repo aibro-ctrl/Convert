@@ -54,7 +54,12 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
                 joinedAt = it.instantOrNull("joined_at")?.toString(),
             )
         }
-        return base.copy(participants = participants)
+        val duration = if (base.answeredAt != null && base.endedAt != null) {
+            runCatching {
+                java.time.Duration.between(java.time.Instant.parse(base.answeredAt), java.time.Instant.parse(base.endedAt)).seconds.coerceAtLeast(0)
+            }.getOrNull()
+        } else null
+        return base.copy(participants = participants, durationSeconds = duration)
     }
 
     fun start(conversationId: UUID, userId: UUID, kind: String): CallDto {
@@ -130,6 +135,17 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
         messages.requireAccess(c, conversationId, userId)
         c.query("select id from call_sessions where conversation_id = ? order by started_at desc limit 30", conversationId) { it.uuid("id") }
             .mapNotNull { load(c, it) }
+    }
+
+    /** All calls the user participated in (outgoing, incoming, missed), newest first. */
+    fun historyForUser(userId: UUID): List<CallDto> = db.readOnly { c ->
+        c.query(
+            """select cs.id from call_sessions cs
+               join call_participants cp on cp.call_id = cs.id and cp.user_id = ?
+               where cs.status <> 'ringing'
+               order by cs.started_at desc limit 100""",
+            userId,
+        ) { it.uuid("id") }.mapNotNull { load(c, it) }
     }
 
     fun accept(callId: UUID, userId: UUID): CallDto = db.tx { c ->

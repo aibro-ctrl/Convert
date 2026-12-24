@@ -888,6 +888,8 @@ export interface BackendCall {
   startedAt: string;
   answeredAt?: string;
   endedAt?: string;
+  endedReason?: string;
+  durationSeconds?: number;
   participants: BackendCallParticipant[];
   livekitUrl?: string;
 }
@@ -915,6 +917,10 @@ export const callsAPI = {
     rewriteCallStart(await request(`/conversations/${encodeURIComponent(conversationId)}/calls`, jsonBody({ kind }))),
   incoming: async () => {
     const data = (await request('/calls/incoming')) as { calls: BackendCall[] };
+    return { calls: (data.calls || []).map(rewriteCall) };
+  },
+  history: async () => {
+    const data = (await request('/calls/history')) as { calls: BackendCall[] };
     return { calls: (data.calls || []).map(rewriteCall) };
   },
   accept: async (callId: string) =>
