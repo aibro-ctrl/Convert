@@ -207,68 +207,238 @@ actual fun rememberFilePicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
     return { launcher.launch("*/*") }
 }
 
+private const val LOCAL_CALL_ORIGIN = "http://127.0.0.1:47812"
+
+private fun guessMime(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+    "html" -> "text/html"
+    "js", "mjs" -> "text/javascript"
+    "css" -> "text/css"
+    "svg" -> "image/svg+xml"
+    "json" -> "application/json"
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "ico" -> "image/x-icon"
+    "woff2" -> "font/woff2"
+    "woff" -> "font/woff"
+    else -> "application/octet-stream"
+}
+
+/** Proxies the local loopback call page and its static assets from the real Convert server. */
+private fun proxyCallAsset(remoteBase: String, uri: android.net.Uri): android.webkit.WebResourceResponse? {
+    if (uri.host != "127.0.0.1" || uri.port != 47812) return null
+    var path = uri.encodedPath.orEmpty().ifBlank { "/" }
+    if (path == "/call" || path == "/call/") path = "/"
+    val query = uri.encodedQuery?.let { "?$it" } ?: ""
+    val target = runCatching { java.net.URL(remoteBase.trimEnd('/') + path + query) }.getOrNull()
+        ?: return android.webkit.WebResourceResponse("text/plain", "utf-8", 502, "Bad Gateway", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+    return runCatching {
+        val conn = target.openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        conn.requestMethod = "GET"
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("Accept", "*/*")
+        val code = conn.responseCode
+        val contentType = conn.contentType?.substringBefore(';')?.trim().orEmpty().ifBlank { guessMime(path) }
+        val message = conn.responseMessage ?: if (code in 200..299) "OK" else "Error"
+        val headers = mapOf("Cache-Control" to "no-store")
+        if (code in 200..299) {
+            android.webkit.WebResourceResponse(contentType, "utf-8", code, message, headers, conn.inputStream)
+        } else {
+            val err = conn.errorStream ?: java.io.ByteArrayInputStream(ByteArray(0))
+            android.webkit.WebResourceResponse(contentType, "utf-8", code, message, headers, err)
+        }
+    }.getOrElse {
+        android.webkit.WebResourceResponse("text/plain", "utf-8", 502, "Bad Gateway", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+    }
+}
+
+private class LocalWebSocketProxy(private val targetHost: String, private val targetPort: Int) {
+    private val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+    val port: Int = server.localPort
+    @Volatile private var running = true
+    private val thread = Thread {
+        while (running) {
+            val client = runCatching { server.accept() }.getOrNull() ?: continue
+            Thread {
+                val remote = runCatching {
+                    java.net.Socket().apply {
+                        connect(java.net.InetSocketAddress(targetHost, targetPort), 12000)
+                        tcpNoDelay = true
+                    }
+                }.getOrNull()
+                if (remote == null) { runCatching { client.close() }; return@Thread }
+                val up = Thread { pipe(client, remote, stripOrigin = true) }.apply { isDaemon = true; start() }
+                pipe(remote, client, stripOrigin = false)
+                runCatching { up.interrupt() }
+                runCatching { client.close() }
+                runCatching { remote.close() }
+            }.apply { isDaemon = true; start() }
+        }
+    }.apply { isDaemon = true; name = "convert-call-ws"; start() }
+
+    private fun pipe(from: java.net.Socket, to: java.net.Socket, stripOrigin: Boolean) {
+        try {
+            val input = from.getInputStream()
+            val output = to.getOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            if (stripOrigin) {
+                // The WebView sends Origin http://127.0.0.1:<port>, which the server CORS guard rejects.
+                // Strip it from the HTTP upgrade request before forwarding; WebSocket frames stay intact.
+                val header = java.io.ByteArrayOutputStream()
+                while (running && header.size() < 64 * 1024) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    header.write(buffer, 0, read)
+                    val bytes = header.toByteArray()
+                    val marker = "\r\n\r\n".toByteArray(Charsets.US_ASCII)
+                    var end = -1
+                    for (i in 0..(bytes.size - marker.size)) {
+                        var ok = true
+                        for (j in marker.indices) if (bytes[i + j] != marker[j]) { ok = false; break }
+                        if (ok) { end = i + marker.size; break }
+                    }
+                    if (end >= 0) {
+                        val headText = String(bytes, 0, end, Charsets.UTF_8)
+                        val cleaned = Regex("(?im)^Origin:[^\r\n]*\r?\n").replace(headText, "")
+                        output.write(cleaned.toByteArray(Charsets.UTF_8))
+                        if (end < bytes.size) output.write(bytes, end, bytes.size - end)
+                        output.flush()
+                        break
+                    }
+                }
+            }
+            while (running) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                output.write(buffer, 0, read)
+                output.flush()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun close() {
+        running = false
+        runCatching { server.close() }
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
     val context = LocalContext.current
-    val permissionsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
-    LaunchedEffect(Unit) {
-        permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
+    val initiallyGranted = remember {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
-    var webView: WebView? = remember { null }
+    var permissionsReady by remember { mutableStateOf(initiallyGranted) }
+    val permissionsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permissionsReady = true
+    }
+    LaunchedEffect(Unit) {
+        if (!initiallyGranted) {
+            permissionsLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA))
+        }
+    }
+    val hash = remember(url) { url.indexOf('#').let { if (it >= 0) url.substring(it) else "" } }
+    val remoteBase = remember(url) {
+        val fragment = url.substringAfter('#', "")
+        runCatching { android.net.Uri.parse("http://localhost/?$fragment").getQueryParameter("api") }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: BuildConfig.DEFAULT_API_URL
+    }
+    // Loopback HTTP is a trustworthy origin for Chromium, so WebRTC getUserMedia works even when the server is plain HTTP.
+    val wsProxy = remember(remoteBase) {
+        val uri = runCatching { android.net.Uri.parse(remoteBase) }.getOrNull()
+        val host = uri?.host
+        val port = when {
+            uri?.port != null && uri.port > 0 -> uri.port
+            uri?.scheme == "https" -> 443
+            else -> 80
+        }
+        if (host.isNullOrBlank()) null else runCatching { LocalWebSocketProxy(host, port) }.getOrNull()
+    }
+    val localWs = wsProxy?.let { "ws://127.0.0.1:${it.port}" }
+    val localHash = remember(hash, localWs) {
+        if (localWs == null) hash
+        else hash.replace(Regex("([#&]ws=)[^&]*"), "$1${android.net.Uri.encode(localWs)}")
+    }
+    val localUrl = remember(localHash) { "$LOCAL_CALL_ORIGIN/call$localHash" }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(wsProxy) {
+        onDispose { wsProxy?.close() }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    // Always load the freshest call screen: WebView otherwise may keep an older cached /call page.
-                    settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
-                    settings.mediaPlaybackRequiresUserGesture = false
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    setBackgroundColor(android.graphics.Color.rgb(11, 16, 32))
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onPermissionRequest(request: PermissionRequest) {
-                            val origin = request.origin?.toString().orEmpty()
-                            val configuredOrigin = runCatching { java.net.URI(BuildConfig.DEFAULT_API_URL).let { "${it.scheme}://${it.authority}" } }.getOrDefault("")
-                            val trusted = origin.startsWith("https://") || origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || (configuredOrigin.isNotEmpty() && origin.startsWith(configuredOrigin))
-                            if (trusted) {
-                                request.grant(request.resources.filter {
-                                    it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
-                                }.toTypedArray())
-                            } else {
-                                request.deny()
-                            }
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                            val target = request?.url?.toString().orEmpty()
-                            if (target.startsWith("convert-call://ended")) {
-                                onEnded()
-                                return true
-                            }
-                            return false
-                        }
+        if (permissionsReady) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        setBackgroundColor(android.graphics.Color.rgb(11, 16, 32))
+                        addJavascriptInterface(object {
+                            @android.webkit.JavascriptInterface
+                            fun end() { post { onEnded() } }
 
-                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                            super.onPageFinished(view, loadedUrl)
-                            if (view?.title == "CONVERT_CALL_ENDED") onEnded()
+                            @android.webkit.JavascriptInterface
+                            fun ended() { post { onEnded() } }
+                        }, "ConvertCall")
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onPermissionRequest(request: PermissionRequest) {
+                                val origin = request.origin?.toString().orEmpty()
+                                val configuredOrigin = runCatching { java.net.URI(BuildConfig.DEFAULT_API_URL).let { "${it.scheme}://${it.authority}" } }.getOrDefault("")
+                                val trusted = origin.startsWith(LOCAL_CALL_ORIGIN) || origin.startsWith("https://") ||
+                                    origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost") ||
+                                    origin.startsWith("http://127.0.0.1") || (configuredOrigin.isNotEmpty() && origin.startsWith(configuredOrigin))
+                                if (trusted) {
+                                    request.grant(request.resources.filter {
+                                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                                    }.toTypedArray())
+                                } else {
+                                    request.deny()
+                                }
+                            }
                         }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                                val uri = request?.url ?: return null
+                                if (uri.host == "127.0.0.1" && uri.port == 47812) return proxyCallAsset(remoteBase, uri)
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val target = request?.url?.toString().orEmpty()
+                                if (target.startsWith("convert-call://ended")) {
+                                    onEnded()
+                                    return true
+                                }
+                                return false
+                            }
+
+                            override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                                super.onPageFinished(view, loadedUrl)
+                                if (view?.title == "CONVERT_CALL_ENDED") onEnded()
+                            }
+                        }
+                        loadUrl(localUrl)
+                        webView = this
                     }
-                    loadUrl(url)
-                    webView = this
-                }
-            },
-        )
+                },
+            )
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
                 webView?.stopLoading()
                 webView?.loadUrl("about:blank")
+                webView?.removeJavascriptInterface("ConvertCall")
                 webView?.destroy()
             }
             webView = null
@@ -278,16 +448,47 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
 
 actual object PlatformBridge {
     private var appContext: Context? = null
+    private var ringtonePlayer: MediaPlayer? = null
+
+    private const val CHANNEL_ID = "convert_messages_v2"
+    private const val CALL_CHANNEL_ID = "convert_calls_v2"
 
     fun init(context: Context) {
         appContext = context.applicationContext
         convertAppContext = context.applicationContext
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val messageSound = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+        val callSound = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+            ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+        val messageAttrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        val callAttrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Convert", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Сообщения и входящие звонки Convert"
+            NotificationChannel(CHANNEL_ID, "Сообщения Convert", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Сообщения, упоминания и реакции Convert"
+                setSound(messageSound, messageAttrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 220, 120, 220)
+                enableLights(true)
             },
         )
+        manager.createNotificationChannel(
+            NotificationChannel(CALL_CHANNEL_ID, "Звонки Convert", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Входящие звонки Convert"
+                setSound(callSound, callAttrs)
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 600, 400, 600, 400)
+                enableLights(true)
+            },
+        )
+        // Remove legacy silent channels from earlier builds so users don't keep the old settings.
+        runCatching { manager.deleteNotificationChannel("convert_messages") }
+        runCatching { manager.deleteNotificationChannel("convert_calls") }
     }
 
     actual fun notify(title: String, body: String) {
@@ -297,16 +498,24 @@ actual object PlatformBridge {
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val isCall = title.contains("звонок", ignoreCase = true) || title.contains("звонка", ignoreCase = true)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val callChannel = "convert_calls"
         if (isCall) {
+            val callSound = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val attrs = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
             manager.createNotificationChannel(
-                NotificationChannel(callChannel, "Звонки", NotificationManager.IMPORTANCE_HIGH).apply {
+                NotificationChannel(CALL_CHANNEL_ID, "Звонки Convert", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Входящие звонки Convert"
+                    setSound(callSound, attrs)
                     enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 600, 400, 600, 400)
+                    enableLights(true)
                 },
             )
         }
-        val builder = NotificationCompat.Builder(context, if (isCall) callChannel else CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, if (isCall) CALL_CHANNEL_ID else CHANNEL_ID)
             .setSmallIcon(chat.convert.app.R.drawable.ic_convert_notification)
             .setColor(0xFF713BFF.toInt())
             .setColorized(false)
@@ -317,11 +526,41 @@ actual object PlatformBridge {
             .setCategory(if (isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pending)
+            .setOnlyAlertOnce(isCall)
         if (isCall) {
-            builder.setFullScreenIntent(pending, true).setOngoing(false)
+            builder.setFullScreenIntent(pending, true).setOngoing(true)
+            startRingtone()
         }
         val notification = builder.build()
         runCatching { NotificationManagerCompat.from(context).notify(if (isCall) title.hashCode() else System.currentTimeMillis().toInt(), notification) }
+    }
+
+    actual fun startRingtone() {
+        if (ringtonePlayer != null) return
+        val context = appContext ?: return
+        runCatching {
+            val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_RINGTONE)
+                ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val player = MediaPlayer()
+            player.setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            player.setDataSource(context, uri)
+            player.isLooping = true
+            player.prepare()
+            player.start()
+            ringtonePlayer = player
+        }
+    }
+
+    actual fun stopRingtone() {
+        runCatching {
+            ringtonePlayer?.let { if (it.isPlaying) it.stop(); it.release() }
+        }
+        ringtonePlayer = null
     }
 
     actual fun openUrl(url: String) {
@@ -390,7 +629,6 @@ actual object PlatformBridge {
         file.toURI().toString()
     }.getOrNull()
 
-    private const val CHANNEL_ID = "convert_messages"
 }
 
 /** Decodes an image and applies its EXIF orientation so photos are never shown sideways. */

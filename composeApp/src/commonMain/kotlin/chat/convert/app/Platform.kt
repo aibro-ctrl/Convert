@@ -39,6 +39,8 @@ expect object PlatformBridge {
     fun notify(title: String, body: String)
     fun openUrl(url: String)
     fun copyToClipboard(text: String): Boolean
+    fun startRingtone()
+    fun stopRingtone()
     fun setAutostart(enabled: Boolean): Boolean
     fun setUnreadBadge(count: Int)
     fun pushToken(): String?

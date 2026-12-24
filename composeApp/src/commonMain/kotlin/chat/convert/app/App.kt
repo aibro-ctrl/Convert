@@ -2930,91 +2930,234 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
 }
 
 @Composable
+private fun ContactActionIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    background: Color,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.size(36.dp).clip(RoundedCornerShape(13.dp)).background(background).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = tint, modifier = Modifier.size(18.dp)) }
+}
+
+@Composable
+private fun ContactSectionTitle(text: String, count: Int? = null) {
+    val colors = convertColors
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, color = colors.textSecondary, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 0.06.sp)
+        if (count != null) {
+            Spacer(Modifier.width(7.dp))
+            Box(Modifier.clip(RoundedCornerShape(9.dp)).background(colors.accentSoft).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                Text("$count", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactUserCard(
+    user: User,
+    subtitle: String,
+    online: Boolean = user.isOnline,
+    onClick: (() -> Unit)? = null,
+    actions: @Composable () -> Unit,
+) {
+    val colors = convertColors
+    val shape = RoundedCornerShape(22.dp)
+    Surface(
+        shape = shape,
+        color = colors.surface.copy(alpha = 0.84f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+        shadowElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(user.displayNameOrUsername, 50, user.avatarUrl, frame = user.avatarFrame)
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        user.displayNameOrUsername,
+                        color = parseHexColor(user.nicknameColorHex) ?: colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (online) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(colors.online))
+                    }
+                }
+                Text(subtitle, color = colors.textSecondary, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
+        }
+    }
+}
+
+@Composable
 private fun ContactsPane(controller: AppController, me: User) {
+    val colors = convertColors
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
     var friends by remember { mutableStateOf<List<User>>(emptyList()) }
     var incoming by remember { mutableStateOf<List<User>>(emptyList()) }
     var sent by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var loading by remember { mutableStateOf(true) }
     var refreshKey by remember { mutableStateOf(0) }
     LaunchedEffect(refreshKey) {
+        loading = true
         friends = runCatching { controller.api.friends() }.getOrDefault(emptyList())
         incoming = runCatching { controller.api.incomingFriendRequests() }.getOrDefault(emptyList())
+        loading = false
     }
     LaunchedEffect(query) {
-        if (query.trim().length >= 2) { delay(300); results = controller.searchUsers(query.trim()) } else results = emptyList()
+        if (query.trim().length >= 2) { delay(280); results = controller.searchUsers(query.trim()) } else results = emptyList()
     }
     val friendIds = friends.map { it.id }.toSet()
     val incomingIds = incoming.map { it.id }.toSet()
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Контакты", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователей") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Контакты", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        if (friends.isEmpty()) "Найдите друзей по логину" else "${friends.size} ${if (friends.size == 1) "друг" else "друзей"} · ${friends.count { it.isOnline }} в сети",
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                }
+                Box(
+                    Modifier.size(42.dp).clip(RoundedCornerShape(15.dp)).background(colors.surface.copy(alpha = 0.86f))
+                        .border(1.dp, colors.border, RoundedCornerShape(15.dp)).clickable { refreshKey++ },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Default.Refresh, "Обновить контакты", tint = colors.accent, modifier = Modifier.size(20.dp)) }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Поиск людей по имени или @логину", color = colors.textTertiary, fontSize = 14.sp) },
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = colors.textTertiary) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "Очистить поиск", tint = colors.textSecondary, modifier = Modifier.size(18.dp)) }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.accent,
+                    unfocusedBorderColor = colors.border,
+                    focusedContainerColor = colors.surface.copy(alpha = 0.88f),
+                    unfocusedContainerColor = colors.surface.copy(alpha = 0.82f),
+                    cursorColor = colors.accent,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         if (results.isNotEmpty()) {
-            Text("Результаты поиска", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            LazyColumn(Modifier.heightIn(max = 240.dp)) {
-                items(results, key = { it.id }) { u ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                            val where = if (u.remote) "федеративный пользователь" else "этот узел"
-                            Text("@${u.username} · $where" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            item { ContactSectionTitle("РЕЗУЛЬТАТЫ ПОИСКА", results.size) }
+            items(results, key = { "search-${it.id}" }) { u ->
+                ContactUserCard(
+                    user = u,
+                    subtitle = "@${u.username}" + if (u.remote) " · федеративный" else "",
+                    actions = {
+                        ContactActionIcon(Icons.Default.Call, "Позвонить", colors.accent, colors.accentSoft) { controller.callUser(u, "audio") }
+                        ContactActionIcon(Icons.Default.Chat, "Написать", colors.textPrimary, colors.surfaceAlt) { controller.startDirect(u) }
+                        when {
+                            friendIds.contains(u.id) -> Text("В друзьях", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            incomingIds.contains(u.id) -> CompactPillButton("Принять", colors.success) { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }
+                            sent.contains(u.id) -> Text("Отправлено", color = colors.textTertiary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            else -> CompactPillButton("В друзья", colors.accent) { sent = sent + u.id; controller.sendFriendRequest(u.id, u.address) { refreshKey++ } }
                         }
-                        IconButton(onClick = { controller.callUser(u, "audio") }) { Icon(Icons.Default.Call, "Позвонить") }
-                        TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
-                        if (u.id != me.id) {
-                            when {
-                                friendIds.contains(u.id) -> Text("В друзьях", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                incomingIds.contains(u.id) -> TextButton(onClick = { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }) { Text("Принять") }
-                                sent.contains(u.id) -> Text("Заявка отправлена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                else -> TextButton(onClick = { sent = sent + u.id; controller.sendFriendRequest(u.id, u.address) { refreshKey++ } }) { Text("В друзья") }
-                            }
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
-        HorizontalDivider()
         if (incoming.isNotEmpty()) {
-            Text("Заявки в друзья (${incoming.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-            incoming.forEach { u ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                        Text("@${u.username} · хочет добавить вас в друзья", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Button(onClick = { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("Принять", fontSize = 12.sp) }
-                    Spacer(Modifier.width(4.dp))
-                    OutlinedButton(onClick = { controller.rejectFriendRequestFrom(u.id) { refreshKey++ } }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text("Отклонить", fontSize = 12.sp) }
-                }
-            }
-            HorizontalDivider()
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Друзья (${friends.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Обновить") }
-        }
-        if (friends.isEmpty()) Text("Список друзей пуст. Найдите пользователя через поиск и отправьте заявку — она появится после подтверждения.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(friends, key = { it.id }) { u ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(u.displayNameOrUsername, 40, u.avatarUrl, frame = u.avatarFrame)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
-                        Text("@${u.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(onClick = { controller.callUser(u, "audio") }) { Icon(Icons.Default.Call, "Позвонить") }
-                    IconButton(onClick = { controller.callUser(u, "video") }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
-                    TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
-                    TextButton(onClick = { controller.removeFriend(u.id); refreshKey++ }) { Text("Удалить") }
-                }
+            item { ContactSectionTitle("ЗАЯВКИ В ДРУЗЬЯ", incoming.size) }
+            items(incoming, key = { "incoming-${it.id}" }) { u ->
+                ContactUserCard(
+                    user = u,
+                    subtitle = "@${u.username} · хочет добавить вас",
+                    online = false,
+                    actions = {
+                        CompactPillButton("Принять", colors.success) { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }
+                        ContactActionIcon(Icons.Default.Close, "Отклонить", colors.danger, colors.danger.copy(alpha = 0.12f)) {
+                            controller.rejectFriendRequestFrom(u.id) { refreshKey++ }
+                        }
+                    },
+                )
             }
         }
+        item { ContactSectionTitle("ДРУЗЬЯ", friends.size) }
+        if (loading && friends.isEmpty()) {
+            items(3) { index ->
+                Surface(shape = RoundedCornerShape(22.dp), color = colors.surface.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(50.dp).clip(CircleShape).background(colors.surfaceAlt))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(Modifier.width(125.dp + 14.dp * index).height(13.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceAlt))
+                            Box(Modifier.width(80.dp).height(11.dp).clip(RoundedCornerShape(6.dp)).background(colors.surfaceAlt))
+                        }
+                    }
+                }
+            }
+        } else if (friends.isEmpty() && query.length < 2) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.surface.copy(alpha = 0.78f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(58.dp).clip(CircleShape).background(colors.accentSoft), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.PersonAdd, null, tint = colors.accent, modifier = Modifier.size(28.dp))
+                        }
+                        Text("Пока нет друзей", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Найдите человека по логину выше и отправьте заявку — после подтверждения он появится здесь.", color = colors.textSecondary, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    }
+                }
+            }
+        }
+        items(friends, key = { "friend-${it.id}" }) { u ->
+            ContactUserCard(
+                user = u,
+                subtitle = "@${u.username}",
+                actions = {
+                    ContactActionIcon(Icons.Default.Call, "Позвонить ${u.username}", colors.online, colors.online.copy(alpha = 0.14f)) { controller.callUser(u, "audio") }
+                    ContactActionIcon(Icons.Default.Videocam, "Видеозвонок ${u.username}", colors.accent2, colors.accent2.copy(alpha = 0.14f)) { controller.callUser(u, "video") }
+                    ContactActionIcon(Icons.Default.Chat, "Написать ${u.username}", colors.accent, colors.accentSoft) { controller.startDirect(u) }
+                    ContactActionIcon(Icons.Default.Delete, "Удалить ${u.username} из друзей", colors.danger, colors.danger.copy(alpha = 0.10f)) {
+                        controller.removeFriend(u.id); refreshKey++
+                    }
+                },
+            )
+        }
+        item { Spacer(Modifier.height(10.dp)) }
     }
+}
+
+@Composable
+private fun CompactPillButton(text: String, color: Color, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.14f)).clickable { onClick() }.padding(horizontal = 11.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1) }
 }
 
 private data class NotificationGroup(
@@ -3268,64 +3411,163 @@ private fun CallsPane(controller: AppController, me: User) {
 }
 
 @Composable
-private fun NotificationsPane(controller: AppController, notifications: List<Notification>) {
-    LaunchedEffect(Unit) { controller.refreshNotifications() }
-    val groups = groupNotifications(notifications)
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Уведомления", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { controller.markAllNotificationsRead() }, enabled = notifications.any { !it.read }) { Text("Прочитать все") }
+private fun SwipeableNotificationGroup(controller: AppController, group: NotificationGroup) {
+    val colors = convertColors
+    val scope = rememberCoroutineScope()
+    val offset = remember(group.key) { Animatable(0f) }
+    val actionPx = with(androidx.compose.ui.platform.LocalDensity.current) { 86.dp.toPx() }
+    val ids = group.items.map { it.id }
+    val n = group.latest
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))) {
+        if (offset.value < -2f) {
+            Row(
+                Modifier.matchParentSize().background(colors.success.copy(alpha = 0.88f)).padding(end = 16.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (group.unread) "Прочитано" else "Прочитано", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
         }
-        if (groups.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Уведомлений пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (offset.value > 2f) {
+            Row(
+                Modifier.matchParentSize().background(colors.danger.copy(alpha = 0.9f)).padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Delete, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Удалить", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            }
         }
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(groups, key = { it.key }) { group ->
-                val n = group.latest
-                Card(Modifier.fillMaxWidth().clickable {
-                    if (group.unread) group.items.filter { !it.read }.forEach { controller.markNotificationReadPublic(it.id) }
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surface.copy(alpha = 0.9f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, if (group.unread) colors.accent.copy(alpha = 0.35f) else colors.border),
+            shadowElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+                .offset { IntOffset(offset.value.roundToInt(), 0) }
+                .pointerInput(group.key) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch { offset.snapTo((offset.value + dragAmount).coerceIn(-actionPx, actionPx)) }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                val value = offset.value
+                                if (value < -actionPx * 0.55f) {
+                                    if (group.unread) controller.markNotificationsRead(ids)
+                                    offset.animateTo(0f, tween(180))
+                                } else if (value > actionPx * 0.55f) {
+                                    controller.deleteNotifications(ids)
+                                } else {
+                                    offset.animateTo(0f, tween(180))
+                                }
+                            }
+                        },
+                        onDragCancel = { scope.launch { offset.animateTo(0f, tween(180)) } },
+                    )
+                }
+                .clickable {
+                    if (group.unread) controller.markNotificationsRead(ids)
                     n.conversationId?.let { controller.openConversationById(it, n.messageId) }
-                }) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (group.unread) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                when (n.type) {
-                                    "friend_request" -> "Заявка в друзья"
-                                    "friend_accepted" -> "Заявка принята"
-                                    "mention" -> "Упоминание"
-                                    "room_invite" -> "Приглашение в чат"
-                                    "incoming_call" -> if (group.items.size > 1) "Пропущенные звонки" else "Пропущенный звонок"
-                                    "message" -> "Новое сообщение"
-                                    else -> "Событие"
-                                },
-                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
-                            )
-                            if (group.isCallGroup && group.items.size > 1) {
-                                Text("${group.items.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
-                            }
-                            Text(formatShortTime(n.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(buildString {
-                            n.actorDisplayName?.let { append("$it: ") }
-                            if (group.isCallGroup) {
-                                if (group.items.size > 1) append("Пропущено звонков: ${group.items.size}")
-                                else append("Звонил(а) вам")
-                                n.conversationName?.let { append(" · $it") }
-                            } else {
-                                append(n.content ?: n.conversationName ?: "Откройте чат, чтобы посмотреть подробности")
-                            }
-                        }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (n.type == "friend_request" && group.unread) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { controller.acceptFriendRequest(n) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Принять") }
-                                OutlinedButton(onClick = { controller.rejectFriendRequest(n) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Отклонить") }
-                            }
+                },
+        ) {
+            Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(32.dp).clip(RoundedCornerShape(11.dp)).background(if (group.unread) colors.accentSoft else colors.surfaceAlt),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            when (n.type) {
+                                "friend_request", "friend_accepted" -> Icons.Default.Person
+                                "incoming_call" -> Icons.Default.Call
+                                "mention" -> Icons.Default.Notifications
+                                "message" -> Icons.Default.Chat
+                                else -> Icons.Default.Notifications
+                            },
+                            null,
+                            tint = if (group.unread) colors.accent else colors.textSecondary,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(9.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            when (n.type) {
+                                "friend_request" -> "Заявка в друзья"
+                                "friend_accepted" -> "Заявка принята"
+                                "mention" -> "Упоминание"
+                                "room_invite" -> "Приглашение в чат"
+                                "incoming_call" -> if (group.items.size > 1) "Пропущенные звонки" else "Пропущенный звонок"
+                                "message" -> "Новое сообщение"
+                                else -> "Событие"
+                            },
+                            fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = colors.textPrimary,
+                        )
+                        Text(formatShortTime(n.createdAt), style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                    }
+                    if (group.unread) {
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(colors.accent))
+                    }
+                    if (group.isCallGroup && group.items.size > 1) {
+                        Spacer(Modifier.width(7.dp))
+                        Box(Modifier.clip(RoundedCornerShape(9.dp)).background(colors.accentSoft).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                            Text("${group.items.size}", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
+                Text(buildString {
+                    n.actorDisplayName?.let { append("$it: ") }
+                    if (group.isCallGroup) {
+                        if (group.items.size > 1) append("Пропущено звонков: ${group.items.size}")
+                        else append("Звонил(а) вам")
+                        n.conversationName?.let { append(" · $it") }
+                    } else {
+                        append(n.content ?: n.conversationName ?: "Откройте чат, чтобы посмотреть подробности")
+                    }
+                }, color = colors.textSecondary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (n.type == "friend_request" && group.unread) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
+                        CompactPillButton("Принять", colors.success) { controller.acceptFriendRequest(n) }
+                        CompactPillButton("Отклонить", colors.danger) { controller.rejectFriendRequest(n) }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun NotificationsPane(controller: AppController, notifications: List<Notification>) {
+    val colors = convertColors
+    LaunchedEffect(Unit) { controller.refreshNotifications() }
+    val groups = groupNotifications(notifications)
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Уведомления", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary, fontWeight = FontWeight.ExtraBold)
+                Text("Свайп влево — прочитано, вправо — удалить", color = colors.textSecondary, fontSize = 12.sp)
+            }
+            CompactPillButton(
+                "Прочитать все",
+                if (notifications.any { !it.read }) colors.accent else colors.textTertiary,
+            ) { controller.markAllNotificationsRead() }
+        }
+        if (groups.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(58.dp).clip(CircleShape).background(colors.surface.copy(alpha = 0.8f)), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Notifications, null, tint = colors.textTertiary, modifier = Modifier.size(28.dp))
+                    }
+                    Text("Уведомлений пока нет", color = colors.textSecondary)
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            items(groups, key = { it.key }) { group -> SwipeableNotificationGroup(controller, group) }
         }
     }
 }

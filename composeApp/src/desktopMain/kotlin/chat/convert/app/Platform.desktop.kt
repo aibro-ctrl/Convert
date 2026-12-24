@@ -234,6 +234,23 @@ actual object PlatformBridge {
         true
     }.getOrDefault(false)
 
+    private var ringtoneRunning = false
+
+    actual fun startRingtone() {
+        if (ringtoneRunning) return
+        ringtoneRunning = true
+        Thread {
+            while (ringtoneRunning) {
+                runCatching { java.awt.Toolkit.getDefaultToolkit().beep() }
+                runCatching { Thread.sleep(900) }
+            }
+        }.apply { isDaemon = true; name = "convert-ringtone" }.start()
+    }
+
+    actual fun stopRingtone() {
+        ringtoneRunning = false
+    }
+
     actual fun setAutostart(enabled: Boolean): Boolean {
         val os = System.getProperty("os.name", "").lowercase()
         if (!os.contains("win")) return false

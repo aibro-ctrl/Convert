@@ -1403,9 +1403,10 @@ class AppController(
         }
     }
     fun markAllNotificationsRead() {
+        _notifications.value = _notifications.value.map { it.copy(read = true) }
         scope.launch {
             runCatching { api.markAllNotificationsRead() }
-            _notifications.value = _notifications.value.map { it.copy(read = true) }
+                .onFailure { emitError(friendlyError(it)) }
         }
     }
     fun acceptFriendRequest(notification: Notification) {
@@ -1425,12 +1426,38 @@ class AppController(
         }
     }
     private fun markNotificationRead(id: String) {
+        _notifications.value = _notifications.value.map { if (it.id == id) it.copy(read = true) else it }
         scope.launch {
             runCatching { api.markNotificationRead(id) }
         }
-        _notifications.value = _notifications.value.map { if (it.id == id) it.copy(read = true) else it }
     }
     fun markNotificationReadPublic(id: String) = markNotificationRead(id)
+
+    fun markNotificationsRead(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        _notifications.value = _notifications.value.map { if (it.id in idSet) it.copy(read = true) else it }
+        scope.launch {
+            idSet.forEach { id -> runCatching { api.markNotificationRead(id) } }
+        }
+    }
+
+    fun deleteNotification(id: String) {
+        _notifications.value = _notifications.value.filterNot { it.id == id }
+        scope.launch {
+            runCatching { api.deleteNotification(id) }
+                .onFailure { emitError(friendlyError(it)) }
+        }
+    }
+
+    fun deleteNotifications(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        _notifications.value = _notifications.value.filterNot { it.id in idSet }
+        scope.launch {
+            idSet.forEach { id -> runCatching { api.deleteNotification(id) } }
+        }
+    }
 
     fun openConversationById(conversationId: String, messageId: String? = null) {
         _conversations.value.firstOrNull { it.id == conversationId }?.let { openConversation(it, messageId) }
@@ -1575,7 +1602,21 @@ class AppController(
 
     // ---- calls ----
     fun refreshIncomingCalls() {
-        scope.launch { runCatching { api.incomingCalls() }.onSuccess { list -> _incomingCalls.value = list.filter { it.id != activeCallId } } }
+        scope.launch {
+            runCatching { api.incomingCalls() }.onSuccess { list ->
+                val previous = _incomingCalls.value
+                val filtered = list.filter { it.id != activeCallId }
+                val fresh = filtered.filter { incoming -> previous.none { it.id == incoming.id } }
+                _incomingCalls.value = filtered
+                if (filtered.isEmpty()) {
+                    PlatformBridge.stopRingtone()
+                } else if (fresh.isNotEmpty() && _activeCall.value == null) {
+                    fresh.forEach { call ->
+                        PlatformBridge.notify("Входящий звонок", "${call.startedByName ?: "Пользователь"} · ${call.conversationName ?: "Convert"}")
+                    }
+                }
+            }
+        }
     }
 
     fun callConversationById(conversationId: String, kind: String, fallbackTitle: String) {
@@ -1608,6 +1649,7 @@ class AppController(
     }
 
     fun acceptCall(call: Call) {
+        PlatformBridge.stopRingtone()
         scope.launch {
             try {
                 val response = api.acceptCall(call.id)
@@ -1622,6 +1664,7 @@ class AppController(
     }
 
     fun declineCall(call: Call) {
+        PlatformBridge.stopRingtone()
         scope.launch {
             _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
             runCatching { api.declineCall(call.id) }
@@ -1630,6 +1673,7 @@ class AppController(
 
     /** Called when the WebView/Web call UI ends or the user presses "Завершить". */
     fun finishCall() {
+        PlatformBridge.stopRingtone()
         val callId = activeCallId ?: _activeCall.value?.call?.id
         activeCallId = null
         _activeCall.value = null
@@ -1637,6 +1681,7 @@ class AppController(
     }
 
     fun cancelActiveCall() {
+        PlatformBridge.stopRingtone()
         val callId = activeCallId ?: return
         activeCallId = null
         _activeCall.value = null
@@ -1693,6 +1738,7 @@ class AppController(
                 "call.ended", "call.declined" -> {
                     val call = convertJson.decodeFromJsonElement(Call.serializer(), payload)
                     _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
+                    if (_incomingCalls.value.isEmpty()) PlatformBridge.stopRingtone()
                     if (activeCallId == call.id) {
                         activeCallId = null
                         _activeCall.value = null
@@ -1799,7 +1845,12 @@ class AppController(
         val selfId = api.userId ?: ""
         val title = state.conversationTitle
         val home = api.gatewayHomeId.orEmpty()
-        return "$base/call#api=${encodeParam(base)}&ws=${encodeParam(ws)}&token=${encodeParam(token)}&callId=${encodeParam(state.call.id)}&userId=${encodeParam(selfId)}&kind=${encodeParam(state.call.kind)}&title=${encodeParam(title)}&caller=${if (state.isCaller) "1" else "0"}&home=${encodeParam(home)}"
+        val me = (_auth.value as? AuthState.LoggedIn)?.user
+        val selfName = me?.displayName?.takeIf { it.isNotBlank() } ?: me?.username ?: "Вы"
+        val people = state.call.participants
+            .filter { it.state != "declined" && it.state != "left" && it.state != "missed" }
+            .joinToString("|") { p -> "${p.userId}~${p.displayName?.takeIf { it.isNotBlank() } ?: p.username}" }
+        return "$base/call#api=${encodeParam(base)}&ws=${encodeParam(ws)}&token=${encodeParam(token)}&callId=${encodeParam(state.call.id)}&userId=${encodeParam(selfId)}&kind=${encodeParam(state.call.kind)}&title=${encodeParam(title)}&caller=${if (state.isCaller) "1" else "0"}&home=${encodeParam(home)}&people=${encodeParam(people)}&selfName=${encodeParam(selfName)}"
     }
 
     private fun encodeParam(value: String): String = buildString {

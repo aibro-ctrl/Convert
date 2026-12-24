@@ -11,6 +11,8 @@ interface CallPageParams {
   title: string;
   caller: boolean;
   home: string;
+  people: Array<{ userId: string; name: string }>;
+  selfName: string;
 }
 
 function parseParams(): CallPageParams {
@@ -28,6 +30,15 @@ function parseParams(): CallPageParams {
     title: q.get('title') || 'Звонок',
     caller: q.get('caller') === '1',
     home: q.get('home') || '',
+    people: (() => {
+      const raw = q.get('people') || '';
+      if (!raw) return [];
+      return raw.split('|').map((entry) => {
+        const [userId, ...rest] = entry.split('~');
+        return { userId: userId || '', name: rest.join('~') || 'Участник' };
+      }).filter((p) => p.userId);
+    })(),
+    selfName: q.get('selfName') || '',
   };
 }
 
@@ -82,15 +93,31 @@ export default function CallPage() {
     const apiBase = `${params.api}/api/v1${gateway}`;
     const wsUrl = `${params.ws}/api/v1${gateway}/ws`;
 
+    const notifyNativeEnded = () => {
+      try {
+        const bridge = (window as any).ConvertCall;
+        if (bridge?.ended) { bridge.ended(); return; }
+      } catch { /* ignore */ }
+      try { document.title = 'CONVERT_CALL_ENDED'; } catch { /* ignore */ }
+    };
+
     const finishLocally = () => {
       if (disposed) return;
       setEnded(true);
       session?.destroy();
       sessionRef.current = null;
       try { ws?.close(); } catch { /* ignore */ }
+      notifyNativeEnded();
     };
 
     const loadCall = async () => {
+      // Compose/Android passes participants in the URL hash so the call screen needs no cross-origin fetch.
+      if (params.people.length > 0) {
+        return {
+          id: params.callId,
+          participants: params.people.map((p) => ({ userId: p.userId, displayName: p.name, state: 'joined' })),
+        };
+      }
       const res = await fetch(`${apiBase}/calls/${encodeURIComponent(params.callId)}`, {
         headers: { Authorization: `Bearer ${params.token}` },
       });
@@ -120,15 +147,16 @@ export default function CallPage() {
             const signal = { fromUserId: String(payload.fromUserId || ''), data: payload.data as P2PSignal };
             if (sessionReadyRef.current && session) session.handleSignal(signal.fromUserId, signal.data);
             else signalQueueRef.current.push(signal);
-          } else if (data?.type === 'call.ended' || (data?.type === 'call.updated' && payload?.status === 'ended')) {
-            finishLocally();
+          } else if (data?.type === 'call.ended' || data?.type === 'call.declined' || (data?.type === 'call.updated' && payload?.status === 'ended')) {
+            const endedId = String(payload?.id || payload?.callId || '');
+            if (endedId === params.callId || !endedId) finishLocally();
           }
         };
         ws.onerror = () => {
           window.clearTimeout(timeout);
           reject(new Error('Не удалось подключиться к серверу сигнализации'));
         };
-        ws.onclose = () => { /* handled below on call end */ };
+        ws.onclose = () => { /* handled when the call ends */ };
       } catch (e) {
         reject(e);
       }
@@ -184,7 +212,8 @@ export default function CallPage() {
   const session = sessionRef.current;
   const view: P2PView | null = session?.getView() || null;
   const selfId = params.userId;
-  const selfName = call?.participants?.find((p: CallParticipant) => p.userId === selfId)?.displayName
+  const selfName = params.selfName
+    || call?.participants?.find((p: CallParticipant) => p.userId === selfId)?.displayName
     || call?.participants?.find((p: CallParticipant) => p.userId === selfId)?.username || 'Вы';
   const others: CallParticipant[] = (call?.participants || []).filter((p: CallParticipant) => p.userId !== selfId);
   const peerById = new Map((view?.peers || []).map((p) => [p.userId, p] as const));
@@ -194,6 +223,17 @@ export default function CallPage() {
   const apiBase = `${params.api}/api/v1${gateway}`;
 
   const hangup = async () => {
+    try {
+      const bridge = (window as any).ConvertCall;
+      if (bridge?.end) {
+        bridge.end();
+        setEnded(true);
+        sessionRef.current?.destroy();
+        sessionRef.current = null;
+        try { wsRef.current?.close(); } catch { /* ignore */ }
+        return;
+      }
+    } catch { /* ignore */ }
     try {
       await fetch(`${apiBase}/calls/${encodeURIComponent(params.callId)}/leave`, {
         method: 'POST', headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' }, body: '{}',
