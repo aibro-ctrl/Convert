@@ -346,8 +346,8 @@
 1. Запушить ветку и прогнать GitHub Actions (особенно job `docker`, `windows`, `android`).
 2. На тестовом VPS с чистой Ubuntu выполнить `deployment/install.sh`; исправить возможные несовместимости compose/образов; проверить `status.sh`, `backup.sh`, `restore.sh`.
 3. Развернуть три клиента, пройти чек-лист `TESTING.md`, особенно звонки через TURN и групповые звонки.
-4. Реализовать ETL `scripts/migrate-legacy.mjs` (Node + `pg`) по правилам `MIGRATION.md`, покрыть тестом на синтетической `kv_store_b0f1e6d5`.
-5. Добавить WebSocket-подписку в Web (единый `RealtimeProvider`) и убрать лишние polling-интервалы; закрыть оставшиеся частичные баги.
+4. ~~Реализовать ETL `scripts/migrate-legacy.mjs` (Node + `pg`) по правилам `MIGRATION.md`, покрыть тестом на синтетической `kv_store_b0f1e6d5`~~ — реализовано и покрыто тестом; остаётся запуск на реальной базе.
+5. ~~Добавить WebSocket-подписку в Web (единый `RealtimeProvider`) и убрать лишние polling-интервалы; закрыть оставшиеся частичные баги~~ — WebSocket подключён, закрыты BUG-11/12/20/30; BUG-26 требует проверки на мобильном браузере.
 6. ~~Удалить `legacy/edge-function`~~ — удалён.
 7. Подключить FCM (`google-services.json`) и проверить push на реальном устройстве.
 
