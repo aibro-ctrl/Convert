@@ -4,7 +4,8 @@ import { toast } from '../ui/sonner';
 import { CvAvatar, highlightParts } from './ui';
 import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
-import { Search as SearchIcon, UserPlus, UserMinus, Check, X as XIcon, MessageCircle } from '../ui/icons';
+import { Search as SearchIcon, UserPlus, UserMinus, Check, X as XIcon, MessageCircle, Phone, Video } from '../ui/icons';
+import { useCalls } from '../../contexts/CallContext';
 
 type FriendWithKey = User & { requestKey?: string };
 
@@ -25,6 +26,7 @@ export function ContactsPanel({
   const [searching, setSearching] = useState(false);
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [sentRequests, setSentRequests] = useState<Record<string, boolean>>({});
+  const { startCall } = useCalls();
 
   const load = async () => {
     setError(null);
@@ -86,6 +88,23 @@ export function ContactsPanel({
       onOpenRoom((res.room || res) as Room);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось открыть диалог');
+    } finally {
+      setPending((p) => ({ ...p, [userId]: false }));
+    }
+  };
+
+  const callUser = async (user: User, kind: 'audio' | 'video') => {
+    const userId = user.id;
+    setPending((p) => ({ ...p, [userId]: true }));
+    try {
+      const res = user.remote && user.address
+        ? await roomsAPI.createFederated(user.address)
+        : await dmAPI.create(userId);
+      const room = (res.room || res) as Room;
+      onOpenRoom(room);
+      await startCall(room.id, user.display_name || user.username, kind);
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось начать звонок');
     } finally {
       setPending((p) => ({ ...p, [userId]: false }));
     }
@@ -193,6 +212,9 @@ export function ContactsPanel({
                     {!isFriend && outgoing && (
                       <span className="cv-badge-soft" title="Ожидает подтверждения">Заявка отправлена</span>
                     )}
+                    <button type="button" className="cv-icon-btn" title="Позвонить" aria-label="Позвонить" disabled={Boolean(pending[hit.id])} onClick={() => void callUser(hit, 'audio')}>
+                      <Phone className="w-4 h-4" />
+                    </button>
                     <button type="button" className="cv-icon-btn" title="Написать" aria-label="Написать сообщение" disabled={Boolean(pending[hit.id])} onClick={() => write(hit)}>
                       <MessageCircle className="w-4 h-4" />
                     </button>
@@ -242,6 +264,8 @@ export function ContactsPanel({
                     <div className="cv-chat-item__bottom"><span className="cv-chat-item__preview">@{friend.username}{friend.status_text ? ` · ${friend.status_text}` : ''}</span></div>
                   </div>
                   <div style={{ display: 'flex', gap: 2 }}>
+                    <button type="button" className="cv-icon-btn" title="Позвонить" aria-label={`Позвонить ${friend.username}`} disabled={Boolean(pending[friend.id])} onClick={() => void callUser(friend, 'audio')}><Phone className="w-4 h-4" /></button>
+                    <button type="button" className="cv-icon-btn" title="Видеозвонок" aria-label={`Видеозвонок ${friend.username}`} disabled={Boolean(pending[friend.id])} onClick={() => void callUser(friend, 'video')}><Video className="w-4 h-4" /></button>
                     <button type="button" className="cv-icon-btn" title="Написать" aria-label={`Написать ${friend.username}`} disabled={Boolean(pending[friend.id])} onClick={() => write(friend)}><MessageCircle className="w-4 h-4" /></button>
                     <button type="button" className="cv-icon-btn" title="Удалить из друзей" aria-label={`Удалить ${friend.username} из друзей`} onClick={() => removeFriend(friend)}><UserMinus className="w-4 h-4" /></button>
                   </div>

@@ -205,6 +205,20 @@ actual object PlatformBridge {
 
     actual fun notify(title: String, body: String) {
         runCatching { trayIcon?.displayMessage(title, body, TrayIcon.MessageType.INFO) }
+        // Incoming calls should be noticeable even when the window is hidden in the tray.
+        if (title.contains("звонок", ignoreCase = true) || title.contains("звонка", ignoreCase = true)) {
+            runCatching {
+                java.awt.Toolkit.getDefaultToolkit().beep()
+                Thread {
+                    Thread.sleep(280)
+                    runCatching {
+                        java.awt.Toolkit.getDefaultToolkit().beep()
+                        Thread.sleep(280)
+                        java.awt.Toolkit.getDefaultToolkit().beep()
+                    }
+                }.apply { isDaemon = true }.start()
+            }
+        }
     }
 
     actual fun openUrl(url: String) {

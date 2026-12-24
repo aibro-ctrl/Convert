@@ -1704,6 +1704,10 @@ private suspend fun ApplicationCall.handleAchievementActivity(app: ConvertApp) {
 
 private suspend fun ApplicationCall.handleIncomingCalls(app: ConvertApp) {
     val p = auth(app)
+    app.calls.expireStale().forEach { stale ->
+        val recipients = stale.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+        app.emitToUsers(recipients, "call.ended", jsonPayload(stale.copy(livekitUrl = app.config.livekitUrl)), stale.conversationId)
+    }
     val list = app.calls.incoming(p.id).map { it.copy(livekitUrl = app.config.livekitUrl) }
     respond(buildJsonObject { put("calls", appJson.encodeToJsonElement(list)) })
 }
@@ -1722,6 +1726,21 @@ private suspend fun ApplicationCall.handleStartCall(app: ConvertApp) {
     val call = app.calls.start(convId, p.id, req.kind).copy(livekitUrl = app.config.livekitUrl)
     val invited = call.participants.filter { it.userId != p.id.toString() && it.state == "invited" }.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
     app.emitToUsers(invited, "call.incoming", jsonPayload(call), convId.toString())
+    if (app.push.fcmEnabled || app.push.apnsEnabled) {
+        val callerName = p.user.displayName ?: p.user.username
+        for (recipient in invited) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    app.push.send(
+                        recipient,
+                        if (call.kind == "video") "Входящий видеозвонок" else "Входящий звонок",
+                        callerName,
+                        mapOf("type" to "call", "callId" to call.id, "conversationId" to convId.toString(), "kind" to call.kind),
+                    )
+                }
+            }
+        }
+    }
     val token = tokenFor(app, call, p)
     respond(HttpStatusCode.Created, buildJsonObject {
         put("call", appJson.encodeToJsonElement(call)); put("token", appJson.encodeToJsonElement(token))
@@ -2101,6 +2120,31 @@ private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertAp
                 "presence" -> app.hub.broadcastAll("presence", buildJsonObject {
                     put("userId", profile.id.toString()); put("online", app.hub.isOnline(uid))
                 })
+                "call.signal" -> {
+                    val callId = obj["callId"]?.jsonPrimitive?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: continue
+                    val to = obj["toUserId"]?.jsonPrimitive?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: continue
+                    val data = obj["data"] as? JsonObject ?: continue
+                    if (to == uid) continue
+                    val convId = app.db.readOnly { c ->
+                        val cid = c.queryOne("select conversation_id from call_sessions where id = ? and status in ('ringing','active')", callId) { it.uuid("conversation_id") } ?: return@readOnly null
+                        val fromOk = c.queryOne("select 1 as x from call_participants where call_id = ? and user_id = ? and state in ('joined','invited')", callId, uid) { true } == true
+                        val toOk = c.queryOne("select 1 as x from call_participants where call_id = ? and user_id = ?", callId, to) { true } == true
+                        if (fromOk && toOk) cid else null
+                    } ?: continue
+                    app.hub.sendToUser(
+                        to,
+                        RealtimeEvent(
+                            "call.signal",
+                            buildJsonObject {
+                                put("callId", callId.toString())
+                                put("fromUserId", uid.toString())
+                                put("data", data)
+                            },
+                            convId.toString(),
+                            Instant.now().toString(),
+                        ),
+                    )
+                }
             }
         }
     } finally {

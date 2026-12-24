@@ -93,6 +93,22 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
         return db.readOnly { c -> load(c, callId) } ?: throw ServiceException(500, "Не удалось создать звонок")
     }
 
+    /** Finishes calls that kept ringing past the timeout so they become missed instead of ringing forever. */
+    fun expireStale(seconds: Long = 60): List<CallDto> {
+        val expired = db.tx { c ->
+            val ids = c.query(
+                "select id from call_sessions where status = 'ringing' and started_at < now() - (? * interval '1 second') for update",
+                seconds,
+            ) { it.uuid("id") }
+            for (id in ids) {
+                c.exec("update call_sessions set status = 'ended', ended_at = now(), ended_reason = 'no_answer' where id = ?", id)
+                c.exec("update call_participants set state = case when state = 'joined' then 'left' when state = 'invited' then 'missed' else state end, left_at = coalesce(left_at, now()) where call_id = ?", id)
+            }
+            ids
+        }
+        return if (expired.isEmpty()) emptyList() else db.readOnly { c -> expired.mapNotNull { load(c, it) } }
+    }
+
     fun incoming(userId: UUID): List<CallDto> = db.readOnly { c ->
         c.query(
             """select cs.id from call_sessions cs
@@ -133,8 +149,8 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
     }
 
     fun decline(callId: UUID, userId: UUID): CallDto = db.tx { c ->
-        val row = c.queryOne("select status, conversation_id from call_sessions where id = ? for update", callId) {
-            it.getString("status") to it.uuid("conversation_id")
+        val row = c.queryOne("select status, conversation_id, started_by from call_sessions where id = ? for update", callId) {
+            Triple(it.getString("status"), it.uuid("conversation_id"), it.uuid("started_by"))
         } ?: throw ServiceException(404, "Звонок не найден")
         messages.requireAccess(c, row.second, userId, allowPublicAutoJoin = false)
         if (row.first == "ended") return@tx load(c, callId)!!
@@ -142,11 +158,14 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
             ?: throw ServiceException(403, "Вы не участник звонка")
         if (participant == "joined") throw ServiceException(400, "Нельзя отклонить звонок, к которому вы уже подключились")
         c.exec("update call_participants set state = 'declined', left_at = now() where call_id = ? and user_id = ?", callId, userId)
-        // If nobody has joined the call and no invitees are pending, finish it.
-        val remaining = c.queryOne("select count(*) as c from call_participants where call_id = ? and state in ('invited','joined')", callId) { it.getInt("c") } ?: 0
         c.exec("update notifications set read_at = coalesce(read_at, now()) where type = 'incoming_call' and user_id = ? and action_data ->> 'callId' = ?", userId, callId.toString())
-        if (remaining == 0) {
+        // End the call when no invitees are pending and nobody except the caller has joined (1:1 decline).
+        val pending = c.queryOne("select count(*) as c from call_participants where call_id = ? and state = 'invited'", callId) { it.getInt("c") } ?: 0
+        val joinedOthers = c.queryOne("select count(*) as c from call_participants where call_id = ? and state = 'joined' and user_id <> ?", callId, row.third) { it.getInt("c") } ?: 0
+        if (pending == 0 && joinedOthers == 0) {
             c.exec("update call_sessions set status = 'ended', ended_at = now(), ended_by = ?, ended_reason = 'declined' where id = ?", userId, callId)
+            c.exec("update call_participants set state = case when state = 'joined' then 'left' when state = 'invited' then 'missed' else state end, left_at = coalesce(left_at, now()) where call_id = ?", callId)
+            c.exec("update notifications set read_at = coalesce(read_at, now()) where type = 'incoming_call' and action_data ->> 'callId' = ?", callId.toString())
         }
         load(c, callId)!!
     }

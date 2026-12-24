@@ -1,17 +1,15 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Room, RoomEvent, Track, VideoPresets, ExternalE2EEKeyProvider, isE2EESupported } from '../vendor/livekit-client.mjs';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { callsAPI, BackendCall, BackendCallToken, getApiOrigin } from '../utils/api';
 import { useAuth } from './AuthContext';
 import { toast } from '../components/ui/sonner';
-import { b64urlEncode, decryptCallKey, encryptCallKey } from '../utils/e2ee';
+import { sendRealtimeFrame } from '../utils/realtime';
+import { P2PCallSession, P2PSignal, P2PView } from '../utils/p2pCall';
 
 interface ActiveCall {
   call: BackendCall;
   token: BackendCallToken;
   isCaller: boolean;
   title: string;
-  /** Shared media key wrapped per participant device by the caller (null when E2EE is unavailable). */
-  e2eeKey?: string | null;
 }
 
 interface CallContextValue {
@@ -31,8 +29,66 @@ export function useCalls() {
   return ctx;
 }
 
+// Call signals can arrive before the callee accepts and mounts the call stage; queue them per call.
+interface CallSignal { callId: string; fromUserId: string; data: P2PSignal }
+const callSignalQueues = new Map<string, CallSignal[]>();
+let activeCallSignalHandler: ((signal: CallSignal) => void) | null = null;
+
+function deliverCallSignal(signal: CallSignal) {
+  if (activeCallSignalHandler) {
+    activeCallSignalHandler(signal);
+    return;
+  }
+  const queue = callSignalQueues.get(signal.callId) || [];
+  if (queue.length > 80) queue.shift();
+  queue.push(signal);
+  callSignalQueues.set(signal.callId, queue);
+}
+
+function drainCallSignals(callId: string): CallSignal[] {
+  const queue = callSignalQueues.get(callId) || [];
+  callSignalQueues.delete(callId);
+  return queue;
+}
+
 function initials(name: string) {
   return (name || '?').trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
+}
+
+/** Soft two-tone ringtone built with WebAudio (no asset required). */
+function startRingtone(): () => void {
+  let ctx: AudioContext | null = null;
+  const beep = () => {
+    try {
+      const Ctor = window.AudioContext || (window as any).webkitAudioContext;
+      if (!Ctor) return;
+      if (!ctx) ctx = new Ctor();
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      [880, 660].forEach((freq, i) => {
+        const osc = ctx!.createOscillator();
+        const gain = ctx!.createGain();
+        const at = now + i * 0.26;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.exponentialRampToValueAtTime(0.11, at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+        osc.connect(gain).connect(ctx!.destination);
+        osc.start(at);
+        osc.stop(at + 0.23);
+      });
+    } catch { /* audio may be blocked before first gesture */ }
+  };
+  beep();
+  const timer = window.setInterval(beep, 1800);
+  return () => {
+    window.clearInterval(timer);
+    try { void ctx?.close(); } catch { /* ignore */ }
+  };
+}
+
+function normalizeCall(raw: any): BackendCall {
+  return raw as BackendCall;
 }
 
 export function CallProvider({ children }: { children: React.ReactNode }) {
@@ -62,14 +118,82 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       }
     };
     poll();
-    const interval = setInterval(poll, 3500);
-    // Signaling events arrive over the shared WebSocket; poll immediately instead of waiting
-    // for the next timer tick, while keeping polling as a fallback on older gateways.
+    const interval = setInterval(poll, 3000);
     const onRealtime = (event: Event) => {
       const data = (event as CustomEvent).detail;
-      if (!data?.type) return;
-      if (data.type === 'call.incoming' || data.type === 'call.accepted' || data.type === 'call.declined' || data.type === 'call.ended' || data.type === 'call.updated' || data.type === 'call.participant_left') {
-        void poll();
+      const type = data?.type;
+      if (!type) return;
+      const payload = data.payload || data;
+      if (type === 'call.signal') {
+        if (payload?.callId && payload?.fromUserId && payload?.data) {
+          const signal = { callId: String(payload.callId), fromUserId: String(payload.fromUserId), data: payload.data as P2PSignal };
+          if (activeCallSignalHandler) activeCallSignalHandler(signal);
+          else {
+            const queue = callSignalQueues.get(signal.callId) || [];
+            if (queue.length > 80) queue.shift();
+            queue.push(signal);
+            callSignalQueues.set(signal.callId, queue);
+          }
+        }
+        return;
+      }
+      if (type === 'call.incoming') {
+        const call = normalizeCall(payload);
+        if (call?.id && call.startedBy !== user.id && call.id !== activeRef.current?.call.id) {
+          setIncoming((prev) => prev.some((c) => c.id === call.id) ? prev : [...prev, call]);
+        }
+        return;
+      }
+      if (type === 'call.accepted' || type === 'call.updated') {
+        const call = normalizeCall(payload);
+        if (call?.id) {
+          setIncoming((prev) => prev.filter((c) => c.id !== call.id));
+          setActive((prev) => prev && prev.call.id === call.id ? { ...prev, call: { ...prev.call, ...call } } : prev);
+        }
+        return;
+      }
+      if (type === 'call.declined') {
+        const call = normalizeCall(payload);
+        if (call?.id) {
+          setIncoming((prev) => prev.filter((c) => c.id !== call.id));
+          setActive((prev) => {
+            if (prev && prev.call.id === call.id && prev.isCaller) {
+              toast.info(call.status === 'ended' ? 'Звонок отклонён' : 'Участник отклонил звонок');
+              return null;
+            }
+            return prev;
+          });
+        }
+        return;
+      }
+      if (type === 'call.ended') {
+        const call = normalizeCall(payload);
+        if (call?.id) {
+          setIncoming((prev) => prev.filter((c) => c.id !== call.id));
+          setActive((prev) => {
+            if (prev && prev.call.id === call.id) {
+              toast.info('Звонок завершён');
+              return null;
+            }
+            return prev;
+          });
+        }
+        return;
+      }
+      if (type === 'call.participant_left') {
+        const call = normalizeCall(payload);
+        if (call?.id) {
+          setActive((prev) => {
+            if (!prev || prev.call.id !== call.id) return prev;
+            const selfId = user.id;
+            const otherJoined = (call.participants || []).some((p) => p.userId !== selfId && p.state === 'joined');
+            if (call.status === 'ended' || !otherJoined) {
+              toast.info('Звонок завершён');
+              return null;
+            }
+            return { ...prev, call: { ...prev.call, ...call } };
+          });
+        }
       }
     };
     window.addEventListener('convert:realtime', onRealtime);
@@ -80,6 +204,38 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user]);
 
+  // Ring and notify when an incoming call arrives in a hidden/minimized tab.
+  const incomingKey = incoming.map((c) => c.id).join(',');
+  useEffect(() => {
+    if (!incoming.length || active) return;
+    const call = incoming[0];
+    const stopRing = startRingtone();
+    const previousTitle = document.title;
+    document.title = '📞 Входящий звонок — Convert';
+    let notification: Notification | null = null;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        notification = new Notification(call.kind === 'video' ? 'Входящий видеозвонок' : 'Входящий звонок', {
+          body: `${call.startedByName || 'Пользователь'} · ${call.conversationName || 'Convert'}`,
+          tag: `convert-call-${call.id}`,
+          requireInteraction: true,
+          silent: true,
+        });
+        notification.onclick = () => { window.focus(); notification?.close(); };
+      } catch { /* notifications may be unavailable */ }
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission().catch(() => {});
+    }
+    const onVisible = () => { if (!document.hidden) notification?.close(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      stopRing();
+      document.title = previousTitle;
+      try { notification?.close(); } catch { /* ignore */ }
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [incomingKey, active?.call.id]);
+
   const startCall = useCallback(async (conversationId: string, title: string, kind: 'audio' | 'video') => {
     if (activeRef.current) {
       toast.info('Вы уже в звонке');
@@ -87,42 +243,19 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const result = await callsAPI.start(conversationId, kind);
-      let e2eeKey: string | null = null;
-      try {
-        const key = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
-        const participantIds = result.call.participants.map((p) => p.userId);
-        const envelopes = await encryptCallKey(participantIds, key);
-        if (envelopes.length > 0) {
-          await callsAPI.putE2ee(result.call.id, envelopes);
-          e2eeKey = key;
-        }
-      } catch (e) {
-        console.warn('Call E2EE: unable to publish wrapped call key', e);
-      }
-      setActive({ call: result.call, token: result.token, isCaller: true, title, e2eeKey });
+      setActive({ call: result.call, token: result.token, isCaller: true, title });
     } catch (error: any) {
       toast.error(error?.message || 'Не удалось начать звонок');
     }
   }, []);
 
   const acceptCall = useCallback(async (call: BackendCall) => {
+    setIncoming((prev) => prev.filter((c) => c.id !== call.id));
     try {
       const result = await callsAPI.accept(call.id);
-      let e2eeKey: string | null = null;
-      try {
-        for (let attempt = 0; attempt < 12 && !e2eeKey; attempt++) {
-          const wrapped = await callsAPI.getE2ee(call.id).catch(() => ({ envelopes: [] }));
-          if (wrapped.envelopes?.length) e2eeKey = await decryptCallKey(wrapped.envelopes);
-          if (!e2eeKey) await new Promise((resolve) => setTimeout(resolve, 400));
-        }
-      } catch (e) {
-        console.warn('Call E2EE: unable to obtain wrapped call key', e);
-      }
-      setIncoming((prev) => prev.filter((c) => c.id !== call.id));
-      setActive({ call: result.call, token: result.token, isCaller: false, title: call.conversationName || 'Звонок', e2eeKey });
+      setActive({ call: result.call, token: result.token, isCaller: false, title: call.conversationName || 'Звонок' });
     } catch (error: any) {
       toast.error(error?.message || 'Не удалось принять звонок');
-      setIncoming((prev) => prev.filter((c) => c.id !== call.id));
     }
   }, []);
 
@@ -156,21 +289,27 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       {children}
       {active && <CallOverlay active={active} onEnded={endActiveCall} />}
       {!active && incoming.length > 0 && (
-        <IncomingCallDialog call={incoming[0]} onAccept={() => acceptCall(incoming[0])} onDecline={() => declineCall(incoming[0])} />
+        <IncomingCallDialog
+          call={incoming[0]}
+          onAccept={() => acceptCall(incoming[0])}
+          onDecline={() => declineCall(incoming[0])}
+        />
       )}
     </CallContext.Provider>
   );
 }
 
 function IncomingCallDialog({ call, onAccept, onDecline }: { call: BackendCall; onAccept: () => void; onDecline: () => void }) {
+  const caller = call.startedByName || 'Пользователь';
   return (
     <div className="cv-call-overlay" role="dialog" aria-modal="true" aria-label="Входящий звонок">
       <div className="cv-incoming">
-        <span className="cv-incoming__icon">{call.kind === 'video' ? '🎥' : '📞'}</span>
+        <span className="cv-incoming__icon cv-incoming__icon--pulse">{call.kind === 'video' ? '🎥' : '📞'}</span>
+        <div className="cv-incoming__avatar">{initials(caller)}</div>
         <h2 className="cv-incoming__title">{call.kind === 'video' ? 'Входящий видеозвонок' : 'Входящий звонок'}</h2>
-        <p className="cv-incoming__sub">{call.startedByName || 'Пользователь'} · {call.conversationName || 'Convert'}</p>
+        <p className="cv-incoming__sub">{caller}{call.conversationName ? ` · ${call.conversationName}` : ''}</p>
         <div className="cv-incoming__actions">
-          <button type="button" onClick={onDecline} className="cv-btn cv-btn--ghost cv-incoming__btn">Отклонить</button>
+          <button type="button" onClick={onDecline} className="cv-btn cv-btn--ghost cv-incoming__btn cv-incoming__btn--decline">Отклонить</button>
           <button type="button" onClick={onAccept} className="cv-btn cv-btn--primary cv-incoming__btn">Принять</button>
         </div>
       </div>
@@ -178,322 +317,146 @@ function IncomingCallDialog({ call, onAccept, onDecline }: { call: BackendCall; 
   );
 }
 
-/** Attaches a LiveKit track to a media element and always detaches it on cleanup. */
-function VideoView({ track, muted, className }: { track: any; muted?: boolean; className?: string }) {
-  const ref = useRef<HTMLVideoElement>(null);
+function StreamView({ stream, video, muted, className }: { stream: MediaStream; video: boolean; muted?: boolean; className?: string }) {
+  const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   useEffect(() => {
     const el = ref.current;
-    if (!el || !track) return;
-    // Set the properties before attaching: LiveKit calls play() inside attach(), and a local preview
-    // that is not muted yet is blocked by the browser's autoplay policy (black tile, paused video).
+    if (!el) return;
     el.muted = Boolean(muted);
-    el.autoplay = true;
-    el.playsInline = true;
-    const tryPlay = () => {
-      if (el.paused) void el.play().catch(() => {});
-    };
-    try {
-      track.attach(el);
-    } catch {
-      // track may already be ended
-    }
+    if (el.srcObject !== stream) el.srcObject = stream;
+    const tryPlay = () => { if (el.paused) void el.play().catch(() => {}); };
     tryPlay();
     el.addEventListener('loadedmetadata', tryPlay);
     el.addEventListener('canplay', tryPlay);
-    const timers = [window.setTimeout(tryPlay, 200), window.setTimeout(tryPlay, 900)];
+    const timers = [window.setTimeout(tryPlay, 150), window.setTimeout(tryPlay, 800)];
     return () => {
       timers.forEach((t) => window.clearTimeout(t));
       el.removeEventListener('loadedmetadata', tryPlay);
       el.removeEventListener('canplay', tryPlay);
-      try {
-        track.detach(el);
-      } catch {
-        // ignore
-      }
     };
-  }, [track, muted]);
-  return <video ref={ref} autoPlay playsInline muted={muted} className={className || 'cv-call__video'} />;
-}
-
-function AudioView({ track }: { track: any }) {
-  const ref = useRef<HTMLAudioElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || !track) return;
-    try {
-      track.attach(el);
-    } catch {
-      // ignore
-    }
-    void el.play().catch(() => {});
-    return () => {
-      try {
-        track.detach(el);
-      } catch {
-        // ignore
-      }
-    };
-  }, [track]);
-  return <audio ref={ref} autoPlay />;
+  }, [stream, muted, video]);
+  if (video) return <video ref={ref as React.RefObject<HTMLVideoElement>} autoPlay playsInline muted={muted} className={className || 'cv-call__video'} />;
+  return <audio ref={ref as React.RefObject<HTMLAudioElement>} autoPlay muted={muted} />;
 }
 
 function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => void }) {
-  const roomRef = useRef<Room | null>(null);
-  const [, forceRender] = useReducer((x: number) => x + 1, 0);
-  const endedRef = useRef(false);
-  const handedOffRef = useRef(false);
+  const { user } = useAuth();
+  const [tick, setTick] = useState(0);
+  const [, forceRender] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const sessionRef = useRef<P2PCallSession | null>(null);
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
-  const [status, setStatus] = useState('Подключение…');
-  const [error, setError] = useState<string | null>(null);
-  const [cameraNoFrames, setCameraNoFrames] = useState(false);
-  const [micOn, setMicOn] = useState(true);
-  const [camOn, setCamOn] = useState(active.call.kind === 'video');
-  const [screenOn, setScreenOn] = useState(false);
-  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
-  const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
-  const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
-  // Preferred devices are chosen in Settings → Звонки и аудио and applied to every new call.
-  const savedDevices = (() => {
-    try { return JSON.parse(localStorage.getItem('convert-call-devices') || '{}'); } catch { return {}; }
-  })();
-  const [selectedCam, setSelectedCam] = useState(savedDevices.cam || '');
-  const [selectedMic, setSelectedMic] = useState(savedDevices.mic || '');
-  const [selectedSpeaker, setSelectedSpeaker] = useState(savedDevices.speaker || '');
-  const isVideo = active.call.kind === 'video';
+  const endedRef = useRef(false);
 
   useEffect(() => {
-    let disposed = false;
-    let room: Room | null = null;
-    let worker: Worker | null = null;
+    if (!user) { onEndedRef.current(); return; }
     endedRef.current = false;
-
-    const buildRoom = async () => {
-      let e2ee: any = undefined;
-      if (active.e2eeKey && isE2EESupported()) {
-        try {
-          const keyProvider = new ExternalE2EEKeyProvider();
-          await keyProvider.setKey(active.e2eeKey);
-          worker = new Worker('/livekit-e2ee-worker.js');
-          e2ee = { keyProvider, worker };
-        } catch (e) {
-          console.warn('Call E2EE: worker initialization failed, continuing without media encryption', e);
-          e2ee = undefined;
-        }
-      }
-      if (disposed) return;
-      // 720p capture with simulcast layers: full-screen tiles get the sharp layer, weak networks drop to 360p.
-      const r = new Room({
-        adaptiveStream: true,
-        dynacast: true,
-        videoCaptureDefaults: { resolution: VideoPresets.h720.resolution },
-        publishDefaults: {
-          simulcast: true,
-          videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h720],
-          videoEncoding: { maxBitrate: 2_000_000, maxFramerate: 30 },
-        },
-        ...(e2ee ? { e2ee } : {}),
-      });
-      room = r;
-      roomRef.current = r;
-      const bump = () => { if (!disposed) forceRender(); };
-      const finish = () => {
-        if (endedRef.current || disposed) return;
-        endedRef.current = true;
-        onEndedRef.current();
-      };
-      const refreshDevices = async () => {
-        try {
-          const cams = await Room.getLocalDevices('videoinput');
-          const mics = await Room.getLocalDevices('audioinput');
-          const outs = await Room.getLocalDevices('audiooutput').catch(() => [] as MediaDeviceInfo[]);
-          if (disposed) return;
-          setCameras(cams); setMicrophones(mics); setSpeakers(outs);
-        } catch { /* device enumeration can fail without permissions */ }
-      };
-      r
-        .on(RoomEvent.Connected, async () => {
-          if (disposed) return;
-          setStatus('Подключено');
-          bump();
-          try {
-            await r.localParticipant.setMicrophoneEnabled(true);
-            setMicOn(true);
-          } catch (e: any) {
-            setMicOn(false);
-            setError('Нет доступа к микрофону. Разрешите использование микрофона в настройках браузера.');
-          }
-          if (isVideo) {
-            try {
-              await r.localParticipant.setCameraEnabled(true);
-              setCamOn(true);
-              window.setTimeout(() => {
-                if (disposed) return;
-                const preview = document.querySelector('.cv-call__tile.is-mirror video') as HTMLVideoElement | null;
-                if (preview && preview.videoWidth === 0) setCameraNoFrames(true);
-              }, 4500);
-            } catch (e: any) {
-              setCamOn(false);
-              setError('Нет доступа к камере. Разрешите использование камеры в настройках браузера.');
-            }
-          }
-          await refreshDevices();
-          bump();
-        })
-        .on(RoomEvent.Reconnecting, () => setStatus('Переподключение…'))
-        .on(RoomEvent.Reconnected, () => setStatus('Подключено'))
-        .on(RoomEvent.Disconnected, () => {
-          setStatus('Звонок завершён');
-          if (handedOffRef.current) return;
-          finish();
-        })
-        .on(RoomEvent.ParticipantConnected, bump)
-        .on(RoomEvent.ParticipantDisconnected, bump)
-        .on(RoomEvent.TrackSubscribed, bump)
-        .on(RoomEvent.TrackUnsubscribed, bump)
-        .on(RoomEvent.LocalTrackPublished, bump)
-        .on(RoomEvent.LocalTrackUnpublished, bump)
-        .on(RoomEvent.ActiveSpeakersChanged, bump)
-        .on(RoomEvent.MediaDevicesChanged, () => { refreshDevices(); bump(); });
-      try {
-        await r.connect(active.token.livekitUrl, active.token.token);
-      } catch (e: any) {
-        if (!disposed) {
-          setError(`Не удалось подключиться к звонку: ${e?.message || 'неизвестная ошибка'}`);
-          setStatus('Ошибка подключения');
-        }
-      }
+    setError(null);
+    const participants = active.call.participants
+      .filter((p) => p.state !== 'declined' && p.state !== 'left' && p.state !== 'missed')
+      .map((p) => ({
+        userId: p.userId,
+        name: p.displayName || p.username || 'Участник',
+      }));
+    if (!participants.some((p) => p.userId === user.id)) {
+      participants.unshift({ userId: user.id, name: user.display_name || user.username });
+    }
+    const session = new P2PCallSession({
+      callId: active.call.id,
+      selfUserId: user.id,
+      kind: active.call.kind === 'video' ? 'video' : 'audio',
+      isCaller: active.isCaller,
+      participants,
+      sendSignal: (toUserId, data) => {
+        sendRealtimeFrame({ type: 'call.signal', callId: active.call.id, toUserId, data });
+      },
+      onUpdate: () => forceRender((x) => x + 1),
+      onError: (message) => setError(message),
+    });
+    sessionRef.current = session;
+    activeCallSignalHandler = (signal) => {
+      if (signal.callId === active.call.id) session.handleSignal(signal.fromUserId, signal.data);
     };
-    void buildRoom();
-
+    for (const queued of drainCallSignals(active.call.id)) {
+      session.handleSignal(queued.fromUserId, queued.data);
+    }
+    void session.start();
+    const noAnswerTimer = active.isCaller
+      ? window.setTimeout(() => {
+          if (!endedRef.current && !sessionRef.current?.isConnected()) {
+            toast.error('Нет ответа');
+            endedRef.current = true;
+            onEndedRef.current();
+          }
+        }, 50_000)
+      : null;
+    const statusTimer = window.setInterval(() => forceRender((x) => x + 1), 1500);
     return () => {
-      disposed = true;
-      try { room?.removeAllListeners(); room?.disconnect(); } catch { /* ignore */ }
-      try { worker?.terminate(); } catch { /* ignore */ }
-      roomRef.current = null;
+      if (noAnswerTimer) window.clearTimeout(noAnswerTimer);
+      window.clearInterval(statusTimer);
+      activeCallSignalHandler = null;
+      session.destroy();
+      sessionRef.current = null;
+      callSignalQueues.delete(active.call.id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active.call.id, active.token.token, active.e2eeKey]);
+  }, [active.call.id, user?.id]);
 
-  const toggleMic = async () => {
-    const room = roomRef.current;
-    if (!room) return;
-    try {
-      const next = !micOn;
-      await room.localParticipant.setMicrophoneEnabled(next);
-      setMicOn(next);
-    } catch (e: any) {
-      setError(`Не удалось переключить микрофон: ${e?.message || e}`);
-    }
-  };
+  const session = sessionRef.current;
+  const view: P2PView | null = session?.getView() || null;
+  const isVideo = active.call.kind === 'video';
+  const selfName = user ? (user.display_name || user.username) : 'Вы';
+  const selfId = user?.id || '';
+  const otherParticipants = active.call.participants.filter((p) => p.userId !== selfId);
+  const peerById = new Map((view?.peers || []).map((p) => [p.userId, p] as const));
+  const localVideoTrack = view?.localStream?.getVideoTracks()[0];
+  const screenTrack = view?.screenStream?.getVideoTracks()[0];
+  const localHasVideo = Boolean(isVideo && (view?.screenStream || (view?.camOn && localVideoTrack)));
+  const localPreview = view?.screenStream || view?.localStream || null;
+  const totalParticipants = 1 + otherParticipants.length;
 
-  const toggleCam = async () => {
-    const room = roomRef.current;
-    if (!room) return;
-    try {
-      const next = !camOn;
-      await room.localParticipant.setCameraEnabled(next);
-      setCamOn(next);
-      if (next) setCameraNoFrames(false);
-    } catch (e: any) {
-      setError(`Не удалось переключить камеру: ${e?.message || e}`);
-    }
-  };
-
-  const toggleScreen = async () => {
-    const room = roomRef.current;
-    if (!room) return;
-    try {
-      const next = !screenOn;
-      await room.localParticipant.setScreenShareEnabled(next);
-      setScreenOn(next);
-      forceRender();
-    } catch (e: any) {
-      if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') {
-        setError(`Не удалось показать экран: ${e?.message || e}`);
-      }
-    }
-  };
-
-  const switchCamera = async () => {
-    const room = roomRef.current;
-    if (!room || cameras.length < 2) return;
-    const currentIndex = Math.max(0, cameras.findIndex((c) => c.deviceId === selectedCam));
-    const next = cameras[(currentIndex + 1) % cameras.length];
-    try {
-      await room.switchActiveDevice('videoinput', next.deviceId);
-      setSelectedCam(next.deviceId);
-    } catch (e: any) {
-      setError(`Не удалось переключить камеру: ${e?.message || e}`);
-    }
-  };
-
-  const chooseDevice = async (kind: 'videoinput' | 'audioinput' | 'audiooutput', deviceId: string) => {
-    const room = roomRef.current;
-    if (!room) return;
-    try {
-      await room.switchActiveDevice(kind, deviceId);
-      if (kind === 'videoinput') setSelectedCam(deviceId);
-      if (kind === 'audioinput') setSelectedMic(deviceId);
-      if (kind === 'audiooutput') setSelectedSpeaker(deviceId);
-    } catch (e: any) {
-      setError(`Не удалось выбрать устройство: ${e?.message || e}`);
-    }
-  };
-
-  const room = roomRef.current;
-  const local = room?.localParticipant;
-  const localVideo = local?.getTrackPublication(Track.Source.Camera)?.track;
-  const localScreen = local?.getTrackPublication(Track.Source.ScreenShare)?.track;
-  const participants: Array<{ identity: string; name: string; isLocal: boolean; video: any; audio: any; speaking: boolean }> = [];
-  if (local) {
-    participants.push({
-      identity: local.identity,
-      name: local.name || 'Вы',
-      isLocal: true,
-      video: localScreen || localVideo,
-      audio: null,
-      speaking: local.isSpeaking,
-    });
-  }
-  if (room) {
-    room.remoteParticipants.forEach((p: any) => {
-      participants.push({
-        identity: p.identity,
-        name: p.name || p.identity,
-        isLocal: false,
-        video: p.getTrackPublication(Track.Source.Camera)?.track || p.getTrackPublication(Track.Source.ScreenShare)?.track,
-        audio: p.getTrackPublication(Track.Source.Microphone)?.track,
-        speaking: p.isSpeaking,
-      });
-    });
-  }
-
-  const callPageUrl = `${getApiOrigin()}/call#url=${encodeURIComponent(active.token.livekitUrl)}&token=${encodeURIComponent(active.token.token)}&kind=${encodeURIComponent(active.call.kind)}&title=${encodeURIComponent(active.title)}${active.e2eeKey ? `&e2eeKey=${encodeURIComponent(active.e2eeKey)}` : ''}`;
-  const openInRegularBrowser = () => {
-    handedOffRef.current = true;
-    try { void navigator.clipboard?.writeText(callPageUrl).catch(() => {}); } catch { /* clipboard may be unavailable */ }
-    window.open(callPageUrl, '_blank', 'noopener,noreferrer');
-    try { roomRef.current?.disconnect(); } catch { /* ignore */ }
+  const toggleMic = () => session?.setMicEnabled(!(view?.micOn ?? true));
+  const toggleCam = () => session?.setCamEnabled(!(view?.camOn ?? false));
+  const toggleScreen = () => { if (session) void session.toggleScreenShare().catch((e: any) => setError(e?.message || 'Не удалось показать экран')); };
+  const switchCamera = () => { if (session) void session.switchCamera().catch((e: any) => setError(e?.message || 'Не удалось переключить камеру')); };
+  const hangup = () => {
+    endedRef.current = true;
+    sessionRef.current?.destroy();
+    onEndedRef.current();
   };
 
   return (
     <div className="cv-call" role="dialog" aria-modal="true" aria-label="Звонок">
       <div className="cv-call__stage">
-        <div className="cv-call__grid" data-count={participants.length}>
-          {participants.map((p) => (
-            <div key={p.identity} className={`cv-call__tile${p.speaking ? ' is-speaking' : ''}${p.isLocal && isVideo ? ' is-mirror' : ''}`}>
-              {p.video ? (
-                <VideoView track={p.video} muted={p.isLocal} className="cv-call__video" />
-              ) : (
-                <div className="cv-call__avatar">{initials(p.name)}</div>
-              )}
-              <span className="cv-call__name">{p.name}{p.isLocal ? ' · вы' : ''}</span>
-            </div>
-          ))}
-        </div>
-        <div className="cv-call__audio">
-          {participants.filter((p) => !p.isLocal && p.audio).map((p) => <AudioView key={`audio-${p.identity}`} track={p.audio} />)}
+        <div className="cv-call__grid" data-count={totalParticipants}>
+          <div className={`cv-call__tile${isVideo && localHasVideo ? ' is-mirror' : ''}`}>
+            {localHasVideo && localPreview ? (
+              <StreamView stream={localPreview} video muted className="cv-call__video" />
+            ) : (
+              <div className="cv-call__avatar">{initials(selfName)}</div>
+            )}
+            <span className="cv-call__name">{selfName} · вы{view?.screenOn ? ' · экран' : ''}</span>
+          </div>
+          {otherParticipants.map((p) => {
+            const peer = peerById.get(p.userId);
+            const stream = peer?.stream || null;
+            const hasVideo = Boolean(stream && stream.getVideoTracks().length > 0);
+            const name = p.displayName || p.username || 'Участник';
+            return (
+              <div key={p.userId} className={`cv-call__tile${peer?.connected ? ' is-speaking' : ''}`}>
+                {hasVideo && stream ? (
+                  <StreamView stream={stream} video className="cv-call__video" />
+                ) : (
+                  <div className="cv-call__avatar">{initials(name)}</div>
+                )}
+                {!hasVideo && stream && <StreamView stream={stream} video={false} />}
+                <span className="cv-call__name">
+                  {name}{peer?.connected ? '' : ' · подключение…'}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -501,19 +464,12 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
         <div className="cv-call__meta">
           <span className="cv-call__title">{active.title}</span>
           <span className="cv-call__status">
-            <i className={status === 'Подключено' ? 'is-on' : ''} aria-hidden="true" />
-            {isVideo ? 'Видеозвонок' : 'Аудиозвонок'} · {status}
+            <i className={view?.connected ? 'is-on' : ''} aria-hidden="true" />
+            {isVideo ? 'Видеозвонок' : 'Аудиозвонок'} · {view?.status || 'Подключение…'}
           </span>
         </div>
-        <span className="cv-call__count">{participants.length}</span>
+        <span className="cv-call__count">{totalParticipants}</span>
       </div>
-
-      {cameraNoFrames && !error && (
-        <div className="cv-call__notice" role="status">
-          <span>Камера не передаёт кадры в этом встроенном браузере. Откройте звонок в обычном браузере — ссылка скопируется.</span>
-          <button type="button" onClick={openInRegularBrowser}>Открыть в браузере</button>
-        </div>
-      )}
 
       {error && (
         <div className="cv-call__error" role="alert">
@@ -523,23 +479,23 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
       )}
 
       <div className="cv-call__dock">
-        <button type="button" onClick={toggleMic} className={`cv-call__round${micOn ? '' : ' is-off'}`} aria-label={micOn ? 'Выключить микрофон' : 'Включить микрофон'} title={micOn ? 'Выключить микрофон' : 'Включить микрофон'}>
-          {micOn ? <IconMic /> : <IconMicOff />}
+        <button type="button" onClick={toggleMic} className={`cv-call__round${(view?.micOn ?? true) ? '' : ' is-off'}`} aria-label={(view?.micOn ?? true) ? 'Выключить микрофон' : 'Включить микрофон'} title={(view?.micOn ?? true) ? 'Выключить микрофон' : 'Включить микрофон'}>
+          {(view?.micOn ?? true) ? <IconMic /> : <IconMicOff />}
         </button>
         {isVideo && (
           <>
-            <button type="button" onClick={toggleCam} className={`cv-call__round${camOn ? '' : ' is-off'}`} aria-label={camOn ? 'Выключить камеру' : 'Включить камеру'} title={camOn ? 'Выключить камеру' : 'Включить камеру'}>
-              {camOn ? <IconCam /> : <IconCamOff />}
+            <button type="button" onClick={toggleCam} className={`cv-call__round${(view?.camOn ?? false) ? '' : ' is-off'}`} aria-label={(view?.camOn ?? false) ? 'Выключить камеру' : 'Включить камеру'} title={(view?.camOn ?? false) ? 'Выключить камеру' : 'Включить камеру'}>
+              {(view?.camOn ?? false) ? <IconCam /> : <IconCamOff />}
             </button>
-            <button type="button" onClick={switchCamera} disabled={cameras.length < 2} className="cv-call__round" aria-label="Сменить камеру" title="Сменить камеру">
+            <button type="button" onClick={switchCamera} className="cv-call__round" aria-label="Сменить камеру" title="Сменить камеру">
               <IconFlip />
             </button>
-            <button type="button" onClick={toggleScreen} className={`cv-call__round${screenOn ? ' is-active' : ''}`} aria-label={screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'} title={screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'}>
+            <button type="button" onClick={toggleScreen} className={`cv-call__round${view?.screenOn ? ' is-active' : ''}`} aria-label={view?.screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'} title={view?.screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'}>
               <IconScreen />
             </button>
           </>
         )}
-        <button type="button" onClick={() => { endedRef.current = true; roomRef.current?.disconnect(); onEnded(); }} className="cv-call__round cv-call__round--leave" aria-label="Завершить звонок" title="Завершить звонок">
+        <button type="button" onClick={hangup} className="cv-call__round cv-call__round--leave" aria-label="Завершить звонок" title="Завершить звонок">
           <IconHangup />
         </button>
       </div>

@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { toast } from '../ui/sonner';
-import { User as UserIcon, Shield, Crown, Star, Ban, Volume2, VolumeX, ArrowLeft, MessageCircle, UserPlus, UserMinus, Users as UsersIcon, Bell, Settings, Eye, Upload, Image as ImageIcon, Trash2, Check } from '../ui/icons';
+import { User as UserIcon, Shield, Crown, Star, Ban, Volume2, VolumeX, ArrowLeft, MessageCircle, UserPlus, UserMinus, Users as UsersIcon, Bell, Settings, Eye, Upload, Image as ImageIcon, Trash2, Check, Phone, Video } from '../ui/icons';
 import { ProfileSettings } from './ProfileSettings';
 import { NotificationsPanel } from './NotificationsPanel';
 import { compressImage } from '../../utils/imageCompression';
@@ -19,6 +19,7 @@ import { ACHIEVEMENTS, UserAchievementData } from '../../utils/achievements';
 import { fetchAPI } from '../../utils/api';
 import { fixMediaUrl } from '../../utils/urlFix';
 import { useAchievements } from '../../contexts/AchievementsContext';
+import { useCalls } from '../../contexts/CallContext';
 
 interface UserProfileProps {
   userId?: string; // Если указан, показываем профиль другого пользователя
@@ -33,6 +34,7 @@ interface UserProfileProps {
 export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, onNavigateToRoom, showFriendsTab }: UserProfileProps) {
   const { user, signout, refreshUser } = useAuth();
   const { tracker } = useAchievements();
+  const { startCall } = useCalls();
   const [viewedUser, setViewedUser] = useState<User | null>(null);
   const [friends, setFriends] = useState<User[]>([]);
   const [favoriteRoom, setFavoriteRoom] = useState<Room | null>(null);
@@ -61,6 +63,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const [showBlockDialog, setShowBlockDialog] = useState(false);
   const [showDeleteUserDialog, setShowDeleteUserDialog] = useState(false);
   const [showRemoveFriendDialog, setShowRemoveFriendDialog] = useState(false);
+  const [callingKind, setCallingKind] = useState<'audio' | 'video' | null>(null);
   const [selectedFriendId, setSelectedFriendId] = useState<string | null>(null);
 
   const isViewingOtherUser = !!userId && userId !== user?.id;
@@ -389,6 +392,24 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
     }
   };
 
+  const handleCallUser = async (target: User, kind: 'audio' | 'video') => {
+    if (callingKind) return;
+    setCallingKind(kind);
+    try {
+      const dm: any = target.remote && target.address
+        ? await roomsAPI.createFederated(target.address)
+        : await dmAPI.create(target.id);
+      const roomId = dm?.id || dm?.room?.id;
+      if (!roomId) throw new Error('Не удалось открыть диалог для звонка');
+      if (onOpenDM) onOpenDM(dm);
+      await startCall(roomId, target.display_name || target.username, kind);
+    } catch (error: any) {
+      toast.error(error?.message || 'Не удалось начать звонок');
+    } finally {
+      setCallingKind(null);
+    }
+  };
+
   const handleSendMessage = async (friendId: string) => {
     try {
       // Создаем или открываем DM чат с пользователем
@@ -604,311 +625,177 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
   // Если просмотр профиля другого пользователя
   if (isViewingOtherUser && viewedUser) {
-    const canShowEmail = isModerator; // Почта видна только админам и модераторам
-    
+    const canShowEmail = isModerator;
+    const displayName = viewedUser.display_name || viewedUser.username;
+    const avatarUrl = (viewedUser as any).avatar_url || (viewedUser as any).avatar;
+    const lastActivity = viewedUser.last_activity;
+    const lastSeenLabel = (() => {
+      if (viewedUser.status === 'online') return 'В сети';
+      if (!lastActivity) return 'Не в сети';
+      const diff = Date.now() - new Date(lastActivity).getTime();
+      if (diff < 3 * 60 * 1000) return 'В сети';
+      if (diff < 3_600_000) return `Был(а) ${Math.max(1, Math.floor(diff / 60_000))} мин назад`;
+      if (diff < 86_400_000) return `Был(а) ${Math.floor(diff / 3_600_000)} ч назад`;
+      return `Был(а) ${new Date(lastActivity).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}`;
+    })();
+    const latestAchievements = getLatestAchievements();
+    const friend = isFriend(viewedUser.id);
+    const blocked = isUserBlocked(viewedUser.id);
     return (
       <div className="h-full flex flex-col">
-        {/* Header */}
-        <div className="border-b p-4 flex items-center gap-3">
+        <div className="cv-profile-topbar">
           {onBack && (
-            <Button variant="ghost" size="icon" onClick={onBack}>
+            <button type="button" className="cv-icon-btn" onClick={onBack} aria-label="Назад">
               <ArrowLeft className="w-5 h-5" />
-            </Button>
+            </button>
           )}
-          <h2 className="text-xl">Профиль пользователя</h2>
+          <div>
+            <div className="cv-profile-topbar__title">Профиль</div>
+            <div className="cv-profile-topbar__sub">@{viewedUser.username}</div>
+          </div>
         </div>
 
-        {/* User Info */}
-        <div className="flex-1 overflow-y-auto p-6">
-          <Card>
-            <CardContent className="pt-6">
-              {/* Avatar at the top center */}
-              <div className="flex flex-col items-center gap-2 pb-4 mb-6 border-b">
-                <div 
-                  className={`w-32 h-32 rounded-full bg-primary/10 flex items-center justify-center overflow-hidden ${(viewedUser as any).avatar ? 'cursor-pointer hover:opacity-80 transition-opacity' : ''}`}
-                  onClick={() => {
-                    if ((viewedUser as any).avatar) {
-                      handleViewAvatar(fixMediaUrl((viewedUser as any).avatar));
-                    }
-                  }}
-                  title={(viewedUser as any).avatar ? 'Нажмите для просмотра' : ''}
+        <div className="flex-1 overflow-y-auto">
+          <div className="cv-profile-shell">
+            <div className="cv-profile-hero">
+              <div className="cv-profile-hero__cover" />
+              <div className="cv-profile-hero__main">
+                <button
+                  type="button"
+                  className="cv-profile-avatar"
+                  onClick={() => { if (avatarUrl) handleViewAvatar(fixMediaUrl(avatarUrl)); }}
+                  title={avatarUrl ? 'Открыть аватар' : ''}
                 >
-                  {(viewedUser as any).avatar ? (
-                    <img src={fixMediaUrl((viewedUser as any).avatar)} alt={viewedUser.username} className="w-full h-full object-cover" onError={(e) => console.error('Avatar load error:', e)} />
+                  {avatarUrl ? (
+                    <img src={fixMediaUrl(avatarUrl)} alt={viewedUser.username} />
                   ) : (
-                    <UserIcon className="w-16 h-16" />
+                    <span>{(displayName || '?').slice(0, 2).toUpperCase()}</span>
                   )}
+                  {viewedUser.status === 'online' && <span className="cv-profile-avatar__online" />}
+                </button>
+                <div className="cv-profile-hero__identity">
+                  <h1>{displayName}</h1>
+                  <div className="cv-profile-hero__handle">@{viewedUser.username}{viewedUser.status_text ? ` · ${viewedUser.status_text}` : ''}</div>
+                  <div className="cv-profile-hero__badges">
+                    <span className={`cv-profile-pill cv-profile-pill--role-${viewedUser.role}`}>
+                      {getRoleIcon(viewedUser.role)}{getRoleLabel(viewedUser.role)}
+                    </span>
+                    <span className="cv-profile-pill">{lastSeenLabel}</span>
+                  </div>
                 </div>
-                <div className="text-center">
-                  <h3 className="text-2xl mb-2">{(viewedUser as any).display_name || viewedUser.username}</h3>
-                  {(viewedUser as any).display_name && (
-                    <p className="text-sm text-muted-foreground mb-2">@{viewedUser.username}</p>
-                  )}
-                  <div className="flex items-center justify-center gap-2 mb-2">
-                    <Badge variant="outline" className="flex items-center gap-1">
-                      {getRoleIcon(viewedUser.role)}
-                      {getRoleLabel(viewedUser.role)}
-                    </Badge>
-                    {(() => {
-                      const lastActivity = viewedUser.last_activity;
-                      if (!lastActivity) return null;
-                      
-                      const lastActivityTime = new Date(lastActivity).getTime();
-                      const now = new Date().getTime();
-                      const diff = now - lastActivityTime;
-                      
-                      // Если активность была меньше 3 минут назад - онлайн
-                      if (diff < 3 * 60 * 1000) {
-                        return <Badge variant="default" className="bg-green-500">Онлайн</Badge>;
-                      }
-                      
-                      // Иначе показываем время последней активности
-                      const minutes = Math.floor(diff / (60 * 1000));
-                      const hours = Math.floor(diff / (60 * 60 * 1000));
-                      const days = Math.floor(diff / (24 * 60 * 60 * 1000));
-                      
-                      let timeText = '';
-                      if (days > 0) {
-                        timeText = `${days} д`;
-                      } else if (hours > 0) {
-                        timeText = `${hours} ч`;
-                      } else if (minutes > 0) {
-                        timeText = `${minutes} мин`;
-                      } else {
-                        timeText = 'только что';
-                      }
-                      
-                      return <Badge variant="outline">{timeText}</Badge>;
-                    })()}
-                  </div>
-                  
-                  <div className="flex items-center justify-center gap-2 mt-3 mb-1 flex-wrap">
-                    {isFriend(viewedUser.id) ? (
-                      <Badge variant="outline" className="flex items-center gap-1"><Check className="w-3.5 h-3.5" /> В друзьях</Badge>
-                    ) : pendingRequests[viewedUser.id] ? (
-                      <Button size="sm" variant="outline" disabled><UserPlus className="w-4 h-4 mr-1.5" /> Запрос отправлен</Button>
-                    ) : (
-                      <Button size="sm" onClick={() => handleAddFriend(viewedUser.id)} disabled={pendingRequests[viewedUser.id]}>
-                        <UserPlus className="w-4 h-4 mr-1.5" /> Добавить в друзья
-                      </Button>
-                    )}
-                    <Button size="sm" variant="secondary" onClick={() => handleSendMessage(viewedUser.id)}>
-                      <MessageCircle className="w-4 h-4 mr-1.5" /> Написать
-                    </Button>
-                  </div>
+                <div className="cv-profile-actions">
+                  <button type="button" className="cv-profile-action cv-profile-action--primary" disabled={callingKind !== null} onClick={() => void handleCallUser(viewedUser, 'audio')}>
+                    <Phone className="w-4 h-4" />{callingKind === 'audio' ? 'Соединение…' : 'Позвонить'}
+                  </button>
+                  <button type="button" className="cv-profile-action" disabled={callingKind !== null} onClick={() => void handleCallUser(viewedUser, 'video')}>
+                    <Video className="w-4 h-4" />Видео
+                  </button>
+                  <button type="button" className="cv-profile-action" onClick={() => handleSendMessage(viewedUser.id)}>
+                    <MessageCircle className="w-4 h-4" />Написать
+                  </button>
+                </div>
+              </div>
+            </div>
 
-                  {/* Последние 5 достижений */}
-                  {getLatestAchievements().length > 0 && (
-                    <div className="mt-3">
-                      <div 
-                        className="flex items-center justify-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
-                        onClick={() => setShowAllAchievements(true)}
-                        title="Нажмите, чтобы увидеть все достижения"
-                      >
-                        {getLatestAchievements().map((achievement: any) => (
-                          <div 
-                            key={achievement.id}
-                            className="text-2xl"
-                            title={achievement.name}
-                          >
-                            {achievement.icon}
-                          </div>
-                        ))}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        Все достижения
-                      </p>
-                    </div>
-                  )}
-                  
-                  {canShowEmail && (
-                    <p className="text-sm text-muted-foreground">{viewedUser.email}</p>
+            {(viewedUser.banned || viewedUser.muted) && (
+              <div className="cv-profile-alert">
+                {viewedUser.banned && <span><Ban className="w-4 h-4" /> Пользователь заблокирован</span>}
+                {viewedUser.muted && <span><VolumeX className="w-4 h-4" /> Пользователь в муте</span>}
+              </div>
+            )}
+
+            <div className="cv-profile-grid">
+              <div className="cv-profile-card">
+                <div className="cv-profile-card__title">О пользователе</div>
+                <div className="cv-profile-info">
+                  <div><span>Имя</span><strong>{displayName}</strong></div>
+                  <div><span>Логин</span><strong>@{viewedUser.username}</strong></div>
+                  <div><span>Статус</span><strong>{lastSeenLabel}</strong></div>
+                  {canShowEmail && viewedUser.email && <div><span>Email</span><strong>{viewedUser.email}</strong></div>}
+                  {viewedUser.address && <div><span>Адрес</span><strong>{viewedUser.address}</strong></div>}
+                  {((viewedUser as any).gender || (viewedUser as any).age || (viewedUser as any).interests) && (
+                    <>
+                      {(viewedUser as any).gender && (viewedUser as any).privacySettings?.showGender && <div><span>Пол</span><strong>{(viewedUser as any).gender === 'male' ? 'Мужской' : (viewedUser as any).gender === 'female' ? 'Женский' : 'Другой'}</strong></div>}
+                      {(viewedUser as any).age && (viewedUser as any).privacySettings?.showAge && <div><span>Возраст</span><strong>{(viewedUser as any).age}</strong></div>}
+                      {(viewedUser as any).interests && (viewedUser as any).privacySettings?.showInterests && <div><span>Интересы</span><strong>{(viewedUser as any).interests}</strong></div>}
+                    </>
                   )}
                 </div>
               </div>
 
-              {viewedUser.banned && (
-                <div className="p-4 bg-destructive/10 border border-destructive rounded mb-4">
-                  <p className="text-destructive flex items-center gap-2">
-                    <Ban className="w-4 h-4" />
-                    Этот пользователь заблокирован
-                  </p>
-                </div>
-              )}
-
-              {viewedUser.muted && (
-                <div className="p-4 bg-warning/10 border border-warning rounded mb-4">
-                  <p className="text-warning flex items-center gap-2">
-                    <VolumeX className="w-4 h-4" />
-                    Этот пользователь в муте
-                  </p>
-                </div>
-              )}
-
-              {/* Additional profile info */}
-              {((viewedUser as any).gender || (viewedUser as any).age || (viewedUser as any).interests) && (
-                <div className="p-4 bg-muted/30 rounded mb-4 space-y-2">
-                  {(viewedUser as any).gender && (viewedUser as any).privacySettings?.showGender && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Пол</p>
-                      <p>
-                        {(viewedUser as any).gender === 'male' ? 'Мужской' : 
-                         (viewedUser as any).gender === 'female' ? 'Женский' : 'Другой'}
-                      </p>
+              <div className="cv-profile-card">
+                <div className="cv-profile-card__title">Достижения</div>
+                {latestAchievements.length > 0 ? (
+                  <>
+                    <div className="cv-profile-achievements">
+                      {latestAchievements.map((achievement: any) => (
+                        <button key={achievement.id} type="button" className="cv-profile-achievement" title={achievement.name} onClick={() => setShowAllAchievements(true)}>
+                          <span>{achievement.icon}</span>
+                          <span>{achievement.name}</span>
+                        </button>
+                      ))}
                     </div>
-                  )}
-                  {(viewedUser as any).age && (viewedUser as any).privacySettings?.showAge && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Возраст</p>
-                      <p>{(viewedUser as any).age} лет</p>
-                    </div>
-                  )}
-                  {(viewedUser as any).interests && (viewedUser as any).privacySettings?.showInterests && (
-                    <div>
-                      <p className="text-sm text-muted-foreground">Интересы</p>
-                      <p>{(viewedUser as any).interests}</p>
-                    </div>
-                  )}
-                </div>
-              )}
+                    <button type="button" className="cv-profile-link" onClick={() => setShowAllAchievements(true)}>Все достижения</button>
+                  </>
+                ) : (
+                  <div className="cv-profile-empty">Достижений пока нет</div>
+                )}
+              </div>
+            </div>
 
-              {/* Moderation Actions for Admins/Moderators */}
-              {isModerator && viewedUser.id !== user?.id && (
-                <div className="space-y-3 mb-4 p-4 bg-muted/30 rounded">
-                  <h4 className="font-semibold mb-2">Управление пользователем</h4>
-                  
-                  {/* Mute/Unmute */}
+            {isModerator && viewedUser.id !== user?.id && (
+              <div className="cv-profile-card">
+                <div className="cv-profile-card__title">Управление пользователем</div>
+                <div className="cv-profile-moderation">
                   {!viewedUser.muted ? (
-                    <Button 
-                      variant="outline" 
-                      onClick={() => setShowMuteDialog(true)}
-                      disabled={!isAdmin && viewedUser.role === 'admin'}
-                      className="w-full justify-start"
-                    >
-                      <VolumeX className="w-4 h-4 mr-2" />
-                      Мут
-                    </Button>
+                    <button type="button" className="cv-profile-action" disabled={!isAdmin && viewedUser.role === 'admin'} onClick={() => setShowMuteDialog(true)}><VolumeX className="w-4 h-4" />Мут</button>
                   ) : (
-                    <Button 
-                      variant="outline" 
-                      onClick={handleUnmuteUser}
-                      disabled={!isAdmin && viewedUser.role === 'admin'}
-                      className="w-full justify-start"
-                    >
-                      <Volume2 className="w-4 h-4 mr-2" />
-                      Размутить
-                    </Button>
+                    <button type="button" className="cv-profile-action" disabled={!isAdmin && viewedUser.role === 'admin'} onClick={handleUnmuteUser}><Volume2 className="w-4 h-4" />Размутить</button>
                   )}
-
-                  {/* Ban/Unban (Azkaban) */}
                   {!viewedUser.banned ? (
-                    <Button 
-                      variant="outline"
-                      onClick={() => setShowBanDialog(true)}
-                      disabled={viewedUser.role === 'vip' || (!isAdmin && viewedUser.role === 'admin')}
-                      className="w-full justify-start"
-                    >
-                      <Ban className="w-4 h-4 mr-2" />
-                      Азкабан
-                    </Button>
+                    <button type="button" className="cv-profile-action" disabled={viewedUser.role === 'vip' || (!isAdmin && viewedUser.role === 'admin')} onClick={() => setShowBanDialog(true)}><Ban className="w-4 h-4" />Азкабан</button>
                   ) : (
-                    <Button 
-                      variant="outline"
-                      onClick={handleUnbanUser}
-                      disabled={!isAdmin && viewedUser.role === 'admin'}
-                      className="w-full justify-start"
-                    >
-                      <Ban className="w-4 h-4 mr-2" />
-                      Освободить из Азкабана
-                    </Button>
-                  )}
-
-                  {/* Role Management - только для администраторов */}
-                  {isAdmin && (
-                    <div className="space-y-2">
-                      <Label>Изменить роль</Label>
-                      <Select
-                        value={viewedUser.role}
-                        onValueChange={(value: User['role']) =>
-                          handleUpdateRole(viewedUser.id, value)
-                        }
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="user">Пользователь</SelectItem>
-                          <SelectItem value="vip">VIP</SelectItem>
-                          <SelectItem value="moderator">Модератор</SelectItem>
-                          <SelectItem value="admin">Администратор</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
+                    <button type="button" className="cv-profile-action" disabled={!isAdmin && viewedUser.role === 'admin'} onClick={handleUnbanUser}><Ban className="w-4 h-4" />Освободить</button>
                   )}
                 </div>
-              )}
-
-              {/* Friend Actions */}
-              <div className="space-y-2">
-                {isFriend(viewedUser.id) ? (
-                  <Button 
-                    variant="outline" 
-                    onClick={() => setShowRemoveFriendDialog(true)}
-                    className="w-full"
-                  >
-                    <UserMinus className="w-4 h-4 mr-2" />
-                    Удалить из друзей
-                  </Button>
-                ) : pendingRequests[viewedUser.id] ? (
-                  <Button 
-                    disabled
-                    variant="outline"
-                    className="w-full"
-                  >
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Запрос отправлен
-                  </Button>
-                ) : (
-                  <Button 
-                    onClick={() => handleAddFriend(viewedUser.id)}
-                    className="w-full"
-                    disabled={pendingRequests[viewedUser.id]}
-                  >
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Добавить в друзья
-                  </Button>
-                )}
-                
-                <Button 
-                  variant="secondary"
-                  onClick={() => handleSendMessage(viewedUser.id)}
-                  className="w-full"
-                >
-                  <MessageCircle className="w-4 h-4 mr-2" />
-                  Написать
-                </Button>
-
-                {isUserBlocked(viewedUser.id) ? (
-                  <Button variant="outline" onClick={handleUnblockUser} className="w-full">
-                    <UserMinus className="w-4 h-4 mr-2" />
-                    Разблокировать
-                  </Button>
-                ) : (
-                  <Button variant="outline" onClick={() => setShowBlockDialog(true)} className="w-full">
-                    <Ban className="w-4 h-4 mr-2" />
-                    Заблокировать
-                  </Button>
-                )}
-
-                {isAdmin && viewedUser.id !== user?.id && (
-                  <Button variant="destructive" onClick={() => setShowDeleteUserDialog(true)} className="w-full">
-                    <Trash2 className="w-4 h-4 mr-2" />
-                    Удалить пользователя
-                  </Button>
+                {isAdmin && (
+                  <div className="cv-profile-role">
+                    <Label>Роль</Label>
+                    <Select value={viewedUser.role} onValueChange={(value: User['role']) => handleUpdateRole(viewedUser.id, value)}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="user">Пользователь</SelectItem>
+                        <SelectItem value="vip">VIP</SelectItem>
+                        <SelectItem value="moderator">Модератор</SelectItem>
+                        <SelectItem value="admin">Администратор</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                 )}
               </div>
-            </CardContent>
-          </Card>
+            )}
+
+            <div className="cv-profile-card cv-profile-card--actions">
+              <div className="cv-profile-card__title">Действия</div>
+              <div className="cv-profile-secondary-actions">
+                {friend ? (
+                  <button type="button" className="cv-profile-action cv-profile-action--danger" onClick={() => { setSelectedFriendId(null); setShowRemoveFriendDialog(true); }}><UserMinus className="w-4 h-4" />Удалить из друзей</button>
+                ) : pendingRequests[viewedUser.id] ? (
+                  <button type="button" className="cv-profile-action" disabled><UserPlus className="w-4 h-4" />Запрос отправлен</button>
+                ) : (
+                  <button type="button" className="cv-profile-action" disabled={pendingRequests[viewedUser.id]} onClick={() => handleAddFriend(viewedUser.id)}><UserPlus className="w-4 h-4" />Добавить в друзья</button>
+                )}
+                {blocked ? (
+                  <button type="button" className="cv-profile-action" onClick={handleUnblockUser}><UserMinus className="w-4 h-4" />Разблокировать</button>
+                ) : (
+                  <button type="button" className="cv-profile-action cv-profile-action--danger" onClick={() => setShowBlockDialog(true)}><Ban className="w-4 h-4" />Заблокировать</button>
+                )}
+                {isAdmin && viewedUser.id !== user?.id && (
+                  <button type="button" className="cv-profile-action cv-profile-action--danger" onClick={() => setShowDeleteUserDialog(true)}><Trash2 className="w-4 h-4" />Удалить пользователя</button>
+                )}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Block user confirmation */}

@@ -1161,6 +1161,27 @@ class AppController(
         }
     }
 
+    fun callUser(user: User, kind: String) {
+        scope.launch {
+            try {
+                val address = user.address
+                val conv = if (user.remote && !address.isNullOrBlank()) {
+                    api.createFederatedConversation(address)
+                } else {
+                    api.directConversation(user.id)
+                }
+                upsertConversation(conv)
+                openConversation(conv)
+                val response = api.startCall(conv.id, kind)
+                activeCallId = response.call.id
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conv.title)
+                _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
     fun startFederatedChat(address: String, onDone: () -> Unit = {}) {
         val trimmed = address.trim()
         if (!trimmed.contains('@')) { emitError("Укажите адрес вида username@server"); return }
@@ -1512,17 +1533,7 @@ class AppController(
             try {
                 val response = api.startCall(conversation.id, kind)
                 activeCallId = response.call.id
-                var callKey: String? = null
-                runCatching {
-                    val key = E2eeB64.encode(E2eeCrypto.randomBytes(32))
-                    val participantIds = response.call.participants.map { it.userId }
-                    val envelopes = e2ee.encryptCallKey(participantIds, key)
-                    if (envelopes.isNotEmpty()) {
-                        api.publishE2eeCallKey(response.call.id, envelopes)
-                        callKey = key
-                    }
-                }
-                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conversation.title, e2eeKey = callKey)
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = true, conversationTitle = conversation.title)
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == response.call.id }
             } catch (e: Exception) {
                 emitError(friendlyError(e))
@@ -1535,17 +1546,8 @@ class AppController(
             try {
                 val response = api.acceptCall(call.id)
                 activeCallId = call.id
-                var callKey: String? = null
-                runCatching {
-                    repeat(12) {
-                        if (callKey != null) return@repeat
-                        val wrapped = runCatching { api.e2eeCallKey(call.id) }.getOrNull()
-                        if (wrapped != null && wrapped.envelopes.isNotEmpty()) callKey = e2ee.decryptCallKey(wrapped.envelopes)
-                        if (callKey == null) delay(400)
-                    }
-                }
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
-                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = false, conversationTitle = call.conversationName ?: "Звонок", e2eeKey = callKey)
+                _activeCall.value = ActiveCallState(response.call, response.token, isCaller = false, conversationTitle = call.conversationName ?: "Звонок")
             } catch (e: Exception) {
                 emitError(friendlyError(e))
                 _incomingCalls.value = _incomingCalls.value.filterNot { it.id == call.id }
@@ -1726,10 +1728,12 @@ class AppController(
 
     fun platformCallUrl(state: ActiveCallState): String {
         val base = api.baseUrl.trimEnd('/')
-        val url = state.token.livekitUrl
+        val ws = base.replaceFirst("https://", "wss://").replaceFirst("http://", "ws://")
+        val token = api.currentAccessToken().orEmpty()
+        val selfId = api.userId ?: ""
         val title = state.conversationTitle
-        val e2eeSuffix = state.e2eeKey?.let { "&e2eeKey=${encodeParam(it)}" } ?: ""
-        return "$base/call#url=${encodeParam(url)}&token=${encodeParam(state.token.token)}&kind=${state.call.kind}&title=${encodeParam(title)}$e2eeSuffix"
+        val home = api.gatewayHomeId.orEmpty()
+        return "$base/call#api=${encodeParam(base)}&ws=${encodeParam(ws)}&token=${encodeParam(token)}&callId=${encodeParam(state.call.id)}&userId=${encodeParam(selfId)}&kind=${encodeParam(state.call.kind)}&title=${encodeParam(title)}&caller=${if (state.isCaller) "1" else "0"}&home=${encodeParam(home)}"
     }
 
     private fun encodeParam(value: String): String = buildString {

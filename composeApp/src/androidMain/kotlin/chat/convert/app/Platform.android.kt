@@ -232,7 +232,8 @@ actual fun PlatformCallScreen(url: String, onEnded: () -> Unit) {
                     webChromeClient = object : WebChromeClient() {
                         override fun onPermissionRequest(request: PermissionRequest) {
                             val origin = request.origin?.toString().orEmpty()
-                            val trusted = origin.startsWith("https://") || origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1")
+                            val configuredOrigin = runCatching { java.net.URI(BuildConfig.DEFAULT_API_URL).let { "${it.scheme}://${it.authority}" } }.getOrDefault("")
+                            val trusted = origin.startsWith("https://") || origin.startsWith("http://10.0.2.2") || origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1") || (configuredOrigin.isNotEmpty() && origin.startsWith(configuredOrigin))
                             if (trusted) {
                                 request.grant(request.resources.filter {
                                     it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
@@ -294,19 +295,33 @@ actual object PlatformBridge {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
         val pending = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val isCall = title.contains("звонок", ignoreCase = true) || title.contains("звонка", ignoreCase = true)
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val callChannel = "convert_calls"
+        if (isCall) {
+            manager.createNotificationChannel(
+                NotificationChannel(callChannel, "Звонки", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "Входящие звонки Convert"
+                    enableVibration(true)
+                },
+            )
+        }
+        val builder = NotificationCompat.Builder(context, if (isCall) callChannel else CHANNEL_ID)
             .setSmallIcon(chat.convert.app.R.drawable.ic_convert_notification)
             .setColor(0xFF713BFF.toInt())
             .setColorized(false)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(if (isCall) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (isCall) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pending)
-            .build()
-        runCatching { NotificationManagerCompat.from(context).notify(System.currentTimeMillis().toInt(), notification) }
+        if (isCall) {
+            builder.setFullScreenIntent(pending, true).setOngoing(false)
+        }
+        val notification = builder.build()
+        runCatching { NotificationManagerCompat.from(context).notify(if (isCall) title.hashCode() else System.currentTimeMillis().toInt(), notification) }
     }
 
     actual fun openUrl(url: String) {

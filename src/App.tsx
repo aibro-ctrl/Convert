@@ -324,7 +324,7 @@ function MainApp() {
   const unreadChats = conversations
     .filter((c) => c.joined !== false && !c.is_archived && !c.is_muted)
     .reduce((sum, c) => sum + (c.unread_count?.[user.id] || 0), 0);
-  const mobileView = section === 'chats' && activeId && !viewingUserId ? 'chat' : 'list';
+  const mobileView = viewingUserId || (section === 'chats' && activeId) ? 'chat' : 'list';
   const hasSidebar = section !== 'settings';
 
   const openSettings = (sectionName: 'profile' | 'appearance' = 'profile') => {

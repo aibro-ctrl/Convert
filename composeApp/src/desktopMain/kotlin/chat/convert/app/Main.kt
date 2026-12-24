@@ -40,17 +40,18 @@ fun main() {
         var hiddenToTray by remember { mutableStateOf(false) }
         val icon = painterResource("icon.png")
 
-        if (!hiddenToTray) {
-            Window(
-                onCloseRequest = {
-                    if (trayAvailable) hiddenToTray = true else exitApplication()
-                },
-                title = "Convert",
-                icon = icon,
-                state = windowState,
-            ) {
-                App()
-            }
+        // Keep the Compose tree alive while hidden in the tray: AppController polls realtime events
+        // and incoming calls, so notifications and ring events continue to arrive in the background.
+        Window(
+            onCloseRequest = {
+                if (trayAvailable) hiddenToTray = true else exitApplication()
+            },
+            visible = !hiddenToTray,
+            title = "Convert",
+            icon = icon,
+            state = windowState,
+        ) {
+            App()
         }
 
         if (trayAvailable) {

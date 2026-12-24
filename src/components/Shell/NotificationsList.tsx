@@ -23,6 +23,46 @@ function timeLabel(iso: string): string {
   return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
 }
 
+interface NotificationGroup {
+  key: string;
+  type: string;
+  items: Notification[];
+  latest: Notification;
+  count: number;
+}
+
+function pluralCalls(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} звонок`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} звонка`;
+  return `${n} звонков`;
+}
+
+/** Missed/incoming call notifications from the same person are folded into one row. */
+function groupNotifications(items: Notification[]): NotificationGroup[] {
+  const groups: NotificationGroup[] = [];
+  const callIndex = new Map<string, number>();
+  for (const item of items) {
+    if (item.type === 'incoming_call') {
+      const actor = item.fromUserId || item.fromUsername || 'unknown';
+      const existing = callIndex.get(actor);
+      if (existing != null) {
+        const group = groups[existing];
+        group.items.push(item);
+        group.count += 1;
+        if (new Date(item.createdAt).getTime() > new Date(group.latest.createdAt).getTime()) group.latest = item;
+        continue;
+      }
+      callIndex.set(actor, groups.length);
+      groups.push({ key: `call:${actor}`, type: item.type, items: [item], latest: item, count: 1 });
+    } else {
+      groups.push({ key: item.id, type: item.type, items: [item], latest: item, count: 1 });
+    }
+  }
+  return groups;
+}
+
 export function NotificationsList({
   onOpenRoom,
   onOpenUser,
@@ -68,6 +108,8 @@ export function NotificationsList({
     };
   }, []);
 
+  const groups = groupNotifications(items);
+
   const markAll = async () => {
     try {
       await notificationsAPI.markAllAsRead();
@@ -78,24 +120,30 @@ export function NotificationsList({
     }
   };
 
-  const dismiss = async (item: Notification) => {
-    setPending((p) => ({ ...p, [item.id]: true }));
+  const dismissGroup = async (group: NotificationGroup) => {
+    setPending((p) => ({ ...p, [group.key]: true }));
     try {
-      await notificationsAPI.delete(item.id);
-      setItems((prev) => prev.filter((n) => n.id !== item.id));
-      if (!item.read) onUnreadChange?.(Math.max(0, items.filter((n) => !n.read).length - 1));
+      await Promise.all(group.items.map((n) => notificationsAPI.delete(n.id).catch(() => undefined)));
+      const removed = new Set(group.items.map((n) => n.id));
+      const next = items.filter((n) => !removed.has(n.id));
+      setItems(next);
+      onUnreadChange?.(groupNotifications(next).filter((g) => g.items.some((n) => !n.read)).length);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось скрыть уведомление');
     } finally {
-      setPending((p) => ({ ...p, [item.id]: false }));
+      setPending((p) => ({ ...p, [group.key]: false }));
     }
   };
 
-  const open = async (item: Notification) => {
-    if (!item.read) {
-      notificationsAPI.markAsRead(item.id).catch(() => undefined);
-      setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, read: true } : n)));
-      onUnreadChange?.(Math.max(0, items.filter((n) => !n.read && n.id !== item.id).length));
+  const openGroup = async (group: NotificationGroup) => {
+    const item = group.latest;
+    const unreadItems = group.items.filter((n) => !n.read);
+    if (unreadItems.length > 0) {
+      void Promise.all(unreadItems.map((n) => notificationsAPI.markAsRead(n.id).catch(() => undefined)));
+      const readIds = new Set(unreadItems.map((n) => n.id));
+      const next = items.map((n) => (readIds.has(n.id) ? { ...n, read: true } : n));
+      setItems(next);
+      onUnreadChange?.(groupNotifications(next).filter((g) => g.items.some((n) => !n.read)).length);
     }
     if (item.type === 'friend_request' && item.fromUserId) { onOpenUser(item.fromUserId); return; }
     if (item.roomId) { onOpenRoom(item.roomId, item.messageId); return; }
@@ -131,7 +179,7 @@ export function NotificationsList({
     }
   };
 
-  const unread = items.filter((n) => !n.read).length;
+  const unread = groups.filter((g) => g.items.some((n) => !n.read)).length;
 
   return (
     <>
@@ -157,36 +205,47 @@ export function NotificationsList({
             <span>Здесь появятся упоминания, заявки в друзья, приглашения в чаты и пропущенные звонки.</span>
           </div>
         ) : (
-          items.map((item) => {
-            const meta = TYPE_META[item.type] || { icon: <IconBell />, title: 'Событие' };
+          groups.map((group) => {
+            const item = group.latest;
+            const meta = item.type === 'incoming_call' && group.count > 1
+              ? { icon: <Phone />, title: group.count > 1 ? 'Пропущенные звонки' : 'Пропущенный звонок' }
+              : (TYPE_META[item.type] || { icon: <IconBell />, title: 'Событие' });
             const actor = item.fromUsername || 'Пользователь';
-            const friendRequest = item.type === 'friend_request' && item.fromUserId;
+            const friendRequest = group.type === 'friend_request' && item.fromUserId;
+            const unreadGroup = group.items.some((n) => !n.read);
             return (
               <div
-                key={item.id}
+                key={group.key}
                 role="button"
                 tabIndex={0}
-                className={`cv-notification ${item.read ? '' : 'is-unread'}`}
-                onClick={() => open(item)}
-                onKeyDown={(e) => { if (e.key === 'Enter') open(item); }}
+                className={`cv-notification ${unreadGroup ? 'is-unread' : ''}`}
+                onClick={() => void openGroup(group)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void openGroup(group); }}
               >
                 <span className="cv-notification__icon">{meta.icon}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="cv-notification__title">{meta.title} · {actor}</div>
+                  <div className="cv-notification__title">
+                    {meta.title} · {actor}
+                    {group.type === 'incoming_call' && group.count > 1 && (
+                      <span className="cv-badge-soft" style={{ marginLeft: 8 }}>{group.count}</span>
+                    )}
+                  </div>
                   <div className="cv-notification__text">
-                    {item.type === 'friend_request' && 'хочет добавить вас в друзья'}
-                    {item.type === 'friend_accepted' && 'принял(а) вашу заявку в друзья'}
-                    {item.type === 'mention' && `${item.roomName ? `${item.roomName}: ` : ''}${item.content || 'Вас упомянули в сообщении'}`}
-                    {item.type === 'reaction' && (item.content || 'Новая реакция на ваше сообщение')}
-                    {item.type === 'room_invite' && `приглашает в «${item.roomName || 'чат'}»`}
-                    {item.type === 'incoming_call' && `звонил(а) вам${item.roomName ? ` · ${item.roomName}` : ''}`}
-                    {!TYPE_META[item.type] && (item.content || 'Новое событие')}
+                    {group.type === 'friend_request' && 'хочет добавить вас в друзья'}
+                    {group.type === 'friend_accepted' && 'принял(а) вашу заявку в друзья'}
+                    {group.type === 'mention' && `${item.roomName ? `${item.roomName}: ` : ''}${item.content || 'Вас упомянули в сообщении'}`}
+                    {group.type === 'reaction' && (item.content || 'Новая реакция на ваше сообщение')}
+                    {group.type === 'room_invite' && `приглашает в «${item.roomName || 'чат'}»`}
+                    {group.type === 'incoming_call' && (group.count > 1
+                      ? `${pluralCalls(group.count)}${item.roomName ? ` · ${item.roomName}` : ''}`
+                      : `звонил(а) вам${item.roomName ? ` · ${item.roomName}` : ''}`)}
+                    {!TYPE_META[group.type] && (item.content || 'Новое событие')}
                   </div>
                   <div className="cv-notification__time">{timeLabel(item.createdAt)}</div>
                   {friendRequest && (
                     <div style={{ display: 'flex', gap: 6, marginTop: 8 }} onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={Boolean(pending[item.id])} onClick={() => acceptFriend(item)}><Check style={{ width: 14, height: 14 }} /> Принять</button>
-                      <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={Boolean(pending[item.id])} onClick={() => rejectFriend(item)}><XIcon style={{ width: 14, height: 14 }} /> Отклонить</button>
+                      <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={Boolean(pending[group.key])} onClick={() => acceptFriend(item)}><Check style={{ width: 14, height: 14 }} /> Принять</button>
+                      <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={Boolean(pending[group.key])} onClick={() => rejectFriend(item)}><XIcon style={{ width: 14, height: 14 }} /> Отклонить</button>
                     </div>
                   )}
                 </div>
@@ -195,8 +254,8 @@ export function NotificationsList({
                   className="cv-icon-btn"
                   style={{ width: 28, height: 28 }}
                   aria-label="Скрыть уведомление"
-                  disabled={Boolean(pending[item.id])}
-                  onClick={(e) => { e.stopPropagation(); dismiss(item); }}
+                  disabled={Boolean(pending[group.key])}
+                  onClick={(e) => { e.stopPropagation(); void dismissGroup(group); }}
                 >
                   <Trash2 style={{ width: 14, height: 14 }} />
                 </button>

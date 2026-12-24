@@ -2859,6 +2859,7 @@ private fun ContactsPane(controller: AppController, me: User) {
                             val where = if (u.remote) "федеративный пользователь" else "этот узел"
                             Text("@${u.username} · $where" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        IconButton(onClick = { controller.callUser(u, "audio") }) { Icon(Icons.Default.Call, "Позвонить") }
                         TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
                         if (u.id != me.id) {
                             when {
@@ -2904,6 +2905,8 @@ private fun ContactsPane(controller: AppController, me: User) {
                         Text(u.displayNameOrUsername, fontWeight = FontWeight.Medium)
                         Text("@${u.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    IconButton(onClick = { controller.callUser(u, "audio") }) { Icon(Icons.Default.Call, "Позвонить") }
+                    IconButton(onClick = { controller.callUser(u, "video") }) { Icon(Icons.Default.Videocam, "Видеозвонок") }
                     TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
                     TextButton(onClick = { controller.removeFriend(u.id); refreshKey++ }) { Text("Удалить") }
                 }
@@ -2912,26 +2915,60 @@ private fun ContactsPane(controller: AppController, me: User) {
     }
 }
 
+private data class NotificationGroup(
+    val key: String,
+    val items: List<Notification>,
+    val latest: Notification,
+    val unread: Boolean,
+) {
+    val isCallGroup: Boolean get() = latest.type == "incoming_call"
+}
+
+private fun groupNotifications(items: List<Notification>): List<NotificationGroup> {
+    val groups = mutableListOf<NotificationGroup>()
+    val callIndex = mutableMapOf<String, Int>()
+    for (n in items) {
+        if (n.type == "incoming_call") {
+            val actor = n.actorId ?: n.actorUsername ?: "unknown"
+            val index = callIndex[actor]
+            if (index != null) {
+                val g = groups[index]
+                val merged = g.items + n
+                val latest = if (n.createdAt > g.latest.createdAt) n else g.latest
+                groups[index] = NotificationGroup(g.key, merged, latest, merged.any { !it.read })
+                continue
+            }
+            callIndex[actor] = groups.size
+            groups.add(NotificationGroup("call:$actor", listOf(n), n, !n.read))
+        } else {
+            groups.add(NotificationGroup(n.id, listOf(n), n, !n.read))
+        }
+    }
+    return groups
+}
+
 @Composable
 private fun NotificationsPane(controller: AppController, notifications: List<Notification>) {
     LaunchedEffect(Unit) { controller.refreshNotifications() }
+    val groups = groupNotifications(notifications)
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Уведомления", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             TextButton(onClick = { controller.markAllNotificationsRead() }, enabled = notifications.any { !it.read }) { Text("Прочитать все") }
         }
-        if (notifications.isEmpty()) {
+        if (groups.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Уведомлений пока нет", color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(notifications, key = { it.id }) { n ->
+            items(groups, key = { it.key }) { group ->
+                val n = group.latest
                 Card(Modifier.fillMaxWidth().clickable {
-                    if (!n.read) controller.markNotificationReadPublic(n.id)
+                    if (group.unread) group.items.filter { !it.read }.forEach { controller.markNotificationReadPublic(it.id) }
                     n.conversationId?.let { controller.openConversationById(it, n.messageId) }
                 }) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (!n.read) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                            if (group.unread) Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 when (n.type) {
@@ -2939,19 +2976,28 @@ private fun NotificationsPane(controller: AppController, notifications: List<Not
                                     "friend_accepted" -> "Заявка принята"
                                     "mention" -> "Упоминание"
                                     "room_invite" -> "Приглашение в чат"
-                                    "incoming_call" -> "Входящий звонок"
+                                    "incoming_call" -> if (group.items.size > 1) "Пропущенные звонки" else "Пропущенный звонок"
                                     "message" -> "Новое сообщение"
                                     else -> "Событие"
                                 },
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                             )
+                            if (group.isCallGroup && group.items.size > 1) {
+                                Text("${group.items.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(end = 8.dp))
+                            }
                             Text(formatShortTime(n.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Text(buildString {
                             n.actorDisplayName?.let { append("$it: ") }
-                            append(n.content ?: n.conversationName ?: "Откройте чат, чтобы посмотреть подробности")
+                            if (group.isCallGroup) {
+                                if (group.items.size > 1) append("Пропущено звонков: ${group.items.size}")
+                                else append("Звонил(а) вам")
+                                n.conversationName?.let { append(" · $it") }
+                            } else {
+                                append(n.content ?: n.conversationName ?: "Откройте чат, чтобы посмотреть подробности")
+                            }
                         }, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (n.type == "friend_request" && !n.read) {
+                        if (n.type == "friend_request" && group.unread) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { controller.acceptFriendRequest(n) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Принять") }
                                 OutlinedButton(onClick = { controller.rejectFriendRequest(n) }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text("Отклонить") }

@@ -67,16 +67,18 @@ echo "[deploy] convert-${NEXT} is healthy"
 # 4. Drain the old slot through HAProxy (new connections go to the new slot only), then stop it.
 $SSH "python3 - <<'PY' || true
 import socket
-try:
-    s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3)
-    s.connect('/opt/convert-test/var/proxy.sock')
-    s.sendall(b'set server convert_apps/slot-${OLD} state drain\\n')
-    s.sendall(b'set server convert_apps/slot-${NEXT} state ready\\n')
-    print(s.recv(1024).decode(errors='ignore').strip())
-    s.close()
-except Exception as e:
-    print('proxy drain skipped:', e)
+def set_state(name, state):
+    try:
+        s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(3)
+        s.connect('/opt/convert-test/var/proxy.sock')
+        s.sendall(f'set server convert_apps/{name} state {state}\n'.encode())
+        print(name, state, s.recv(1024).decode(errors='ignore').strip() or 'ok')
+        s.close()
+    except Exception as e:
+        print('proxy state skipped:', name, state, e)
+set_state('slot-${OLD}', 'drain')
+set_state('slot-${NEXT}', 'ready')
 PY"
 sleep 8
 $SSH "systemctl stop convert-${OLD} || true; echo ${NEXT} > /opt/convert-test/var/active_slot; chown convert:convert /opt/convert-test/var/active_slot; systemctl set-property convert-${NEXT} CPUWeight=300 2>/dev/null || true"
@@ -93,7 +95,17 @@ systemctl start convert-${OLD}
 "
 for i in $(seq 1 120); do
   if $SSH "curl -sf --max-time 12 http://127.0.0.1:${OLD_PORT}/api/v1/health >/dev/null" 2>/dev/null; then
-    $SSH "systemctl set-property convert-${OLD} CPUWeight=100 2>/dev/null || true; systemctl set-property convert-${NEXT} CPUWeight=100 2>/dev/null || true"
+    $SSH "systemctl set-property convert-${OLD} CPUWeight=100 2>/dev/null || true; systemctl set-property convert-${NEXT} CPUWeight=100 2>/dev/null || true; python3 - <<'PY' || true
+import socket
+for name in ('slot-${OLD}', 'slot-${NEXT}'):
+    try:
+        s=socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(3)
+        s.connect('/opt/convert-test/var/proxy.sock')
+        s.sendall(f'set server convert_apps/{name} state ready\n'.encode())
+        s.recv(1024); s.close()
+    except Exception as e:
+        print('proxy ready skipped:', name, e)
+PY"
     break
   fi
   sleep 5
