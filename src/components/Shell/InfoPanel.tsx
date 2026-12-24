@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { isAttachmentLike } from '../../utils/messagePreview';
-import { Message, Room, messagesAPI, roomsAPI } from '../../utils/api';
+import { Message, Room, messagesAPI, roomsAPI, usersAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCalls } from '../../contexts/CallContext';
 import { useUiPreferences, formatBytes } from '../../contexts/UiPreferencesContext';
@@ -10,7 +10,8 @@ import { fixMediaUrl } from '../../utils/urlFix';
 import {
   IconArchive, IconBellOff, IconFileText, IconLink, IconMic, IconStar, IconSmartphone, IconInbox, IconMessageSquare,
 } from '../ui/cv-icons';
-import { Phone, Video, Pin, Trash2, X, User as UserIcon } from '../ui/icons';
+import { Phone, Video, Pin, Trash2, X, User as UserIcon, UserPlus, Check } from '../ui/icons';
+import { useFriendship } from '../../hooks/useFriendship';
 
 interface InfoPanelProps {
   room: Room;
@@ -46,6 +47,18 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
   const isFavorites = Boolean(room.is_favorites);
   const members = room.members_info || [];
   const directUsername = isDirect ? members.find((m) => m.user_id === room.other_user_id)?.username : undefined;
+  const directUserId = isDirect ? (room.other_user_id || room.other_user?.id || null) : null;
+  const [directAddress, setDirectAddress] = useState<string | null>(room.other_user?.address || null);
+  useEffect(() => {
+    setDirectAddress(room.other_user?.address || null);
+    if (!isDirect || !directUserId || room.other_user?.address) return;
+    let cancelled = false;
+    usersAPI.getById(directUserId)
+      .then((res) => { if (!cancelled) setDirectAddress(res.user?.address || null); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [isDirect, directUserId, room.other_user?.address]);
+  const friendship = useFriendship(directUserId, directAddress);
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
   const myRole = room.member_roles?.[user?.id || ''];
   const canManage = canModerate || myRole === 'owner' || myRole === 'admin';
@@ -189,6 +202,33 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
                 {room.is_muted ? <IconBellOff /> : <IconBellOff />} {room.is_muted ? 'Вкл. звук' : 'Без звука'}
               </button>
             </div>
+          )}
+          {isDirect && directUserId && friendship.status !== 'friend' && friendship.status !== 'loading' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', maxWidth: 280, marginTop: 12 }}>
+              {friendship.status === 'none' && (
+                <button type="button" className="cv-btn cv-btn--primary cv-btn--block" disabled={friendship.busy} onClick={() => void friendship.sendRequest()}>
+                  <UserPlus className="w-4 h-4" /> Добавить в друзья
+                </button>
+              )}
+              {friendship.status === 'outgoing' && (
+                <button type="button" className="cv-btn cv-btn--soft cv-btn--block" disabled>
+                  <Check className="w-4 h-4" /> Заявка отправлена
+                </button>
+              )}
+              {friendship.status === 'incoming' && (
+                <>
+                  <button type="button" className="cv-btn cv-btn--primary cv-btn--block" disabled={friendship.busy} onClick={() => void friendship.acceptRequest()}>
+                    <Check className="w-4 h-4" /> Принять заявку в друзья
+                  </button>
+                  <button type="button" className="cv-btn cv-btn--ghost cv-btn--block" disabled={friendship.busy} onClick={() => void friendship.rejectRequest()}>
+                    Отклонить
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {isDirect && directUserId && friendship.status === 'friend' && (
+            <div className="cv-badge-soft is-ok" style={{ marginTop: 10 }}>В друзьях</div>
           )}
         </div>
 

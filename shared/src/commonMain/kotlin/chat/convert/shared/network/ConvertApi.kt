@@ -53,6 +53,7 @@ import kotlinx.serialization.json.put
 @Serializable private data class ResetBody(val accessToken: String, val newPassword: String)
 @Serializable private data class ChangePasswordBody(val currentPassword: String, val newPassword: String)
 @Serializable private data class ChangeEmailBody(val newEmail: String, val password: String)
+@Serializable private data class FriendRequestBody(val address: String? = null)
 @Serializable private data class UpdateProfileBody(
     val displayName: String? = null,
     val statusText: String? = null,
@@ -361,7 +362,8 @@ class ConvertApi(
     suspend fun unblockUser(id: String): SimpleResponse = delete("/users/$id/block")
     suspend fun friends(): List<User> = get<FriendsBody>("/users/friends").friends
     suspend fun removeFriend(id: String): SimpleResponse = delete("/users/friends/$id")
-    suspend fun sendFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id")
+    suspend fun sendFriendRequest(id: String, address: String? = null): SimpleResponse =
+        if (address.isNullOrBlank()) post("/friends/requests/$id") else post("/friends/requests/$id", FriendRequestBody(address.trim()))
     suspend fun acceptFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id/accept")
     suspend fun rejectFriendRequest(id: String): SimpleResponse = post("/friends/requests/$id/reject")
     suspend fun incomingFriendRequests(): List<User> {

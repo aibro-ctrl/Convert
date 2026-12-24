@@ -1477,6 +1477,23 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     }
     val typingNames = typingMap[conv.id].orEmpty().filter { it != me.id }
     val canSend = conv.joined
+    val friendTarget = if (conv.isDirect) (conv.otherUser?.id ?: conv.memberIds.firstOrNull { it != me.id }) else null
+    var friendStatus by remember(conv.id) { mutableStateOf("loading") }
+    var friendRefresh by remember(conv.id) { mutableStateOf(0) }
+    LaunchedEffect(conv.id, friendRefresh) {
+        if (friendTarget == null) { friendStatus = "none"; return@LaunchedEffect }
+        val fl = runCatching { controller.api.friends() }.getOrDefault(emptyList())
+        if (fl.any { it.id == friendTarget }) {
+            friendStatus = "friend"
+        } else {
+            val inc = runCatching { controller.api.incomingFriendRequests() }.getOrDefault(emptyList())
+            friendStatus = when {
+                inc.any { it.id == friendTarget } -> "incoming"
+                friendStatus == "outgoing" -> "outgoing"
+                else -> "none"
+            }
+        }
+    }
 
     LaunchedEffect(messages.size, conv.id) {
         if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
@@ -1504,12 +1521,42 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                     )
                 }
                 // Primary actions stay in the bar; secondary ones live in the ⋮ menu to keep the title readable on phones.
+                if (friendTarget != null && friendStatus == "none") {
+                    IconButton(onClick = {
+                        friendStatus = "outgoing"
+                        controller.sendFriendRequest(friendTarget, conv.otherUser?.address) { friendRefresh++ }
+                    }) { Icon(Icons.Default.PersonAdd, "Добавить в друзья", tint = colors.textSecondary) }
+                } else if (friendTarget != null && friendStatus == "incoming") {
+                    IconButton(onClick = { controller.acceptFriendRequestFrom(friendTarget) { friendRefresh++ } }) {
+                        Icon(Icons.Default.Check, "Принять заявку в друзья", tint = colors.accent)
+                    }
+                }
                 IconButton(onClick = { controller.startCall(conv, "audio") }, enabled = conv.joined) { Icon(Icons.Default.Call, "Аудиозвонок", tint = colors.textSecondary) }
                 IconButton(onClick = { controller.startCall(conv, "video") }, enabled = conv.joined) { Icon(Icons.Default.Videocam, "Видеозвонок", tint = colors.textSecondary) }
                 var menu by remember { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Меню", tint = colors.textSecondary) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (friendTarget != null && friendStatus != "friend") {
+                            DropdownMenuItem(
+                                text = { Text(when (friendStatus) {
+                                    "incoming" -> "Принять заявку в друзья"
+                                    "outgoing" -> "Заявка отправлена"
+                                    else -> "Добавить в друзья"
+                                }) },
+                                enabled = friendStatus != "outgoing",
+                                onClick = {
+                                    menu = false
+                                    if (friendStatus == "incoming") {
+                                        controller.acceptFriendRequestFrom(friendTarget) { friendRefresh++ }
+                                    } else {
+                                        friendStatus = "outgoing"
+                                        controller.sendFriendRequest(friendTarget, conv.otherUser?.address) { friendRefresh++ }
+                                    }
+                                },
+                                leadingIcon = { Icon(if (friendStatus == "incoming") Icons.Default.Check else Icons.Default.PersonAdd, null) },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(if (conv.isMuted) "Включить звук" else "Отключить звук") },
                             onClick = { menu = false; controller.toggleMute(conv) },
@@ -2224,12 +2271,12 @@ private fun ContactsPane(controller: AppController, me: User) {
                             Text("@${u.username} · $where" + if (u.isOnline) " · в сети" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         TextButton(onClick = { controller.startDirect(u) }) { Text("Написать") }
-                        if (u.id != me.id && !u.remote) {
+                        if (u.id != me.id) {
                             when {
                                 friendIds.contains(u.id) -> Text("В друзьях", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                                 incomingIds.contains(u.id) -> TextButton(onClick = { controller.acceptFriendRequestFrom(u.id) { refreshKey++ } }) { Text("Принять") }
                                 sent.contains(u.id) -> Text("Заявка отправлена", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                                else -> TextButton(onClick = { sent = sent + u.id; controller.sendFriendRequest(u.id) }) { Text("В друзья") }
+                                else -> TextButton(onClick = { sent = sent + u.id; controller.sendFriendRequest(u.id, u.address) { refreshKey++ } }) { Text("В друзья") }
                             }
                         }
                     }

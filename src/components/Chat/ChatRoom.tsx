@@ -10,6 +10,7 @@ import { sendRealtimeFrame } from '../../utils/realtime';
 import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
+import { useFriendship } from '../../hooks/useFriendship';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
@@ -44,6 +45,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
   const e2eeReady = useE2eeReadyVersion();
+  const dmFriendshipId = room.type === 'dm' && !room.is_favorites ? (room.other_user_id || room.other_user?.id || null) : null;
+  const dmFriendship = useFriendship(dmFriendshipId, room.other_user?.address);
   const { startCall } = useCalls();
   usePresenceVersion();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -908,6 +911,30 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             </Dialog>
           )}
 
+          {room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'none' && (
+            <button
+              type="button"
+              className="cv-header-btn"
+              title="Добавить в друзья"
+              aria-label="Добавить в друзья"
+              disabled={dmFriendship.busy}
+              onClick={() => void dmFriendship.sendRequest()}
+            >
+              <UserPlus className="w-4 h-4" />
+            </button>
+          )}
+          {room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'incoming' && (
+            <button
+              type="button"
+              className="cv-header-btn"
+              title="Принять заявку в друзья"
+              aria-label="Принять заявку в друзья"
+              disabled={dmFriendship.busy}
+              onClick={() => void dmFriendship.acceptRequest()}
+            >
+              <UserPlus className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             className="cv-header-btn"
@@ -957,6 +984,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                   y={moreMenu.y}
                   onClose={() => setMoreMenu(null)}
                   items={[
+                    ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'none' ? [{ label: 'Добавить в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.sendRequest() }] : []),
+                    ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'incoming' ? [{ label: 'Принять заявку в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.acceptRequest() }] : []),
                     ...(onOpenFriends ? [{ label: 'Друзья и контакты', icon: <MessageCircle className="w-4 h-4" />, onClick: onOpenFriends }] : []),
                     ...((canModerate || isCreator) && !isAzkaban ? [{ label: 'Управление чатом', icon: <Settings className="w-4 h-4" />, onClick: () => setShowRoomManagement(true) }] : []),
                     ...(onToggleInfo ? [{ label: infoOpen ? 'Скрыть информацию' : 'Информация о чате', icon: <IconInfo className="w-4 h-4" />, onClick: () => onToggleInfo() }] : []),

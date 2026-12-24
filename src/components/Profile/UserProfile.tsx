@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { toast } from '../ui/sonner';
-import { User as UserIcon, Shield, Crown, Star, Ban, Volume2, VolumeX, ArrowLeft, MessageCircle, UserPlus, UserMinus, Users as UsersIcon, Bell, Settings, Eye, Upload, Image as ImageIcon, Trash2 } from '../ui/icons';
+import { User as UserIcon, Shield, Crown, Star, Ban, Volume2, VolumeX, ArrowLeft, MessageCircle, UserPlus, UserMinus, Users as UsersIcon, Bell, Settings, Eye, Upload, Image as ImageIcon, Trash2, Check } from '../ui/icons';
 import { ProfileSettings } from './ProfileSettings';
 import { NotificationsPanel } from './NotificationsPanel';
 import { compressImage } from '../../utils/imageCompression';
@@ -682,6 +682,21 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                     })()}
                   </div>
                   
+                  <div className="flex items-center justify-center gap-2 mt-3 mb-1 flex-wrap">
+                    {isFriend(viewedUser.id) ? (
+                      <Badge variant="outline" className="flex items-center gap-1"><Check className="w-3.5 h-3.5" /> В друзьях</Badge>
+                    ) : pendingRequests[viewedUser.id] ? (
+                      <Button size="sm" variant="outline" disabled><UserPlus className="w-4 h-4 mr-1.5" /> Запрос отправлен</Button>
+                    ) : (
+                      <Button size="sm" onClick={() => handleAddFriend(viewedUser.id)} disabled={pendingRequests[viewedUser.id]}>
+                        <UserPlus className="w-4 h-4 mr-1.5" /> Добавить в друзья
+                      </Button>
+                    )}
+                    <Button size="sm" variant="secondary" onClick={() => handleSendMessage(viewedUser.id)}>
+                      <MessageCircle className="w-4 h-4 mr-1.5" /> Написать
+                    </Button>
+                  </div>
+
                   {/* Последние 5 достижений */}
                   {getLatestAchievements().length > 0 && (
                     <div className="mt-3">
