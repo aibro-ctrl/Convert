@@ -55,7 +55,17 @@ export function NotificationsList({
   useEffect(() => {
     load();
     const timer = setInterval(() => load(true), 10000);
-    return () => clearInterval(timer);
+    const onRealtime = (event: Event) => {
+      const type = (event as CustomEvent).detail?.type;
+      if (type === 'notification.created' || type === 'friend.accepted' || type === 'friend.rejected' || type === 'user.blocked') {
+        void load(true);
+      }
+    };
+    window.addEventListener('convert:realtime', onRealtime);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('convert:realtime', onRealtime);
+    };
   }, []);
 
   const markAll = async () => {

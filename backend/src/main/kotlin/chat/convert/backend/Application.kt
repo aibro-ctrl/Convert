@@ -2056,11 +2056,17 @@ private suspend fun DefaultWebSocketServerSession.handleWebSocket(app: ConvertAp
                 "typing" -> {
                     val conversationId = obj["conversationId"]?.jsonPrimitive?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() } ?: continue
                     val typing = obj["typing"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
-                    val isMember = app.db.readOnly { c -> app.messages.membership(c, conversationId, uid) != null }
-                    if (isMember) {
-                        val recipients = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }.filter { it != uid }
+                    val localMember = app.db.readOnly { c -> app.messages.membership(c, conversationId, uid) != null }
+                    val recipients = if (localMember) {
+                        app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }.filter { it != uid }
+                    } else {
+                        app.federatedChat?.localTypingRecipients(conversationId, uid)
+                    }
+                    if (recipients != null) {
                         app.hub.broadcast(recipients, "typing", buildJsonObject {
-                            put("conversationId", conversationId.toString()); put("userId", profile.id.toString()); put("typing", typing)
+                            put("conversationId", conversationId.toString()); put("userId", profile.id.toString())
+                            put("username", profile.username); profile.displayName?.let { put("displayName", it) }
+                            put("typing", typing)
                         }, conversationId.toString())
                     }
                 }

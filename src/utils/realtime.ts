@@ -52,3 +52,14 @@ function connect(): void {
     timer = setTimeout(connect, Math.min(5000, 300 * attempt));
   }
 }
+
+/** Sends a raw realtime frame when the socket is connected (typing/presence hints are best-effort). */
+export function sendRealtimeFrame(payload: Record<string, unknown>): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  try {
+    socket.send(JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}

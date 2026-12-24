@@ -9,7 +9,7 @@ import { CallProvider } from './contexts/CallContext';
 import { AuthScreen } from './components/Auth/AuthScreen';
 import { NotificationToast } from './components/Profile/NotificationToast';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
-import { Room, DirectMessage, roomsAPI } from './utils/api';
+import { Room, DirectMessage, roomsAPI, notificationsAPI } from './utils/api';
 import { showInAppNotification } from './utils/inAppNotify';
 import { ensureE2eeRegistered } from './utils/e2ee';
 import { decryptMessageContent } from './utils/messageEncryption';
@@ -138,6 +138,14 @@ function MainApp() {
     }
   }, [user]);
 
+  const refreshNotifications = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await notificationsAPI.getAll();
+      setNotifUnread((data.notifications || []).filter((item) => item && !item.read).length);
+    } catch { /* notification badge is best-effort; list panels show their own errors */ }
+  }, [user]);
+
   const refreshConversations = useCallback(async (silent = false) => {
     if (!user) return;
     if (!silent) setConvLoading((prev) => prev);
@@ -160,8 +168,11 @@ function MainApp() {
     startRealtime();
     const onRealtime = (event: Event) => {
       const data = (event as CustomEvent).detail;
-      if (data?.type === 'message.created' || data?.type === 'conversation.created' || data?.type === 'conversation.updated' || data?.type === 'conversation.deleted') {
+      if (data?.type === 'message.created' || data?.type === 'conversation.created' || data?.type === 'conversation.updated' || data?.type === 'conversation.deleted' || data?.type === 'conversation.left' || data?.type === 'conversation.member_removed' || data?.type === 'messages.cleared') {
         void refreshConversations(true);
+      }
+      if (data?.type === 'notification.created' || data?.type === 'friend.accepted' || data?.type === 'friend.rejected' || data?.type === 'user.blocked') {
+        void refreshNotifications();
       }
     };
     window.addEventListener('convert:realtime', onRealtime);
@@ -169,7 +180,7 @@ function MainApp() {
       window.removeEventListener('convert:realtime', onRealtime);
       stopRealtime();
     };
-  }, [user?.id, refreshConversations]);
+  }, [user?.id, refreshConversations, refreshNotifications]);
 
   // Reset state when the signed-in account changes.
   useEffect(() => {
@@ -186,9 +197,14 @@ function MainApp() {
     setConvLoading(true);
     primedRef.current = false;
     refreshConversations();
+    void refreshNotifications();
     const interval = setInterval(() => refreshConversations(true), 4000);
-    return () => clearInterval(interval);
-  }, [user?.id, refreshConversations]);
+    const notifInterval = setInterval(() => void refreshNotifications(), 15000);
+    return () => {
+      clearInterval(interval);
+      clearInterval(notifInterval);
+    };
+  }, [user?.id, refreshConversations, refreshNotifications]);
 
   const ensureJoined = async (room: Room): Promise<Room | null> => {
     if (room.joined === false) {

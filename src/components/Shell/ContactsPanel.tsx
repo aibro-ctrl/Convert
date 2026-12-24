@@ -39,7 +39,17 @@ export function ContactsPanel({
   useEffect(() => {
     load();
     const timer = setInterval(load, 15000);
-    return () => clearInterval(timer);
+    const onRealtime = (event: Event) => {
+      const type = (event as CustomEvent).detail?.type;
+      if (type === 'friend.accepted' || type === 'friend.rejected' || type === 'friend.request' || type === 'notification.created' || type === 'user.blocked') {
+        void load();
+      }
+    };
+    window.addEventListener('convert:realtime', onRealtime);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('convert:realtime', onRealtime);
+    };
   }, []);
 
   useEffect(() => {

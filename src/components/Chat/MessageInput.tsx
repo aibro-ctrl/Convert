@@ -29,9 +29,11 @@ interface MessageInputProps {
   onCancelEdit?: () => void;
   roomId?: string | null;
   allowPlaintext?: boolean;
+  /** Reports whether the user is currently composing text (used for typing indicators). */
+  onTyping?: (typing: boolean) => void;
 }
 
-export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit, roomId, allowPlaintext = false }: MessageInputProps) {
+export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit, roomId, allowPlaintext = false, onTyping }: MessageInputProps) {
   const { prefs: uiPrefs } = useUiPreferences();
   const [content, setContent] = useState('');
   const sessionCrypto = useSessionCrypto();
@@ -218,6 +220,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     // Если редактируем сообщение, передаем его ID
     const editingMessageId = editingMessage?.id;
     onSend(content, 'text', replyingTo?.id, editingMessageId);
+    onTyping?.(false);
     setContent('');
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -268,6 +271,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const newContent = e.target.value;
     setContent(newContent);
+    onTyping?.(newContent.trim().length > 0);
     
     // Автоматическое изменение высоты
     if (textareaRef.current) {

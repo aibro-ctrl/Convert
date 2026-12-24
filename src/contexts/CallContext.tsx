@@ -63,9 +63,20 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
     poll();
     const interval = setInterval(poll, 3500);
+    // Signaling events arrive over the shared WebSocket; poll immediately instead of waiting
+    // for the next timer tick, while keeping polling as a fallback on older gateways.
+    const onRealtime = (event: Event) => {
+      const data = (event as CustomEvent).detail;
+      if (!data?.type) return;
+      if (data.type === 'call.incoming' || data.type === 'call.accepted' || data.type === 'call.declined' || data.type === 'call.ended' || data.type === 'call.updated' || data.type === 'call.participant_left') {
+        void poll();
+      }
+    };
+    window.addEventListener('convert:realtime', onRealtime);
     return () => {
       cancelled = true;
       clearInterval(interval);
+      window.removeEventListener('convert:realtime', onRealtime);
     };
   }, [user]);
 

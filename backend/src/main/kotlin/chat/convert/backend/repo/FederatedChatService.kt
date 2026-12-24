@@ -156,6 +156,21 @@ class FederatedChatService(
         homeServerId = localServerId, address = "${user.username}@$localServerId", role = "member",
     )
 
+    /**
+     * Local users who share a federated conversation projection and should receive same-node
+     * typing hints. Returns null when [ownerId] is not a member of the conversation.
+     */
+    fun localTypingRecipients(conversationId: UUID, ownerId: UUID): List<UUID>? = db.readOnly { c ->
+        val threadId = c.queryOne(
+            "select thread_id from federated_conversations where id = ? and owner_user_id = ? and deleted_at is null",
+            conversationId, ownerId,
+        ) { it.uuid("thread_id") } ?: return@readOnly null
+        c.query(
+            "select distinct owner_user_id from federated_conversations where thread_id = ? and deleted_at is null",
+            threadId,
+        ) { it.uuid("owner_user_id") }.filter { it != ownerId }
+    }
+
     private fun rememberKnownUsers(members: List<FederatedGroupMember>) {
         val remote = members.filter { it.homeServerId.isNotBlank() && it.homeServerId != localServerId }
         if (remote.isEmpty()) return

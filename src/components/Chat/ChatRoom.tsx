@@ -6,6 +6,7 @@ import { useCalls } from '../../contexts/CallContext';
 import { useAchievements } from '../../contexts/AchievementsContext';
 import { encryptMessageContent, decryptMessageContent } from '../../utils/messageEncryption';
 import { MessageBubble } from './MessageBubble';
+import { sendRealtimeFrame } from '../../utils/realtime';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
@@ -60,6 +61,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [unreadMentions, setUnreadMentions] = useState(0);
   const [unreadReactions, setUnreadReactions] = useState(0);
+  const [typingUsers, setTypingUsers] = useState<Record<string, { name: string; expiresAt: number }>>({});
   const [dmOtherUser, setDmOtherUser] = useState<User | null>(null);
   const [selectedMessages, setSelectedMessages] = useState<Set<string>>(new Set());
   const [showForwardDialog, setShowForwardDialog] = useState(false);
@@ -92,6 +94,32 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const focusLoadingRef = useRef(false);
   const focusLoadedRef = useRef<string | null>(null);
+  const typingSentRef = useRef(false);
+  const typingStopRef = useRef<number | null>(null);
+  const notifyTyping = React.useCallback((typing: boolean) => {
+    const send = (value: boolean) => sendRealtimeFrame({ type: 'typing', conversationId: room.id, typing: value });
+    if (typingStopRef.current) { window.clearTimeout(typingStopRef.current); typingStopRef.current = null; }
+    if (typing) {
+      if (!typingSentRef.current) {
+        send(true);
+        typingSentRef.current = true;
+      }
+      typingStopRef.current = window.setTimeout(() => {
+        typingSentRef.current = false;
+        send(false);
+      }, 3500);
+    } else if (typingSentRef.current) {
+      typingSentRef.current = false;
+      send(false);
+    }
+  }, [room.id]);
+  useEffect(() => () => {
+    if (typingStopRef.current) window.clearTimeout(typingStopRef.current);
+    if (typingSentRef.current) {
+      typingSentRef.current = false;
+      sendRealtimeFrame({ type: 'typing', conversationId: room.id, typing: false });
+    }
+  }, [room.id]);
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
   const isCreator = room.created_by === user?.id;
 
@@ -104,10 +132,47 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       if (data.type === 'message.created' || data.type === 'message.updated' || data.type === 'message.deleted' || data.type === 'message.reaction' || data.type === 'conversation.updated') {
         void loadMessages();
       }
+      if (data.type === 'typing') {
+        const payload = data.payload || {};
+        const typingConversation = payload.conversationId || data.conversationId;
+        if (typingConversation !== room.id) return;
+        const typingUserId = String(payload.userId || '');
+        if (!typingUserId || typingUserId === user?.id) return;
+        if (payload.typing === false || payload.typing === 'false') {
+          setTypingUsers((prev) => {
+            if (!(typingUserId in prev)) return prev;
+            const next = { ...prev };
+            delete next[typingUserId];
+            return next;
+          });
+          return;
+        }
+        const known = room.members_info?.find((member: any) => member.user_id === typingUserId);
+        const name = payload.displayName || payload.display_name || payload.username || known?.display_name || known?.username || 'Кто-то';
+        setTypingUsers((prev) => ({ ...prev, [typingUserId]: { name, expiresAt: Date.now() + 5000 } }));
+      }
     };
     window.addEventListener('convert:realtime', onRealtime);
     return () => window.removeEventListener('convert:realtime', onRealtime);
-  }, [room.id]);
+  }, [room.id, user?.id, room.members_info]);
+
+  // Expire stale typing indicators even if the peer never sends an explicit stop frame.
+  useEffect(() => {
+    if (Object.keys(typingUsers).length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) => {
+        const next: Record<string, { name: string; expiresAt: number }> = {};
+        let changed = false;
+        for (const [id, entry] of Object.entries(prev)) {
+          if (entry.expiresAt > now) next[id] = entry;
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [typingUsers]);
 
   useEffect(() => {
     // Инициализируем счетчики меншенов и реакций из данных комнаты
@@ -747,6 +812,12 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const chatTitle = room.type === 'dm' && dmOtherUser
     ? ((dmOtherUser as any).display_name || dmOtherUser.username)
     : (currentRoom.name || room.name);
+  const typingNames = Object.values(typingUsers).map((entry) => entry.name);
+  const typingLabel = typingNames.length === 0
+    ? ''
+    : typingNames.length === 1
+      ? `${typingNames[0]} печатает…`
+      : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают…`;
 
   return (
     <div className="cv-chat h-full flex flex-col">
@@ -784,8 +855,10 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                 <Badge variant="default" className="flex items-center gap-1 text-xs"><AtSign className="w-3 h-3" />{unreadMentions}</Badge>
               )}
             </h2>
-            <span className={`cv-chat__sub ${room.type === 'dm' && dmOtherUser && (dmOtherUser as any).status === 'online' ? 'is-online' : ''}`}>
-              {room.type === 'dm' ? (
+            <span className={`cv-chat__sub ${typingLabel ? 'is-online' : room.type === 'dm' && dmOtherUser && (dmOtherUser as any).status === 'online' ? 'is-online' : ''}`}>
+              {typingLabel ? (
+                <span>{typingLabel}</span>
+              ) : room.type === 'dm' ? (
                 <>
                   {dmOtherUser && (dmOtherUser as any).status === 'online' && <span className="cv-online-dot" />}
                   {dmOtherUser ? formatLastSeen((dmOtherUser as any).last_activity || (dmOtherUser as any).last_seen_at, (dmOtherUser as any).status === 'online') : 'Личные сообщения'}
@@ -1166,6 +1239,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               allowPlaintext={false}
               editingMessage={editingMessage}
               onCancelEdit={() => setEditingMessage(null)}
+              onTyping={notifyTyping}
             />
           </>
         )}
