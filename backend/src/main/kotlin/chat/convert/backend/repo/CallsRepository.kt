@@ -13,6 +13,8 @@ import chat.convert.backend.db.uuid
 import java.sql.Connection
 import java.util.UUID
 
+data class StartCallResult(val call: CallDto, val replaced: CallDto?)
+
 class CallsRepository(private val db: Db, private val messages: MessagesRepository, private val conversations: ConversationsRepository) {
 
     private fun load(conn: Connection, callId: UUID): CallDto? {
@@ -62,32 +64,32 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
         return base.copy(participants = participants, durationSeconds = duration)
     }
 
-    fun start(conversationId: UUID, userId: UUID, kind: String): CallDto {
+    fun start(conversationId: UUID, userId: UUID, kind: String): StartCallResult {
         if (kind !in setOf("audio", "video")) throw ServiceException(400, "Недопустимый тип звонка")
-        val callId = db.tx { c ->
+        val ids = db.tx { c ->
             messages.requireAccess(c, conversationId, userId, allowPublicAutoJoin = false)
             messages.requireNotBanned(c, userId)
             val active = c.queryOne("select id from call_sessions where conversation_id = ? and status in ('ringing','active') for update", conversationId) { it.uuid("id") }
+            var replacedId: UUID? = null
             if (active != null) {
                 val state = c.queryOne("select state from call_participants where call_id = ? and user_id = ?", active, userId) { it.getString("state") }
                 if (state == null) throw ServiceException(409, "В чате уже идёт звонок", "CALL_ACTIVE")
-                // Explicitly starting a call in a chat with an existing/stale session resets it into a fresh
-                // ringing call: caller joins, every other participant is invited again and receives call.incoming.
-                val freshRoom = "convert-${conversationId.toString().replace("-", "").take(16)}-${UUID.randomUUID().toString().replace("-", "").take(12)}"
+                // An explicit new call always replaces the previous/stale session with a fresh call id.
+                // This prevents clients from confusing a retried call with the old one and lets them
+                // receive a proper call.ended for the previous session.
+                replacedId = active
                 c.exec(
-                    "update call_sessions set status = 'ringing', started_by = ?, room_name = ?, kind = ?, started_at = now(), answered_at = null, ended_at = null, ended_by = null, ended_reason = null where id = ?",
-                    userId, freshRoom, kind, active,
+                    "update call_sessions set status = 'ended', ended_at = now(), ended_by = ?, ended_reason = 'replaced' where id = ?",
+                    userId, active,
                 )
-                c.exec("update call_participants set state = 'joined', joined_at = now(), left_at = null where call_id = ? and user_id = ?", active, userId)
-                c.exec("update call_participants set state = 'invited', joined_at = null, left_at = null where call_id = ? and user_id <> ?", active, userId)
-                val invitees = c.query("select user_id from call_participants where call_id = ? and user_id <> ?", active, userId) { it.uuid("user_id") }
-                invitees.forEach { member ->
-                    c.exec(
-                        "insert into notifications (user_id, type, actor_id, conversation_id, action_data) values (?, 'incoming_call', ?, ?, jsonb_build_object('callId', ?::text, 'kind', ?::text))",
-                        member, userId, conversationId, active.toString(), kind,
-                    )
-                }
-                return@tx active
+                c.exec(
+                    "update call_participants set state = case when state = 'joined' then 'left' when state = 'invited' then 'missed' else state end, left_at = coalesce(left_at, now()) where call_id = ?",
+                    active,
+                )
+                c.exec(
+                    "update notifications set read_at = coalesce(read_at, now()) where type = 'incoming_call' and action_data ->> 'callId' = ?",
+                    active.toString(),
+                )
             }
             val roomName = "convert-${conversationId.toString().replace("-", "").take(16)}-${UUID.randomUUID().toString().replace("-", "").take(12)}"
             val newId = c.queryOne(
@@ -103,9 +105,13 @@ class CallsRepository(private val db: Db, private val messages: MessagesReposito
                     member, userId, conversationId, newId.toString(), kind,
                 )
             }
-            newId
+            newId to replacedId
         }
-        return db.readOnly { c -> load(c, callId) } ?: throw ServiceException(500, "Не удалось создать звонок")
+        return db.readOnly { c ->
+            val call = load(c, ids.first) ?: throw ServiceException(500, "Не удалось создать звонок")
+            val replaced = ids.second?.let { load(c, it) }
+            StartCallResult(call, replaced)
+        }
     }
 
     /** Finishes calls that kept ringing past the timeout so they become missed instead of ringing forever. */

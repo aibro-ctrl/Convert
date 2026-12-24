@@ -36,6 +36,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.MethodOrderer
+import org.junit.jupiter.api.Order
+import org.junit.jupiter.api.TestMethodOrder
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -113,6 +116,7 @@ class FakeAuthGateway : AuthGateway {
     override suspend fun adminGetUser(userId: UUID): AuthUser? = users[userId]?.user
 }
 
+@TestMethodOrder(MethodOrderer.OrderAnnotation::class)
 class BackendIntegrationTest {
 
     companion object {
@@ -186,6 +190,7 @@ class BackendIntegrationTest {
     }
 
     @Test
+    @Order(1)
     fun `full API scenario including authorization, idempotency, calls and RLS`() = testApplication {
         application { module(app) }
         val client = createClient {
@@ -460,6 +465,48 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    @Order(2)
+    fun `starting a new call replaces the old ringing or active call with a fresh id`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val alice = client.register(client, "callreplace-alice-$suffix@example.com", "callreplace_alice_$suffix")
+        val bob = client.register(client, "callreplace-bob-$suffix@example.com", "callreplace_bob_$suffix")
+        val createResp = client.post("/api/v1/conversations") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"group","name":"Replace call","memberIds":["${bob.user.id}"]}""")
+        }
+        assertEquals(HttpStatusCode.Created, createResp.status, createResp.bodyAsText())
+        val groupId = createResp.decode<JsonObject>()["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val firstResp = client.post("/api/v1/conversations/$groupId/calls") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"kind":"audio"}""")
+        }
+        assertEquals(HttpStatusCode.Created, firstResp.status, firstResp.bodyAsText())
+        val firstCall = firstResp.decode<CallStartResponse>()
+        val secondResp = client.post("/api/v1/conversations/$groupId/calls") {
+            header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"kind":"video"}""")
+        }
+        assertEquals(HttpStatusCode.Created, secondResp.status, secondResp.bodyAsText())
+        val secondCall = secondResp.decode<CallStartResponse>()
+        assertNotEquals(firstCall.call.id, secondCall.call.id)
+        val oldCall = client.get("/api/v1/calls/${firstCall.call.id}") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.decode<JsonObject>()["call"]!!.jsonObject
+        assertEquals("ended", oldCall["status"]!!.jsonPrimitive.content)
+        assertEquals("replaced", oldCall["endedReason"]!!.jsonPrimitive.content)
+        val incoming = client.get("/api/v1/calls/incoming") { header(HttpHeaders.Authorization, "Bearer ${bob.accessToken}") }.bodyAsText()
+        assertTrue(incoming.contains(secondCall.call.id))
+        assertFalse(incoming.contains(firstCall.call.id))
+        assertEquals(HttpStatusCode.OK, client.post("/api/v1/calls/${secondCall.call.id}/end") { header(HttpHeaders.Authorization, "Bearer ${alice.accessToken}") }.status)
     }
 
     @Test

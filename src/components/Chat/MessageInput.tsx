@@ -819,13 +819,39 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     const newFacingMode = facingMode === 'user' ? 'environment' : 'user';
     const track = streamRef.current?.getVideoTracks()[0];
     if (!track) return;
+    let switched = false;
+    // Change the active camera on the SAME track so MediaRecorder keeps recording without
+    // interruption (stopping the track used to break video-note recording).
     try {
-      // Change the active camera on the SAME track so MediaRecorder keeps recording without
-      // interruption (stopping the track used to break video-note recording).
-      await track.applyConstraints({ facingMode: { ideal: newFacingMode } } as MediaTrackConstraints);
+      await track.applyConstraints({ facingMode: { exact: newFacingMode } } as MediaTrackConstraints);
+      const applied = track.getSettings().facingMode;
+      switched = !applied || applied === newFacingMode;
+    } catch { /* try ideal/deviceId fallbacks below */ }
+    if (!switched) {
+      try {
+        await track.applyConstraints({ facingMode: { ideal: newFacingMode } } as MediaTrackConstraints);
+        const applied = track.getSettings().facingMode;
+        switched = !applied || applied === newFacingMode;
+      } catch { /* try deviceId fallback below */ }
+    }
+    if (!switched) {
+      try {
+        const devices = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput' && d.deviceId);
+        const currentId = track.getSettings().deviceId;
+        if (devices.length > 1) {
+          const index = Math.max(0, devices.findIndex((d) => d.deviceId === currentId));
+          const next = devices[(index + 1) % devices.length];
+          if (next && next.deviceId !== currentId) {
+            await track.applyConstraints({ deviceId: { exact: next.deviceId } } as MediaTrackConstraints);
+            const afterId = track.getSettings().deviceId;
+            switched = !afterId || afterId === next.deviceId;
+          }
+        }
+      } catch { /* handled below */ }
+    }
+    if (switched) {
       setFacingMode(newFacingMode);
-    } catch (error: any) {
-      console.error('Ошибка переключения камеры:', error);
+    } else {
       toast.error('Не удалось переключить камеру на этом устройстве');
     }
   };

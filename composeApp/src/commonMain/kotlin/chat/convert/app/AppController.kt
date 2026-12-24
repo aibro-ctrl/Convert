@@ -822,9 +822,37 @@ class AppController(
                 if (_auth.value is AuthState.LoggedIn) {
                     runCatching { refreshConversations(silent = true) }
                     runCatching { refreshIncomingCalls() }
+                    runCatching { reconcileActiveCall() }
                     val active = _activeConversation.value
                     if (active != null) runCatching { refreshMessages(active.id, silent = true) }
                 }
+            }
+        }
+    }
+
+    /** Clears a locally active call if the server says it has already ended (missed realtime event). */
+    private suspend fun reconcileActiveCall() {
+        val callId = activeCallId ?: return
+        try {
+            val fresh = api.getCall(callId)
+            if (activeCallId != callId) return
+            if (fresh.status == "ended" || fresh.status == "declined") {
+                activeCallId = null
+                _activeCall.value = null
+                PlatformBridge.stopRingtone()
+                PlatformBridge.cancelCallNotifications()
+                PlatformBridge.clearCallSignals(callId)
+                emitInfo("Звонок завершён")
+            } else {
+                _activeCall.value = _activeCall.value?.copy(call = fresh)
+            }
+        } catch (e: Exception) {
+            if (activeCallId == callId && (e as? ApiException)?.status in listOf(404, 410)) {
+                activeCallId = null
+                _activeCall.value = null
+                PlatformBridge.stopRingtone()
+                PlatformBridge.cancelCallNotifications()
+                PlatformBridge.clearCallSignals(callId)
             }
         }
     }

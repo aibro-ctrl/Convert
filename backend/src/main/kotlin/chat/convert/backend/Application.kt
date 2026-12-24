@@ -690,7 +690,16 @@ private suspend fun ApplicationCall.serveWebFile(app: ConvertApp, relative: Stri
     if (!target.startsWith(base) || !java.nio.file.Files.isRegularFile(target)) return false
     var bytes = java.nio.file.Files.readAllBytes(target)
     val isIndex = target.fileName.toString() == "index.html"
-    if (isIndex) response.header(HttpHeaders.CacheControl, "no-cache") else response.header(HttpHeaders.CacheControl, "public, max-age=2592000, immutable")
+    if (isIndex) {
+        response.header(HttpHeaders.CacheControl, "no-cache")
+        response.header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+                "font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; " +
+                "media-src 'self' blob: https: http:; connect-src 'self' https: wss: http: ws:; worker-src 'self' blob:; " +
+                "frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'",
+        )
+    } else response.header(HttpHeaders.CacheControl, "public, max-age=2592000, immutable")
     response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
     val compressible = target.fileName.toString().substringAfterLast('.', "").lowercase() in setOf("html", "js", "mjs", "css", "svg", "json", "map")
     if (compressible && request.headers[HttpHeaders.AcceptEncoding]?.contains("gzip", ignoreCase = true) == true) {
@@ -1728,7 +1737,12 @@ private suspend fun ApplicationCall.handleStartCall(app: ConvertApp) {
     val p = auth(app)
     val convId = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = runCatching { receive<StartCallRequest>() }.getOrElse { StartCallRequest() }
-    val call = app.calls.start(convId, p.id, req.kind).copy(livekitUrl = app.config.livekitUrl)
+    val started = app.calls.start(convId, p.id, req.kind)
+    started.replaced?.let { old ->
+        val oldRecipients = old.participants.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
+        app.emitToUsers(oldRecipients, "call.ended", jsonPayload(old.copy(livekitUrl = app.config.livekitUrl)), convId.toString())
+    }
+    val call = started.call.copy(livekitUrl = app.config.livekitUrl)
     val invited = call.participants.filter { it.userId != p.id.toString() && it.state == "invited" }.mapNotNull { runCatching { UUID.fromString(it.userId) }.getOrNull() }
     app.emitToUsers(invited, "call.incoming", jsonPayload(call), convId.toString())
     if (app.push.fcmEnabled || app.push.apnsEnabled) {

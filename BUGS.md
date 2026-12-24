@@ -25,7 +25,7 @@
 | SEC-13 | High | Исправлено | CORS `*`, логи с JWT, возврат внутренних ошибок | `index.tsx:42-54, 94, 202` | CORS по allowlist, редактирование логов, обобщённые 5xx |
 | SEC-14 | High | Исправлено | IDOR при `PATCH`/`DELETE` сообщений и чатов | `index.tsx:1405-1464` | Проверка автора/роли и членства в сервисном слое |
 | SEC-15 | High | Исправлено | Загрузка файлов без MIME allowlist, публичные URL | `storage.tsx` | Allowlist MIME, 50 МБ, приватный bucket, signed URL, имя объекта генерируется сервером |
-| SEC-16 | Medium | Частично | JWT/refresh в localStorage | `AuthContext.tsx` | Web по-прежнему использует localStorage (задокументированный риск XSS); Android — EncryptedSharedPreferences/DataStore, Desktop — файл с правами пользователя; добавлены CSP-рекомендации |
+| SEC-16 | Medium | Частично | JWT/refresh в localStorage | `AuthContext.tsx` | Web по-прежнему использует localStorage (задокументированный риск XSS); Android — EncryptedSharedPreferences/DataStore, Desktop — файл с правами пользователя; для HTML-страницы backend отдаёт строгий Content-Security-Policy (script-src 'self', object-src 'none', base-uri/form-action 'self') |
 | SEC-17 | Medium | Исправлено | rate limiting отсутствует | — | Ktor RateLimit plugin: auth 10/мин, upload 30/мин, API 300/мин на IP/пользователя |
 | SEC-18 | Medium | Код готов, не проверено | Push-уведомления Android требуют FCM-ключей владельца | — | Код интеграции готов, включается при наличии `google-services.json` |
 
@@ -58,7 +58,7 @@
 | BUG-23 | Medium | Исправлено | `getByPrefix` теряет ключи; `crypto.randomUUID` не существует | `kv_store.tsx:107`, `index.tsx:2065` | KV-код не используется в 2.0 |
 | BUG-24 | Medium | Исправлено | Ошибка загрузки DM показывает пустой экран | `DirectMessagesList.tsx:209-211` | Сообщение об ошибке и кнопка повтора |
 | BUG-25 | Low | Исправлено | `lang="en"`, заголовок «Convert» | `index.html` | `lang="ru"`, «Конверт — мессенджер» |
-| BUG-26 | Medium | Частично | `switchCamera` ломает запись видео-кружка | `MessageInput.tsx` | Камера переключается через `applyConstraints` на активной дорожке без остановки MediaRecorder; нужна проверка на мобильном устройстве |
+| BUG-26 | Medium | Частично | `switchCamera` ломает запись видео-кружка | `MessageInput.tsx` | Камера переключается на активной дорожке без остановки MediaRecorder: exact facingMode → ideal facingMode → deviceId следующей камеры, с проверкой фактически применённых настроек; нужна проверка на реальном мобильном браузере |
 | BUG-27 | Medium | В работе | Нет подтверждения email в self-hosted по умолчанию | — | Включается `ENABLE_EMAIL_AUTOCONFIRM`/SMTP владельца; описано в INSTALL.md |
 | BUG-28 | Low | Исправлено | `setLoading(true)` на каждом тике достижений | `AchievementsPanel.tsx:62` | Тихий polling |
 | BUG-29 | Medium | Исправлено | Медиа-URL могут попадать в plaintext в обход «шифрования» | `messageEncryption.ts:55-58` | Псевдо-шифрование отключено для новых сообщений |
@@ -68,7 +68,7 @@
 
 | ID | Статус | Ограничение | Компенсация |
 |---|---|---|---|
-| LIM-01 | Принято | Нет E2EE | Честно указано в SECURITY.md; TLS + RLS + приватный Storage. E2EE не заявляется |
+| LIM-01 | Частично | Независимый криптоаудит E2EE не проводился | E2EE реализовано в клиентах (X25519/Ed25519-подобные конверты, резервные копии ключей, шифрование вложений); в SECURITY.md честно указано, что независимый аудит не выполнялся |
 | LIM-02 | Исправлено | Realtime-хаб Ktor работает в одном экземпляре | Добавлен `RealtimeBus` на PostgreSQL LISTEN/NOTIFY (`realtime_bus`): события реплицируются между экземплярами backend с общей БД; `/sync` остаётся durable-резервом |
 | LIM-03 | Принято | TURN в docker-compose требует публичного IP и открытых портов | `install.sh` запрашивает IP и генерирует `turnserver.conf`; при отсутствии — предупреждение |
 | LIM-04 | Принято | FCM/APNs требуют учётных данных владельца | Интеграция подготовлена, ключи не выдумываются |
