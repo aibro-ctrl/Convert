@@ -1,4 +1,5 @@
 import React, { useState, useEffect, lazy, Suspense, useRef, useCallback } from 'react';
+import { fixMediaUrl } from './utils/urlFix';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { UiPreferencesProvider, useUiPreferences, playIncomingSound } from './contexts/UiPreferencesContext';
@@ -377,7 +378,7 @@ function MainApp() {
           <span className="cv-rail__label">Тема</span>
         </button>
         <button type="button" className="cv-rail__avatar" title={`${user.display_name || user.username} — настройки профиля`} aria-label="Открыть настройки профиля" onClick={() => openSettings('profile')}>
-          {user.avatar_url ? <img src={user.avatar_url} alt="" /> : (user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
+          {user.avatar_url ? <img src={fixMediaUrl(user.avatar_url)} alt="" /> : (user.display_name || user.username || '?').slice(0, 1).toUpperCase()}
         </button>
       </nav>
 

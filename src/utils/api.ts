@@ -1,4 +1,5 @@
 // Convert 2.0 Web API adapter.
+import { fixMediaUrl } from './urlFix';
 import { sha256 as fallbackSha256 } from '@noble/hashes/sha2.js';
 // The React UI keeps using the familiar roomsAPI/dmAPI/messagesAPI interfaces below,
 // while every request goes to the unified Kotlin backend (/api/v1).
@@ -214,8 +215,8 @@ function legacyUser(raw: any): User {
     username: raw.username,
     display_name: raw.displayName ?? raw.display_name ?? raw.username,
     role: raw.role || 'user',
-    avatar_url: raw.avatarUrl ?? raw.avatar_url ?? raw.avatar,
-    avatar: raw.avatarUrl ?? raw.avatar ?? raw.avatar_url,
+    avatar_url: fixMediaUrl(raw.avatarUrl ?? raw.avatar_url ?? raw.avatar) || undefined,
+    avatar: fixMediaUrl(raw.avatarUrl ?? raw.avatar ?? raw.avatar_url) || undefined,
     status: raw.status || 'offline',
     last_activity: raw.lastSeenAt ?? raw.last_activity,
     created_at: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
@@ -248,8 +249,8 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
   if (!raw) return raw;
   const attachments = raw.attachments || [];
   const first = attachments[0];
-  let content: string = raw.content ?? '';
-  if (!content && first?.url) content = first.url;
+  let content: string = fixMediaUrl(raw.content ?? '');
+  if (!content && first?.url) content = fixMediaUrl(first.url);
   let type: Message['type'] = 'text';
   if (raw.type === 'poll') type = 'poll';
   else if (raw.type === 'voice' || (raw.type === 'audio' && (first?.fileName?.startsWith('voice') || first?.fileName?.startsWith('audio')))) type = 'voice';
@@ -264,7 +265,7 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
     sender_id: raw.senderId ?? raw.sender_id ?? '',
     sender_username: raw.senderUsername ?? raw.sender_username ?? 'unknown',
     sender_display_name: raw.senderDisplayName ?? raw.sender_display_name,
-    sender_avatar: raw.senderAvatarUrl ?? raw.sender_avatar ?? raw.sender_avatar_url,
+    sender_avatar: fixMediaUrl(raw.senderAvatarUrl ?? raw.sender_avatar ?? raw.sender_avatar_url) || undefined,
     sender_nickname_color: raw.senderNicknameColor ?? raw.sender_nickname_color,
     sender_avatar_frame: raw.senderAvatarFrame ?? raw.sender_avatar_frame,
     content,
@@ -288,7 +289,7 @@ function legacyMessage(raw: any, fallbackRoomId?: string): Message {
       file_name: a.fileName,
       content_type: a.contentType,
       size_bytes: a.sizeBytes,
-      url: a.url,
+      url: fixMediaUrl(a.url),
     })),
   };
 }
@@ -333,7 +334,7 @@ function legacyRoom(raw: any, myId: string): Room {
     member_roles: raw.members
       ? Object.fromEntries(raw.members.map((m: any) => [m.userId, m.role]))
       : undefined,
-    avatar_url: raw.avatarUrl ?? undefined,
+    avatar_url: fixMediaUrl(raw.avatarUrl) || undefined,
     is_pinned: Boolean(raw.isPinned),
     is_archived: Boolean(raw.isArchived),
     is_muted: Boolean(raw.isMuted),
@@ -353,7 +354,7 @@ function legacyRoom(raw: any, myId: string): Room {
           user_id: m.userId,
           username: m.username,
           display_name: m.displayName,
-          avatar_url: m.avatarUrl,
+          avatar_url: fixMediaUrl(m.avatarUrl) || undefined,
           role: m.role,
           is_online: m.isOnline,
         }))
@@ -843,7 +844,7 @@ export const usersAPI = {
     const formData = new FormData();
     formData.append('file', file);
     const data: any = await request('/users/me/avatar', { method: 'POST', body: formData });
-    return { user: legacyUser(data.user), avatarUrl: data.avatarUrl };
+    return { user: legacyUser(data.user), avatarUrl: fixMediaUrl(data.avatarUrl) };
   },
 
   deleteUser: (userId: string) => request(`/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
@@ -1194,7 +1195,7 @@ export const storageAPI = {
     const formData = new FormData();
     formData.append('file', file);
     const data: any = await request('/files', { method: 'POST', body: formData });
-    return { url: data.url, path: data.path, id: data.id, attachmentId: data.id };
+    return { url: fixMediaUrl(data.url), path: data.path, id: data.id, attachmentId: data.id };
   },
 };
 

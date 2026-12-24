@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { fixMediaUrl } from '../../utils/urlFix';
 import { Room, Message, roomsAPI, messagesAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
@@ -235,7 +236,7 @@ export function ForwardMessagesDialog({
                   aria-pressed={selected}
                 >
                   <span className="cv-forward-room__avatar">
-                    {room.avatar_url ? <img src={room.avatar_url} alt="" /> : isDm ? initials : <Users />}
+                    {room.avatar_url ? <img src={fixMediaUrl(room.avatar_url)} alt="" /> : isDm ? initials : <Users />}
                   </span>
                   <span className="cv-forward-room__body">
                     <span className="cv-forward-room__title-row">
