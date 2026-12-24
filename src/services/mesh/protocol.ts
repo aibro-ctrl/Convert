@@ -1,7 +1,18 @@
 // Convert Mesh client protocol v1 (TypeScript mirror of shared/.../mesh/MeshProtocol.kt).
 // Both implementations are verified against the same fixtures in protocol/fixtures.
 // Only public-key signature verification lives here; private keys never reach the client bundle.
-import { verifyAsync } from '@noble/ed25519';
+import { verifyAsync, etc as ed25519Etc } from '@noble/ed25519';
+import { sha256 as fallbackSha256, sha512 as fallbackSha512 } from '@noble/hashes/sha2.js';
+
+// noble/ed25519 defaults to crypto.subtle for SHA-512, which browsers disable on plain HTTP
+// origins. Use the pure-JS implementation so directory signatures still verify there.
+ed25519Etc.sha512Async = async (...messages: Uint8Array[]) => {
+  const total = messages.reduce((sum, part) => sum + part.length, 0);
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const part of messages) { joined.set(part, offset); offset += part.length; }
+  return fallbackSha512(joined);
+};
 
 export const MESH_PROTOCOL_VERSION = 1;
 export const RECORD_DOMAIN = 'convert-mesh-server-record-v1';
@@ -107,8 +118,11 @@ export function hex(bytes: Uint8Array): string {
 }
 
 export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
-  return new Uint8Array(digest);
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    const digest = await crypto.subtle.digest('SHA-256', bytes as unknown as BufferSource);
+    return new Uint8Array(digest);
+  }
+  return fallbackSha256(bytes);
 }
 
 export async function fingerprint(publicKeyRaw: Uint8Array): Promise<string> {

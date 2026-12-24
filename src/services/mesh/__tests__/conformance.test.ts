@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   InMemoryMeshPinnedServerStore,
   MeshCandidate,
@@ -29,6 +29,19 @@ describe('Convert Mesh protocol conformance (shared fixtures)', () => {
       expect(await verifyRecordSignature(entry.record)).toBe(true);
     }
     expect(Object.keys(pins.snapshot()).sort()).toEqual(directory.entries.map((e) => e.record.serverId).sort());
+  });
+
+  it('verifies signatures on plain HTTP origins where crypto.subtle is unavailable', async () => {
+    const realCrypto = globalThis.crypto;
+    vi.stubGlobal('crypto', { getRandomValues: (arr: Uint8Array) => realCrypto.getRandomValues(arr) });
+    try {
+      const directory = validDirectory();
+      for (const entry of directory.entries) {
+        expect(await verifyRecordSignature(entry.record), entry.record.serverId).toBe(true);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('rejects tampered records and tampered health reports, and never pins an invalid record', async () => {

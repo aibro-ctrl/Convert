@@ -49,6 +49,13 @@ export function SessionCryptoProvider({ children }: SessionCryptoProviderProps) 
     }
 
     const initializeSession = async () => {
+      // Legacy v1 session crypto needs WebCrypto; on plain HTTP it is unavailable and new
+      // messages use the pure-JS-capable convert.e2ee.v1 envelope instead.
+      if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.subtle) {
+        setSessionKey(null);
+        setIsReady(false);
+        return;
+      }
       try {
         // Пытаемся загрузить существующий ключ из sessionStorage
         let key = await sessionCrypto.loadSessionKey();

@@ -9,6 +9,7 @@ import { MessageBubble } from './MessageBubble';
 import { sendRealtimeFrame } from '../../utils/realtime';
 import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
@@ -42,6 +43,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { user } = useAuth();
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
   const { startCall } = useCalls();
   usePresenceVersion();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -766,31 +768,17 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         return;
       }
       
-      if (sessionCrypto && sessionCrypto.isReady) {
-        try {
-          const decrypted = await decryptMessageContent(pinnedMessage.content, sessionCrypto, pinnedMessage);
-          setPinnedMessageDecrypted(decrypted);
-        } catch (error) {
-          console.error('SessionCrypto: Failed to decrypt pinned message:', error);
-          setPinnedMessageDecrypted('[🔒 Не удалось расшифровать]');
-        }
-      } else {
-        // Проверяем, зашифровано ли сообщение
-        try {
-          const parsed = JSON.parse(pinnedMessage.content);
-          if (parsed && parsed.version && parsed.ciphertext) {
-            setPinnedMessageDecrypted('[🔒 Зашифровано - ожидание ключей...]');
-          } else {
-            setPinnedMessageDecrypted(pinnedMessage.content);
-          }
-        } catch {
-          setPinnedMessageDecrypted(pinnedMessage.content);
-        }
+      try {
+        const decrypted = await decryptMessageContent(pinnedMessage.content, sessionCrypto, pinnedMessage);
+        setPinnedMessageDecrypted(decrypted);
+      } catch (error) {
+        console.error('SessionCrypto: Failed to decrypt pinned message:', error);
+        setPinnedMessageDecrypted('[🔒 Не удалось расшифровать]');
       }
     };
     
     decryptPinned();
-  }, [pinnedMessage, sessionCrypto]);
+  }, [pinnedMessage, sessionCrypto, e2eeReady]);
 
   const isMuted = user?.muted;
   const isBanned = user?.banned;

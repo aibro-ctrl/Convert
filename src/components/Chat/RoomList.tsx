@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Room, roomsAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { decryptMessageContent } from '../../utils/messageEncryption';
 import { RoomManagement } from './RoomManagement';
 import { Button } from '../ui/button';
@@ -20,6 +21,7 @@ interface RoomListProps {
 export function RoomList({ onSelectRoom }: RoomListProps) {
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -91,7 +93,7 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
     };
 
     decryptPreviews();
-  }, [rooms, sessionCrypto, sessionCrypto.sessionKey, sessionCrypto.isReady]);
+  }, [rooms, sessionCrypto, sessionCrypto.sessionKey, sessionCrypto.isReady, e2eeReady]);
 
   const loadRooms = async () => {
     try {

@@ -20,6 +20,7 @@ import { useUiPreferences } from '../../contexts/UiPreferencesContext';
 import { CustomEmojiPicker } from './CustomEmojiPicker';
 import { parseFileLink } from '../../utils/messagePreview';
 import { FileText, Download, Play as PlayIcon } from 'lucide-react';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 
 /** Round video message ("кружок"): plays inline inside a circle with a play overlay. */
 function CircleVideoMessage({ src }: { src: string }) {
@@ -74,6 +75,7 @@ export function MessageBubble({
 
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
   const [showActions, setShowActions] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [decryptedContent, setDecryptedContent] = useState<string>(message.content);
@@ -109,7 +111,7 @@ export function MessageBubble({
     };
     
     decryptMessage();
-  }, [message.content, message.id, message.type, sessionCrypto]);
+  }, [message.content, message.id, message.type, sessionCrypto, e2eeReady]);
 
   // Reply previews must also be decrypted locally; otherwise they expose raw E2EE JSON.
   useEffect(() => {
@@ -121,7 +123,7 @@ export function MessageBubble({
       if (!cancelled) setDecryptedReplyPreview(text);
     }).catch(() => { if (!cancelled) setDecryptedReplyPreview('Зашифрованное сообщение'); });
     return () => { cancelled = true; };
-  }, [replyToMessage?.id, replyToMessage?.content, sessionCrypto]);
+  }, [replyToMessage?.id, replyToMessage?.content, sessionCrypto, e2eeReady]);
   
   const isOwnMessage = message.sender_id === user?.id;
   const canModerate = user && ['admin', 'moderator'].includes(user.role);

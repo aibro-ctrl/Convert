@@ -98,7 +98,6 @@ export async function decryptMessageContent(
     }
   } catch { /* fall through to legacy handling */ }
   if (looksLikeEnvelope) {
-    if (!globalThis.crypto?.subtle) return '[Откройте сайт по HTTPS, чтобы расшифровать сообщение]';
     return '[Сообщение зашифровано: ключ этого устройства недоступен]';
   }
 

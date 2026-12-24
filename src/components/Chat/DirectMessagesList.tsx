@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { DirectMessage, dmAPI, usersAPI, User, roomsAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { decryptMessageContent } from '../../utils/messageEncryption';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -20,6 +21,7 @@ interface DirectMessagesListProps {
 export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
   const { user } = useAuth();
   const sessionCrypto = useSessionCrypto();
+  const e2eeReady = useE2eeReadyVersion();
   const [dms, setDms] = useState<DirectMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
@@ -85,7 +87,7 @@ export function DirectMessagesList({ onSelectDM }: DirectMessagesListProps) {
     };
 
     decryptPreviews();
-  }, [dms, sessionCrypto, sessionCrypto.sessionKey, sessionCrypto.isReady]);
+  }, [dms, sessionCrypto, sessionCrypto.sessionKey, sessionCrypto.isReady, e2eeReady]);
 
   const loadDMs = async () => {
     const startTime = Date.now();

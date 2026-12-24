@@ -8,12 +8,30 @@
  *  - attachments: random AES-256-GCM key per file; key/iv travel inside the encrypted message payload
  *  - calls: random room key wrapped per participant device; server only relays opaque envelopes
  *
- * The UI must not describe this as audited E2EE. Private device keys are stored in localStorage
- * for this baseline and should move to a hardware/non-exportable key store in a later iteration.
+ * The UI must not describe this as audited E2EE. Private device keys are stored in IndexedDB and
+ * protected by the browser origin; a hardware/non-exportable key store remains a later step.
+ * Pure-JS fallbacks (noble) are used when crypto.subtle is unavailable (plain HTTP origins).
  */
+import { p256 } from '@noble/curves/nist.js';
+import { gcm } from '@noble/ciphers/aes.js';
+import { sha256 as nobleSha256 } from '@noble/hashes/sha2.js';
+import { hkdf as nobleHkdf } from '@noble/hashes/hkdf.js';
+import { pbkdf2Async as noblePbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { authStorage, request } from './api';
 
 export const E2EE_VERSION = 'convert.e2ee.v1';
+type ReadyListener = () => void;
+const readyListeners = new Set<ReadyListener>();
+function notifyE2eeReady(): void {
+  for (const listener of Array.from(readyListeners)) {
+    try { listener(); } catch { /* ignore listener errors */ }
+  }
+}
+/** Subscribe to changes that may make previously undecryptable envelopes readable (keys synced/backup restored). */
+export function subscribeE2eeReady(listener: ReadyListener): () => void {
+  readyListeners.add(listener);
+  return () => { readyListeners.delete(listener); };
+}
 const INFO = 'convert-e2ee-v1';
 const LEGACY_STORAGE_KEY = 'convert_e2ee_device_v1';
 const IDB_NAME = 'convert-e2ee';
@@ -73,14 +91,73 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 function u32(n: number): Uint8Array { return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]); }
 
+function hasSubtle(): boolean {
+  return typeof globalThis.crypto !== 'undefined' && !!globalThis.crypto.subtle;
+}
+
+function hexBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+const SPKI_P256_PREFIX = hexBytes('3059301306072a8648ce3d020106082a8648ce3d030107034200');
+const PKCS8_P256_PREFIX = hexBytes('308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420');
+const PKCS8_P256_MID = hexBytes('a144034200');
+
+function spkiFromPublic(raw65: Uint8Array): Uint8Array {
+  return concat(SPKI_P256_PREFIX, raw65);
+}
+
+function publicFromSpki(spki: Uint8Array): Uint8Array {
+  if (spki.length >= 65 && spki[spki.length - 65] === 0x04) return spki.slice(spki.length - 65);
+  throw new Error('Unsupported P-256 public key format');
+}
+
+function pkcs8FromScalar(scalar: Uint8Array): Uint8Array {
+  const pub = p256.getPublicKey(scalar, false);
+  return concat(concat(PKCS8_P256_PREFIX, scalar), concat(PKCS8_P256_MID, pub));
+}
+
+function readDer(data: Uint8Array, offset: number): { tag: number; len: number; start: number; end: number } {
+  const tag = data[offset];
+  let len = data[offset + 1];
+  let header = 2;
+  if (len & 0x80) {
+    const count = len & 0x7f;
+    len = 0;
+    for (let i = 0; i < count; i++) len = (len << 8) | data[offset + 2 + i];
+    header += count;
+  }
+  return { tag, len, start: offset + header, end: offset + header + len };
+}
+
+function scalarFromPkcs8(pkcs8: Uint8Array): Uint8Array {
+  const outer = readDer(pkcs8, 0);
+  let pos = outer.start;
+  const version = readDer(pkcs8, pos); pos = version.end;
+  const algorithm = readDer(pkcs8, pos); pos = algorithm.end;
+  const privateKeyOctet = readDer(pkcs8, pos);
+  const ecPrivateKey = readDer(pkcs8, privateKeyOctet.start);
+  let innerPos = ecPrivateKey.start;
+  const innerVersion = readDer(pkcs8, innerPos); innerPos = innerVersion.end;
+  const privateOctet = readDer(pkcs8, innerPos);
+  if (privateOctet.tag !== 0x04 || privateOctet.len !== 32) throw new Error('Unsupported P-256 private key format');
+  return pkcs8.slice(privateOctet.start, privateOctet.end);
+}
+
 async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', buf(data)));
+  if (hasSubtle()) return new Uint8Array(await crypto.subtle.digest('SHA-256', buf(data)));
+  return nobleSha256(data);
 }
 
 async function hkdf(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', buf(ikm), 'HKDF', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: buf(salt), info: buf(info) }, key, length * 8);
-  return new Uint8Array(bits);
+  if (hasSubtle()) {
+    const key = await crypto.subtle.importKey('raw', buf(ikm), 'HKDF', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: buf(salt), info: buf(info) }, key, length * 8);
+    return new Uint8Array(bits);
+  }
+  return nobleHkdf(nobleSha256, ikm, salt, info, length);
 }
 
 // WebCrypto ECDSA signatures are raw r||s; JVM uses DER. Normalize to DER on the wire.
@@ -111,59 +188,81 @@ function derToRaw(der: Uint8Array): Uint8Array {
 }
 
 async function generateSigningKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
-  const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
-  return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
+  if (hasSubtle()) {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+    const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+    return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
+  }
+  const scalar = p256.utils.randomSecretKey();
+  const pub = p256.getPublicKey(scalar, false);
+  return { publicKey: b64urlEncode(spkiFromPublic(pub)), privateKey: b64urlEncode(pkcs8FromScalar(scalar)) };
 }
 
 async function generateAgreementKeyPair(): Promise<{ publicKey: string; privateKey: string }> {
-  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
-  const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
-  const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
-  return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
-}
-
-async function importSigningPrivate(b64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('pkcs8', buf(b64urlDecode(b64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-}
-async function importSigningPublic(b64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('spki', buf(b64urlDecode(b64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
-}
-async function importAgreementPrivate(b64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('pkcs8', buf(b64urlDecode(b64)), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-}
-async function importAgreementPublic(b64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('spki', buf(b64urlDecode(b64)), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  if (hasSubtle()) {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']) as CryptoKeyPair;
+    const pub = new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey));
+    const priv = new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+    return { publicKey: b64urlEncode(pub), privateKey: b64urlEncode(priv) };
+  }
+  const scalar = p256.utils.randomSecretKey();
+  const pub = p256.getPublicKey(scalar, false);
+  return { publicKey: b64urlEncode(spkiFromPublic(pub)), privateKey: b64urlEncode(pkcs8FromScalar(scalar)) };
 }
 
 async function signDer(privateKeyB64: string, message: Uint8Array): Promise<string> {
-  const key = await importSigningPrivate(privateKeyB64);
-  const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(message)));
+  if (hasSubtle()) {
+    const key = await crypto.subtle.importKey('pkcs8', buf(b64urlDecode(privateKeyB64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(message)));
+    return b64urlEncode(rawToDer(raw));
+  }
+  const scalar = scalarFromPkcs8(b64urlDecode(privateKeyB64));
+  const hash = nobleSha256(message);
+  const raw = p256.sign(hash, scalar, { prehash: false, lowS: false });
   return b64urlEncode(rawToDer(raw));
 }
 
 async function verifyDer(publicKeyB64: string, message: Uint8Array, signatureB64: string): Promise<boolean> {
   try {
-    const key = await importSigningPublic(publicKeyB64);
+    if (hasSubtle()) {
+      const key = await crypto.subtle.importKey('spki', buf(b64urlDecode(publicKeyB64)), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      const raw = derToRaw(b64urlDecode(signatureB64));
+      return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(raw), buf(message));
+    }
     const raw = derToRaw(b64urlDecode(signatureB64));
-    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, buf(raw), buf(message));
+    const pub = publicFromSpki(b64urlDecode(publicKeyB64));
+    const hash = nobleSha256(message);
+    return p256.verify(raw, hash, pub, { prehash: false, lowS: false });
   } catch { return false; }
 }
 
 async function agree(privateKeyB64: string, publicKeyB64: string): Promise<Uint8Array> {
-  const priv = await importAgreementPrivate(privateKeyB64);
-  const pub = await importAgreementPublic(publicKeyB64);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256));
+  if (hasSubtle()) {
+    const priv = await crypto.subtle.importKey('pkcs8', buf(b64urlDecode(privateKeyB64)), { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const pub = await crypto.subtle.importKey('spki', buf(b64urlDecode(publicKeyB64)), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    return new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256));
+  }
+  const scalar = scalarFromPkcs8(b64urlDecode(privateKeyB64));
+  const pub = publicFromSpki(b64urlDecode(publicKeyB64));
+  // JVM/WebCrypto ECDH returns the 32-byte x coordinate; noble returns 0x04 || X || Y.
+  return p256.getSharedSecret(scalar, pub, false).slice(1, 33);
 }
 
 async function aesGcmEncrypt(keyBytes: Uint8Array, iv: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['encrypt']);
-  return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(plaintext)));
+  if (hasSubtle()) {
+    const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['encrypt']);
+    return new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(plaintext)));
+  }
+  return gcm(keyBytes, iv).encrypt(plaintext);
 }
+
 async function aesGcmDecrypt(keyBytes: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['decrypt']);
-  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(ciphertext)));
+  if (hasSubtle()) {
+    const key = await crypto.subtle.importKey('raw', buf(keyBytes), 'AES-GCM', false, ['decrypt']);
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(ciphertext)));
+  }
+  return gcm(keyBytes, iv).decrypt(ciphertext);
 }
 
 // Device keys live in IndexedDB (not localStorage). The legacy localStorage entry is migrated once
@@ -264,23 +363,22 @@ async function saveCachedBackupDevices(devices: StoredDevice[]): Promise<void> {
   await idbPut(IDB_BACKUP_KEY, devices);
 }
 
-async function deriveBackupKey(password: string, salt: Uint8Array, iterations: number): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: buf(salt), iterations, hash: 'SHA-256' },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+async function deriveBackupKeyBytes(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  if (hasSubtle()) {
+    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: buf(salt), iterations, hash: 'SHA-256' }, base, 256);
+    return new Uint8Array(bits);
+  }
+  // PBKDF2 is intentionally slow; the async variant yields to the UI thread between blocks.
+  return noblePbkdf2Async(nobleSha256, enc.encode(password), salt, { c: iterations, dkLen: 32 });
 }
 
 async function encryptBackup(devices: StoredDevice[], password: string): Promise<any> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveBackupKey(password, salt, BACKUP_ITERATIONS);
+  const keyBytes = await deriveBackupKeyBytes(password, salt, BACKUP_ITERATIONS);
   const plain = enc.encode(JSON.stringify(devices));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: buf(iv) }, key, buf(plain)));
+  const ct = await aesGcmEncrypt(keyBytes, iv, plain);
   return {
     ciphertext: b64urlEncode(ct),
     nonce: b64urlEncode(iv),
@@ -293,12 +391,8 @@ async function encryptBackup(devices: StoredDevice[], password: string): Promise
 async function decryptBackup(backup: any, password: string): Promise<StoredDevice[] | null> {
   try {
     if (!backup || backup.kdf !== BACKUP_KDF) return null;
-    const key = await deriveBackupKey(password, b64urlDecode(String(backup.salt)), Number(backup.iterations));
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: buf(b64urlDecode(String(backup.nonce))) },
-      key,
-      buf(b64urlDecode(String(backup.ciphertext))),
-    );
+    const keyBytes = await deriveBackupKeyBytes(password, b64urlDecode(String(backup.salt)), Number(backup.iterations));
+    const plain = await aesGcmDecrypt(keyBytes, b64urlDecode(String(backup.nonce)), b64urlDecode(String(backup.ciphertext)));
     const parsed = JSON.parse(dec.decode(plain));
     return Array.isArray(parsed) ? parsed as StoredDevice[] : null;
   } catch {
@@ -311,7 +405,10 @@ export async function changeKeyBackupPassword(newPassword: string): Promise<void
   backupPassword = newPassword;
   backupSyncedFor = null;
   const device = await loadDevice();
-  if (device) await syncKeyBackup(device);
+  if (device) {
+    await syncKeyBackup(device);
+    notifyE2eeReady();
+  }
 }
 
 async function syncKeyBackup(device: StoredDevice): Promise<void> {
@@ -416,6 +513,7 @@ export async function ensureE2eeRegistered(): Promise<StoredDevice> {
       }
     }
     if (backupPassword) await syncKeyBackup(device);
+    notifyE2eeReady();
     return device;
   })();
   try { return await registering; } finally { registering = null; }
@@ -622,3 +720,17 @@ export async function uploadForConversation(file: File, roomId?: string | null, 
   if (!roomId) throw new Error('Не удалось определить чат для шифрования вложения.');
   return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null, allowPlaintext);
 }
+
+/** Low-level crypto helpers exposed only for cross-implementation interoperability tests. */
+export const __e2eeCryptoTests = {
+  sha256,
+  hkdf,
+  generateSigningKeyPair,
+  generateAgreementKeyPair,
+  signDer,
+  verifyDer,
+  agree,
+  aesGcmEncrypt,
+  aesGcmDecrypt,
+  deriveBackupKeyBytes,
+};

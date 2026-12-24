@@ -10,6 +10,7 @@ import { previewOf } from '../../utils/messagePreview';
 import { decryptMessageContent } from '../../utils/messageEncryption';
 import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
+import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 
 type FilterKey = 'all' | 'direct' | 'groups' | 'channels' | 'favorites' | 'archive';
 
@@ -61,6 +62,7 @@ export function ChatListPanel({
   const { user } = useAuth();
   const { prefs, reduceMotion } = useUiPreferences();
   usePresenceVersion();
+  const e2eeReady = useE2eeReadyVersion();
   const [filter, setFilter] = useState<FilterKey>('all');
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState<{ x: number; y: number; room: Room } | null>(null);
@@ -88,7 +90,7 @@ export function ChatListPanel({
       if (!cancelled) setDecryptedPreviews(Object.fromEntries(entries));
     });
     return () => { cancelled = true; };
-  }, [conversations]);
+  }, [conversations, e2eeReady]);
   const searchSeq = useRef(0);
 
   // Ctrl/Cmd+K focuses the sidebar search (global handler lives in App).

@@ -1,4 +1,5 @@
 // Convert 2.0 Web API adapter.
+import { sha256 as fallbackSha256 } from '@noble/hashes/sha2.js';
 // The React UI keeps using the familiar roomsAPI/dmAPI/messagesAPI interfaces below,
 // while every request goes to the unified Kotlin backend (/api/v1).
 
@@ -599,15 +600,15 @@ export async function fetchAPI(endpoint: string, options: RequestInit = {}): Pro
 
 async function solveRegistrationChallenge(challenge: string, difficulty: number): Promise<string> {
   if (!challenge || difficulty <= 0) return '0';
-  if (!globalThis.crypto?.subtle) {
-    throw new Error('Для регистрации откройте сайт по HTTPS: браузер разрешает криптографию только в защищённом соединении.');
-  }
   const requiredBytes = Math.floor(difficulty / 2);
   const halfNibble = difficulty % 2 === 1;
   const enc = new TextEncoder();
   const limit = 50_000_000;
   for (let nonce = 0; nonce < limit; nonce++) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`${challenge}:${nonce}`)));
+    const data = enc.encode(`${challenge}:${nonce}`);
+    const digest = globalThis.crypto?.subtle
+      ? new Uint8Array(await crypto.subtle.digest('SHA-256', data))
+      : fallbackSha256(data);
     let ok = true;
     for (let i = 0; i < requiredBytes; i++) {
       if (digest[i] !== 0) { ok = false; break; }
