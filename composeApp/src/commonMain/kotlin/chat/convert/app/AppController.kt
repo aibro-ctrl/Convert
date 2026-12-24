@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +74,12 @@ data class ActiveCallState(
     val conversationTitle: String,
     /** Unwrapped per-call media key; only shared inside E2EE call-key envelopes. */
     val e2eeKey: String? = null,
+)
+
+data class GlobalMessageHit(
+    val conversation: Conversation,
+    val message: Message,
+    val readable: String,
 )
 
 @Serializable
@@ -168,6 +177,8 @@ class AppController(
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+    private val _focusMessageId = MutableStateFlow<String?>(null)
+    val focusMessageId: StateFlow<String?> = _focusMessageId.asStateFlow()
     private val _conversationsLoading = MutableStateFlow(false)
     val conversationsLoading: StateFlow<Boolean> = _conversationsLoading.asStateFlow()
     private val _activeConversation = MutableStateFlow<Conversation?>(null)
@@ -849,23 +860,32 @@ class AppController(
         }
     }
 
-    fun openConversation(conversation: Conversation) {
+    fun openConversation(conversation: Conversation, focusMessageId: String? = null) {
         scope.launch {
             if (conversation.type == "public" && !conversation.joined) {
                 try {
                     val joined = api.joinConversation(conversation.id)
                     upsertConversation(joined)
-                    openConversation(joined)
+                    openConversation(joined, focusMessageId)
                 } catch (e: Exception) {
                     emitError(friendlyError(e))
                 }
                 return@launch
             }
+            _focusMessageId.value = focusMessageId
             _activeConversation.value = conversation
             _messages.value = cache.cachedMessages(conversation.id)
             _hasMore.value = false
             refreshMessages(conversation.id)
         }
+    }
+
+    fun openConversationAt(conversation: Conversation, messageId: String) {
+        openConversation(conversation, messageId)
+    }
+
+    fun clearFocusMessage() {
+        _focusMessageId.value = null
     }
 
     fun closeConversation() {
@@ -1329,8 +1349,36 @@ class AppController(
     }
     fun markNotificationReadPublic(id: String) = markNotificationRead(id)
 
-    fun openConversationById(conversationId: String) {
-        _conversations.value.firstOrNull { it.id == conversationId }?.let { openConversation(it) }
+    fun openConversationById(conversationId: String, messageId: String? = null) {
+        _conversations.value.firstOrNull { it.id == conversationId }?.let { openConversation(it, messageId) }
+    }
+
+    /** Searches recent messages across up to 24 chats, decrypting E2EE envelopes locally. */
+    suspend fun searchGlobalMessages(query: String): List<GlobalMessageHit> {
+        val needle = query.trim()
+        if (needle.length < 2) return emptyList()
+        val pool = _conversations.value
+            .filter { it.joined && !it.isArchived }
+            .sortedByDescending { it.lastMessageAt ?: it.updatedAt }
+            .take(24)
+        val perChat = coroutineScope {
+            pool.map { conv ->
+                async {
+                    val page = runCatching { api.messages(conv.id, limit = 60) }.getOrNull() ?: return@async emptyList()
+                    val hits = mutableListOf<GlobalMessageHit>()
+                    for (message in page.messages.asReversed()) {
+                        if (message.deleted) continue
+                        val decrypted = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull()
+                        val readable = decrypted?.text ?: if (message.content.contains("convert.e2ee.v1")) "" else message.content
+                        if (readable.isBlank() || !readable.contains(needle, ignoreCase = true)) continue
+                        hits += GlobalMessageHit(conv, message, readable)
+                        if (hits.size >= 4) break
+                    }
+                    hits
+                }
+            }.awaitAll()
+        }
+        return perChat.flatten().sortedByDescending { it.message.createdAt }.take(20)
     }
 
     // ---- contacts ----
@@ -1595,9 +1643,17 @@ class AppController(
             )
             upsertConversation(updated)
             if (message.senderId != currentUserId() && !isActive && !updated.isMuted) {
-                val title = updated.title
-                val text = if (updated.isGroup) "${message.senderName}: ${message.content.ifBlank { "Вложение" }}" else message.content.ifBlank { "Вложение" }
-                PlatformBridge.notify(title, text.take(160))
+                val prefs = _settings.value
+                if (prefs.desktopNotifications) {
+                    val title = updated.title
+                    val preview = message.content.ifBlank { "Вложение" }
+                    val text = when {
+                        !prefs.messagePreview -> "Новое сообщение"
+                        updated.isGroup -> "${message.senderName}: $preview"
+                        else -> preview
+                    }
+                    PlatformBridge.notify(title, text.take(160))
+                }
             }
         } else {
             scope.launch { refreshConversations(silent = true) }

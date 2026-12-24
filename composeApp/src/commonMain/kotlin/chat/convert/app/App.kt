@@ -83,6 +83,7 @@ import chat.convert.shared.validation.Validation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.datetime.toLocalDateTime
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -1408,7 +1409,30 @@ private fun ConversationListPane(controller: AppController, conversations: List<
     val syncing by controller.syncing.collectAsState()
     val listLoading by controller.conversationsLoading.collectAsState()
     val appSettings by controller.settings.collectAsState()
+    val auth by controller.auth.collectAsState()
+    val myId = (auth as? AuthState.LoggedIn)?.user?.id
+    var peopleHits by remember { mutableStateOf<List<User>>(emptyList()) }
+    var messageHits by remember { mutableStateOf<List<GlobalMessageHit>>(emptyList()) }
+    var globalSearching by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
     val colors = convertColors
+    LaunchedEffect(query, filter) { listState.scrollToItem(0) }
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.length < 2) {
+            peopleHits = emptyList()
+            messageHits = emptyList()
+            globalSearching = false
+            return@LaunchedEffect
+        }
+        delay(280)
+        globalSearching = true
+        val usersDeferred = async { controller.searchUsers(q) }
+        val messagesDeferred = async { controller.searchGlobalMessages(q) }
+        peopleHits = usersDeferred.await().filter { it.id != myId }.take(6)
+        messageHits = messagesDeferred.await().take(20)
+        globalSearching = false
+    }
     val actionPx = with(LocalDensity.current) { 64.dp.toPx() }
     val unarchived = conversations.filter { !it.isArchived }
     val filters = listOf(
@@ -1565,7 +1589,8 @@ private fun ConversationListPane(controller: AppController, conversations: List<
                     Text("Загрузка чатов…", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                 }
             } else {
-                if (filtered.isEmpty()) {
+                val hasGlobalResults = query.trim().length >= 2 && (peopleHits.isNotEmpty() || messageHits.isNotEmpty() || globalSearching)
+                if (filtered.isEmpty() && !hasGlobalResults) {
                     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         Box(
                             Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(colors.accentSoft),
@@ -1587,8 +1612,65 @@ private fun ConversationListPane(controller: AppController, conversations: List<
                         )
                     }
                 }
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp)) {
-                    itemsIndexed(filtered, key = { _, conv -> conv.id }) { index, conv ->
+                LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp)) {
+                    if (query.trim().length >= 2) {
+                        item(key = "search-people-header") {
+                            Row(Modifier.padding(start = 22.dp, end = 16.dp, top = 10.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Люди", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                if (globalSearching) Text("поиск…", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                            }
+                        }
+                        if (!globalSearching && peopleHits.isEmpty()) {
+                            item(key = "search-people-empty") { Text("Пользователи не найдены", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)) }
+                        }
+                        items(peopleHits.size, key = { "search-user-${peopleHits[it].id}" }) { idx ->
+                            val hit = peopleHits[idx]
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp).clip(RoundedCornerShape(16.dp))
+                                    .background(colors.surface.copy(alpha = 0.78f))
+                                    .clickable { controller.startDirect(hit); query = ""; filter = "all" }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(hit.displayNameOrUsername, 42, hit.avatarUrl, frame = hit.avatarFrame)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(hit.displayNameOrUsername, color = parseHexColor(hit.nicknameColorHex) ?: colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("@${hit.username}" + (if (hit.remote) " · ${hit.serverName ?: hit.homeServerId ?: "другой сервер"}" else ""), style = MaterialTheme.typography.bodySmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Icon(Icons.Default.ChatBubbleOutline, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        item(key = "search-messages-header") {
+                            Row(Modifier.padding(start = 22.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Сообщения", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                if (globalSearching) Text("поиск…", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                            }
+                        }
+                        if (!globalSearching && messageHits.isEmpty()) {
+                            item(key = "search-messages-empty") { Text("Совпадений в чатах нет", style = MaterialTheme.typography.bodySmall, color = colors.textTertiary, modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)) }
+                        }
+                        items(messageHits.size, key = { "search-msg-${messageHits[it].message.id}" }) { idx ->
+                            val hit = messageHits[idx]
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp).clip(RoundedCornerShape(16.dp))
+                                    .background(colors.surface.copy(alpha = 0.78f))
+                                    .clickable { query = ""; filter = "all"; controller.openConversationAt(hit.conversation, hit.message.id) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(hit.conversation.title, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(hit.message.senderName, color = colors.textTertiary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                                Text(hit.readable.replace('\n', ' '), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (filtered.isNotEmpty()) {
+                            item(key = "search-chats-header") { Text("Чаты", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 22.dp, top = 12.dp, bottom = 4.dp)) }
+                        }
+                    }
+                    itemsIndexed(filtered, key = { _, conv -> "conv-${conv.id}" }) { index, conv ->
                         val prev = filtered.getOrNull(index - 1)
                         val pinnedNow = conv.isPinned && conv.joined
                         val pinnedPrev = prev?.let { it.isPinned && it.joined } == true
@@ -1741,6 +1823,7 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     val loadingOlder by controller.loadingOlder.collectAsState()
     val typingMap by controller.typing.collectAsState()
     val appSettings by controller.settings.collectAsState()
+    val focusMessageId by controller.focusMessageId.collectAsState()
     val colors = convertColors
     val messageTextSize = when (appSettings.messageTextSize) { "sm" -> 13.5f; "lg" -> 16.5f; else -> 14.5f }
     var text by remember(conv.id) { mutableStateOf("") }
@@ -1826,8 +1909,27 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
         }
     }
 
+    var focusPages by remember(conv.id) { mutableStateOf(0) }
     LaunchedEffect(messages.size, conv.id) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        if (searchQuery.isBlank() && focusMessageId == null && messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+    LaunchedEffect(messages, focusMessageId, hasMore, loading, loadingOlder, conv.id) {
+        val target = focusMessageId ?: return@LaunchedEffect
+        if (loading) return@LaunchedEffect
+        val index = messages.indexOfFirst { it.id == target }
+        if (index >= 0) {
+            focusPages = 0
+            listState.animateScrollToItem(index + 1)
+            controller.clearFocusMessage()
+        } else if (hasMore && !loadingOlder && focusPages < 10) {
+            focusPages += 1
+            controller.loadOlderMessages()
+        } else if (!hasMore) {
+            focusPages = 0
+            controller.clearFocusMessage()
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -2868,7 +2970,7 @@ private fun NotificationsPane(controller: AppController, notifications: List<Not
             items(notifications, key = { it.id }) { n ->
                 Card(Modifier.fillMaxWidth().clickable {
                     if (!n.read) controller.markNotificationReadPublic(n.id)
-                    n.conversationId?.let { controller.openConversationById(it) }
+                    n.conversationId?.let { controller.openConversationById(it, n.messageId) }
                 }) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
