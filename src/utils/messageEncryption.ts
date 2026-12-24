@@ -18,6 +18,8 @@ import { Message } from './api';
 import * as sessionCrypto from './sessionCrypto';
 import { decryptEnvelope, encryptForConversation, resolveEncryptedMediaUrls } from './e2ee';
 
+export const E2EE_KEY_UNAVAILABLE_MESSAGE = '[Сообщение зашифровано: ключ этого устройства недоступен]';
+
 /**
  * Проверяет, является ли контент URL медиа-файла
  */
@@ -98,7 +100,7 @@ export async function decryptMessageContent(
     }
   } catch { /* fall through to legacy handling */ }
   if (looksLikeEnvelope) {
-    return '[Сообщение зашифровано: ключ этого устройства недоступен]';
+    return E2EE_KEY_UNAVAILABLE_MESSAGE;
   }
 
   // Если это URL медиа-файла, возвращаем как есть (не расшифровываем)

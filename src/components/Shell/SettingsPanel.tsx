@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { describeWebDevice } from '../../utils/deviceInfo';
-import { changeKeyBackupPassword } from '../../utils/e2ee';
+import { changeKeyBackupPassword, unlockKeyHistory } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
@@ -417,6 +417,30 @@ function SecuritySection() {
   const [totpBusy, setTotpBusy] = useState(false);
   const [totpError, setTotpError] = useState<string | null>(null);
   const [totpMessage, setTotpMessage] = useState<string | null>(null);
+  const [historyPassword, setHistoryPassword] = useState('');
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyMessage, setHistoryMessage] = useState<string | null>(null);
+
+  const unlockHistory = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!historyPassword) return;
+    setHistoryBusy(true); setHistoryMessage(null);
+    try {
+      const synced = await unlockKeyHistory(historyPassword);
+      setHistoryPassword('');
+      if (synced) {
+        setHistoryMessage('История расшифрована');
+        toast.success('История сообщений расшифрована');
+      } else {
+        setHistoryMessage('Ключи резервной копии недоступны для этого пароля');
+        toast.error('Не удалось расшифровать резервную копию ключей');
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось проверить пароль');
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
 
   useEffect(() => {
     authAPI.totpStatus().then(setTotpEnabled).catch(() => setTotpEnabled(false));
@@ -501,6 +525,27 @@ function SecuritySection() {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button type="submit" className="cv-btn cv-btn--primary" disabled={saving || !current || !next || !confirm}>{saving ? 'Сохраняем…' : 'Изменить пароль'}</button>
+          </div>
+        </div>
+      </form>
+      <form className="cv-card" onSubmit={unlockHistory}>
+        <div className="cv-card__header">История сообщений</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-field__hint">
+            Старые сообщения зашифрованы ключами других ваших устройств. Введите пароль от аккаунта,
+            чтобы загрузить зашифрованную резервную копию ключей и расшифровать историю на этом устройстве.
+          </div>
+          {historyMessage && <div className="cv-field__hint" style={{ color: 'var(--cv-success, #1a9c62)' }}>{historyMessage}</div>}
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="history-password">Пароль от аккаунта</label>
+            <input id="history-password" type="password" className="cv-input" value={historyPassword}
+              onChange={(e) => { setHistoryPassword(e.target.value); setHistoryMessage(null); }}
+              autoComplete="current-password" required />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <button type="submit" className="cv-btn cv-btn--primary" disabled={historyBusy || !historyPassword}>
+              {historyBusy ? 'Расшифровываем…' : 'Расшифровать историю'}
+            </button>
           </div>
         </div>
       </form>

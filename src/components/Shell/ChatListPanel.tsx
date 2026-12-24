@@ -7,7 +7,9 @@ import { CvAvatar, CvMenu, MenuItem, formatListTime, highlightParts } from './ui
 import { IconArchive, IconBellOff, IconCheckCheck, IconInbox, IconStar, IconMessageSquare, IconSearch } from '../ui/cv-icons';
 import { MoreHorizontal, Pin, Plus, Search as SearchIcon, Trash2, Reply, Check } from '../ui/icons';
 import { previewOf } from '../../utils/messagePreview';
-import { decryptMessageContent } from '../../utils/messageEncryption';
+import { decryptMessageContent, E2EE_KEY_UNAVAILABLE_MESSAGE } from '../../utils/messageEncryption';
+import { unlockKeyHistory } from '../../utils/e2ee';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
@@ -73,7 +75,31 @@ export function ChatListPanel({
   const [searchingMessages, setSearchingMessages] = useState(false);
   const [messageHits, setMessageHits] = useState<Array<{ room: Room; id: string; content: string; sender: string; createdAt: string }>>([]);
   const [decryptedPreviews, setDecryptedPreviews] = useState<Record<string, string>>({});
+  const [unlockOpen, setUnlockOpen] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  const hasLockedPreviews = Object.values(decryptedPreviews).some((text) => text === E2EE_KEY_UNAVAILABLE_MESSAGE);
+
+  const submitHistoryUnlock = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!unlockPassword) return;
+    setUnlockBusy(true);
+    try {
+      const synced = await unlockKeyHistory(unlockPassword);
+      if (!synced) {
+        toast.error('Не удалось расшифровать резервную копию ключей');
+        return;
+      }
+      setUnlockPassword('');
+      setUnlockOpen(false);
+      toast.success('История сообщений расшифрована');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось проверить пароль');
+    } finally {
+      setUnlockBusy(false);
+    }
+  };
 
   // E2EE envelopes are opaque on the server: decrypt the last-message preview locally for the chat list.
   useEffect(() => {
@@ -555,6 +581,15 @@ export function ChatListPanel({
 
       {error && <div className="cv-error-banner" role="alert">{error}</div>}
 
+      {hasLockedPreviews && (
+        <div className="cv-error-banner" role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ flex: 1, minWidth: 140 }}>Часть истории зашифрована на других устройствах.</span>
+          <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => setUnlockOpen(true)}>
+            Расшифровать
+          </button>
+        </div>
+      )}
+
       <div className="cv-chatlist" role="list" ref={listRef}>
         {loading && conversations.length === 0 ? (
           Array.from({ length: 6 }).map((_, index) => (
@@ -699,6 +734,30 @@ export function ChatListPanel({
           </div>
         </div>
       )}
+      <Dialog open={unlockOpen} onOpenChange={setUnlockOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Расшифровать историю</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={submitHistoryUnlock} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="cv-field__hint">
+              Введите пароль от аккаунта. Он нужен только для расшифровки резервной копии ключей на этом
+              устройстве и не сохраняется в браузере.
+            </div>
+            <div className="cv-field">
+              <label className="cv-field__label" htmlFor="unlock-history-password">Пароль от аккаунта</label>
+              <input id="unlock-history-password" type="password" className="cv-input" value={unlockPassword}
+                onChange={(e) => setUnlockPassword(e.target.value)} autoComplete="current-password" required autoFocus />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="cv-btn cv-btn--ghost" onClick={() => setUnlockOpen(false)} disabled={unlockBusy}>Отмена</button>
+              <button type="submit" className="cv-btn cv-btn--primary" disabled={unlockBusy || !unlockPassword}>
+                {unlockBusy ? 'Расшифровываем…' : 'Расшифровать'}
+              </button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -830,5 +889,6 @@ function NewChatDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
         )}
       </div>
     </div>
+
   );
 }

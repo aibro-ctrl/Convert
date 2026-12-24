@@ -411,23 +411,36 @@ export async function changeKeyBackupPassword(newPassword: string): Promise<void
   }
 }
 
-async function syncKeyBackup(device: StoredDevice): Promise<void> {
+/**
+ * Unlocks encrypted history on a restored/QR session by verifying the account password and
+ * downloading the encrypted device-key backup. Resolves true when the backup was decrypted.
+ */
+export async function unlockKeyHistory(password: string): Promise<boolean> {
+  await request('/auth/verify-password', { method: 'POST', body: JSON.stringify({ password }) });
+  primeKeyBackupPassword(password);
+  const device = await ensureE2eeRegistered();
+  const synced = await syncKeyBackup(device);
+  notifyE2eeReady();
+  return synced;
+}
+
+async function syncKeyBackup(device: StoredDevice): Promise<boolean> {
   const password = backupPassword;
-  if (!password) return;
+  if (!password) return false;
   const marker = `${device.deviceId}`;
-  if (backupSyncedFor === marker) return;
+  if (backupSyncedFor === marker) return true;
   let existing: any = null;
   try {
     const data: any = await request('/e2ee/backup');
     existing = data?.backup || null;
   } catch {
-    return; // Offline: keep the server copy untouched and retry on a later call.
+    return false; // Offline: keep the server copy untouched and retry on a later call.
   }
   let existingDevices: StoredDevice[] = [];
   if (existing) {
     const decoded = await decryptBackup(existing, password);
     // Never overwrite a backup we cannot decrypt (e.g. wrong or rotated password).
-    if (!decoded) return;
+    if (!decoded) return false;
     existingDevices = decoded;
   }
   const merged = [...existingDevices.filter((d) => d.deviceId !== device.deviceId), device];
@@ -436,6 +449,7 @@ async function syncKeyBackup(device: StoredDevice): Promise<void> {
     await request('/e2ee/backup', { method: 'PUT', body: JSON.stringify(await encryptBackup(merged, password)) });
     backupSyncedFor = marker;
   } catch { /* keep local cache; next login/sync retries */ }
+  return true;
 }
 
 async function devicesForDecryption(): Promise<StoredDevice[]> {
