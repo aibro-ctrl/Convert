@@ -1741,12 +1741,16 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     val loadingOlder by controller.loadingOlder.collectAsState()
     val typingMap by controller.typing.collectAsState()
     val appSettings by controller.settings.collectAsState()
+    val colors = convertColors
     val messageTextSize = when (appSettings.messageTextSize) { "sm" -> 13.5f; "lg" -> 16.5f; else -> 14.5f }
     var text by remember(conv.id) { mutableStateOf("") }
     var replyTo by remember(conv.id) { mutableStateOf<Message?>(null) }
     var editing by remember(conv.id) { mutableStateOf<Message?>(null) }
     var reactionTarget by remember { mutableStateOf<Message?>(null) }
+    var forwardTarget by remember { mutableStateOf<Message?>(null) }
     var showManage by remember { mutableStateOf(false) }
+    var showSearch by remember(conv.id) { mutableStateOf(false) }
+    var searchQuery by remember(conv.id) { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val pickFile = rememberFilePicker { file -> if (file != null) controller.uploadAndSend(file, replyTo?.id) { replyTo = null } }
@@ -1800,6 +1804,10 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     }
     val typingNames = typingMap[conv.id].orEmpty().filter { it != me.id }
     val canSend = conv.joined
+    val visibleMessages = if (searchQuery.isBlank()) messages else messages.filter { m ->
+        m.content.contains(searchQuery.trim(), ignoreCase = true) ||
+            m.senderName.contains(searchQuery.trim(), ignoreCase = true)
+    }
     val friendTarget = if (conv.isDirect) (conv.otherUser?.id ?: conv.memberIds.firstOrNull { it != me.id }) else null
     var friendStatus by remember(conv.id) { mutableStateOf("loading") }
     var friendRefresh by remember(conv.id) { mutableStateOf(0) }
@@ -1851,6 +1859,9 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                     )
                 }
                 // Primary actions stay in the bar; secondary ones live in the ⋮ menu to keep the title readable on phones.
+                IconButton(onClick = { showSearch = !showSearch; if (!showSearch) searchQuery = "" }) {
+                    Icon(if (showSearch) Icons.Default.Close else Icons.Default.Search, "Поиск в чате", tint = if (showSearch) colors.accent else colors.textSecondary)
+                }
                 if (friendTarget != null && friendStatus == "none") {
                     IconButton(onClick = {
                         friendStatus = "outgoing"
@@ -1926,9 +1937,45 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
             }
         }
         HorizontalDivider(color = convertColors.border)
+        AnimatedVisibility(visible = showSearch) {
+            Surface(color = colors.sidebar.copy(alpha = 0.82f), tonalElevation = 0.dp) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp), color = colors.surface.copy(alpha = 0.9f),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                            cursorBrush = Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent2)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (searchQuery.isEmpty()) Text("Поиск по сообщениям", color = colors.textTertiary, style = MaterialTheme.typography.bodyMedium)
+                                    inner()
+                                }
+                            },
+                        )
+                    }
+                    if (searchQuery.isNotBlank()) {
+                        Text("${visibleMessages.size}", color = colors.accent, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { showSearch = false; searchQuery = "" }) { Text("Закрыть", color = colors.textSecondary, fontSize = 12.sp) }
+                }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (loading && messages.isEmpty()) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
+            } else if (searchQuery.isNotBlank() && visibleMessages.isEmpty()) {
+                Text("Ничего не найдено", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else if (messages.isEmpty()) {
                 Text("Сообщений пока нет. Напишите первым!", Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -1940,7 +1987,7 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             }
                         }
                     }
-                    items(messages, key = { it.id }) { message ->
+                    items(visibleMessages, key = { it.id }) { message ->
                         MessageRow(
                             message = message,
                             me = me,
@@ -1948,6 +1995,7 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             onReply = { replyTo = message; editing = null },
                             onEdit = { editing = message; replyTo = null; text = message.content },
                             onDelete = { controller.deleteMessage(message.id) },
+                            onForward = { forwardTarget = message },
                             onReact = { emoji -> controller.toggleReaction(message, emoji) },
                             onFavorite = { controller.addMessageToFavorites(message) },
                             onAddReaction = { reactionTarget = message },
@@ -2178,6 +2226,9 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
         }
     }
     if (showManage) MembersDialog(controller, conv, me) { showManage = false }
+    forwardTarget?.let { target ->
+        ForwardMessageDialog(controller, target) { forwardTarget = null }
+    }
 }
 
 private val EMOJI_CATEGORIES: List<Pair<String, List<String>>> = listOf(
@@ -2333,6 +2384,7 @@ private fun MessageRow(
     onReply: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    onForward: () -> Unit = {},
     onReact: (String) -> Unit,
     onFavorite: () -> Unit = {},
     onAddReaction: () -> Unit,
@@ -2489,6 +2541,7 @@ private fun MessageRow(
                             IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.MoreVert, "Действия", Modifier.size(16.dp)) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 DropdownMenuItem(text = { Text("Ответить") }, onClick = { menu = false; onReply() }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) })
+                                DropdownMenuItem(text = { Text("Переслать") }, onClick = { menu = false; onForward() }, leadingIcon = { Icon(Icons.Default.Send, null) })
                                 DropdownMenuItem(text = { Text("В избранное") }, onClick = { menu = false; onFavorite() }, leadingIcon = { Icon(Icons.Default.Star, null) })
                                 if (mine) DropdownMenuItem(text = { Text("Редактировать") }, onClick = { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Default.Edit, null) })
                                 if (mine || me.role == "admin" || me.role == "moderator") {
@@ -2518,6 +2571,126 @@ private fun MessageRow(
         if (mine) {
             Spacer(Modifier.width(7.dp))
             Avatar(me.displayNameOrUsername, 34, me.avatarUrl, frame = me.avatarFrame)
+        }
+    }
+}
+
+@Composable
+private fun ForwardMessageDialog(controller: AppController, message: Message, onDismiss: () -> Unit) {
+    val colors = convertColors
+    val conversations by controller.conversations.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var sending by remember { mutableStateOf(false) }
+    val available = conversations
+        .filter { it.joined && !it.isArchived && !it.isFavorites }
+        .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true) }
+        .sortedWith(compareByDescending<Conversation> { it.isPinned }.thenByDescending { it.lastMessageAt ?: it.updatedAt })
+    Dialog(onDismissRequest = { if (!sending) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(24.dp), color = colors.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+            shadowElevation = 16.dp,
+            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 680.dp),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(colors.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Default.Send, null, tint = colors.accent, modifier = Modifier.size(18.dp)) }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Переслать сообщение", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text("Выберите один или несколько чатов", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    }
+                    IconButton(onClick = { if (!sending) onDismiss() }) { Icon(Icons.Default.Close, "Закрыть", tint = colors.textSecondary) }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.textPrimary),
+                        cursorBrush = Brush.horizontalGradient(listOf(colors.gradientStart, colors.accent2)),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+                        decorationBox = { inner ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Search, null, tint = colors.textTertiary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Box(Modifier.weight(1f)) {
+                                    if (query.isEmpty()) Text("Поиск чатов", color = colors.textTertiary, style = MaterialTheme.typography.bodyMedium)
+                                    inner()
+                                }
+                            }
+                        },
+                    )
+                }
+                LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (available.isEmpty()) {
+                        item { Text("Чаты не найдены", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp)) }
+                    }
+                    items(available, key = { it.id }) { conv ->
+                        val checked = conv.id in selected
+                        val shape = RoundedCornerShape(16.dp)
+                        Row(
+                            Modifier.fillMaxWidth().clip(shape)
+                                .background(if (checked) colors.accentSoft else Color.Transparent)
+                                .clickable(enabled = !sending) {
+                                    selected = if (checked) selected - conv.id else selected + conv.id
+                                }
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Avatar(
+                                conv.title, 42, conv.avatarUrl ?: conv.otherUser?.avatarUrl,
+                                frame = if (conv.isDirect) conv.otherUser?.avatarFrame else null,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    conv.title, color = (if (conv.isDirect) parseHexColor(conv.otherUser?.nicknameColorHex) else null) ?: colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (conv.isDirect) "Личный чат" else "${conv.memberIds.size} участников",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.textSecondary,
+                                )
+                            }
+                            Box(
+                                Modifier.size(24.dp).clip(CircleShape)
+                                    .background(if (checked) Brush.linearGradient(listOf(colors.gradientStart, colors.accent2)) else Brush.linearGradient(listOf(colors.surfaceHigh, colors.surfaceHigh)))
+                                    .border(1.dp, if (checked) Color.Transparent else colors.border, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (checked) Icon(Icons.Default.Check, "Выбран", tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { if (!sending) onDismiss() }, enabled = !sending) { Text("Отмена", color = colors.textSecondary) }
+                    Spacer(Modifier.width(6.dp))
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            sending = true
+                            controller.forwardMessage(message, selected.toList()) { sent ->
+                                sending = false
+                                if (sent > 0) onDismiss()
+                            }
+                        },
+                        enabled = !sending && selected.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+                    ) {
+                        if (sending) CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Text(if (selected.isEmpty()) "Переслать" else "Переслать · ${selected.size}")
+                    }
+                }
+            }
         }
     }
 }

@@ -1039,6 +1039,37 @@ class AppController(
         }
     }
 
+    /** Re-encrypts a message for each target conversation and sends a copy there. */
+    fun forwardMessage(message: Message, targetIds: List<String>, onDone: (Int) -> Unit = {}) {
+        scope.launch {
+            try {
+                val plain = decryptMessageLocal(message)
+                val type = if (plain.type == "poll") "text" else plain.type
+                if (plain.content.isBlank() && plain.type != "poll") {
+                    emitError("Нельзя переслать вложение без текста")
+                    onDone(0)
+                    return@launch
+                }
+                val conversations = _conversations.value.ifEmpty { runCatching { api.conversations() }.getOrDefault(emptyList()) }
+                var sent = 0
+                for (targetId in targetIds.distinct()) {
+                    val target = conversations.firstOrNull { it.id == targetId } ?: continue
+                    val wire = if (plain.type == "poll") plain.content else encryptForConversation(target, plain.content, type)
+                    api.sendMessage(target.id, randomUuid(), wire, type)
+                    sent += 1
+                }
+                if (sent > 0) {
+                    emitInfo("Переслано в ${if (sent == 1) "1 чат" else "$sent чатов"}")
+                    refreshConversations(silent = true)
+                }
+                onDone(sent)
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+                onDone(0)
+            }
+        }
+    }
+
     fun deleteMessage(messageId: String) {
         scope.launch {
             try {
