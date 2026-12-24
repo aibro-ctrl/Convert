@@ -2972,12 +2972,61 @@ private fun formatCallDateTime(iso: String): String {
     }.getOrElse { iso.replace("T", " ").take(16) }
 }
 
+private data class CallHistoryGroup(
+    val key: String,
+    val calls: List<Call>,
+    val latest: Call,
+    val missedCount: Int,
+)
+
+private fun callTitle(call: Call, me: User): String {
+    call.conversationName?.takeIf { it.isNotBlank() }?.let { return it }
+    val others = call.participants.filter { it.userId != me.id }
+    val preferred = if (others.size == 1) others.first() else others.firstOrNull { !it.displayName.isNullOrBlank() || it.username.isNotBlank() }
+    return preferred?.displayName?.takeIf { it.isNotBlank() } ?: preferred?.username?.takeIf { it.isNotBlank() } ?: call.startedByName ?: "Звонок"
+}
+
+private fun callDirection(call: Call, me: User): Pair<String, Boolean> {
+    val outgoing = call.startedBy == me.id
+    val mine = call.participants.firstOrNull { it.userId == me.id }
+    val missed = !outgoing && call.status == "ended" && (call.answeredAt == null || mine?.state == "missed")
+    val declined = call.status == "ended" && call.answeredAt == null && call.endedReason == "declined"
+    return when {
+        missed -> "Пропущенный" to true
+        declined -> (if (outgoing) "Отклонён собеседником" else "Отклонён") to false
+        outgoing -> "Исходящий" to false
+        else -> "Входящий" to false
+    }
+}
+
+private fun callDurationLabel(call: Call): String = when {
+    call.status == "active" -> "идёт сейчас"
+    call.durationSeconds != null -> formatCallDuration(call.durationSeconds ?: 0L)
+    call.answeredAt != null && call.endedAt != null -> runCatching {
+        val ended = call.endedAt.orEmpty()
+        val answered = call.answeredAt.orEmpty()
+        formatCallDuration((kotlinx.datetime.Instant.parse(ended).toEpochMilliseconds() - kotlinx.datetime.Instant.parse(answered).toEpochMilliseconds()) / 1000)
+    }.getOrDefault("")
+    else -> ""
+}
+
+private fun pluralCallCount(n: Int): String {
+    val mod10 = n % 10
+    val mod100 = n % 100
+    return when {
+        mod10 == 1 && mod100 != 11 -> "$n звонок"
+        mod10 in 2..4 && (mod100 < 12 || mod100 > 14) -> "$n звонка"
+        else -> "$n звонков"
+    }
+}
+
 @Composable
 private fun CallsPane(controller: AppController, me: User) {
     var calls by remember { mutableStateOf<List<Call>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableStateOf(0) }
+    var expanded by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(refreshKey) {
         loading = true
         runCatching { controller.api.callHistoryAll() }
@@ -2985,18 +3034,35 @@ private fun CallsPane(controller: AppController, me: User) {
             .onFailure { error = it.message ?: "Не удалось загрузить историю звонков" }
         loading = false
     }
+    val groups = remember(calls, me.id) {
+        calls.groupBy { it.conversationId }
+            .map { (key, list) ->
+                val sorted = list.sortedByDescending { it.startedAt }
+                CallHistoryGroup(
+                    key = key,
+                    calls = sorted,
+                    latest = sorted.first(),
+                    missedCount = sorted.count { callDirection(it, me).second },
+                )
+            }
+            .sortedByDescending { it.latest.startedAt }
+    }
     Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Звонки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text(if (calls.isEmpty()) "История звонков" else "История · ${calls.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    if (groups.isEmpty()) "История звонков" else "${pluralCallCount(calls.size)} · ${groups.size} диалогов",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
             IconButton(onClick = { refreshKey++ }) { Icon(Icons.Default.Refresh, "Обновить историю звонков") }
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (loading && calls.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-        } else if (calls.isEmpty() && error == null) {
+        } else if (groups.isEmpty() && error == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Default.Call, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(36.dp))
@@ -3005,59 +3071,91 @@ private fun CallsPane(controller: AppController, me: User) {
             }
         }
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(calls, key = { it.id }) { call ->
-                val outgoing = call.startedBy == me.id
-                val mine = call.participants.firstOrNull { it.userId == me.id }
-                val missed = !outgoing && call.status == "ended" && (call.answeredAt == null || mine?.state == "missed")
-                val declined = call.status == "ended" && call.answeredAt == null && call.endedReason == "declined"
-                val title = call.conversationName?.takeIf { it.isNotBlank() } ?: call.startedByName ?: "Звонок"
-                val direction = when {
-                    missed -> "Пропущенный"
-                    declined -> if (outgoing) "Отклонён собеседником" else "Отклонён"
-                    outgoing -> "Исходящий"
-                    else -> "Входящий"
-                }
-                val duration = when {
-                    call.status == "active" -> "идёт сейчас"
-                    call.durationSeconds != null -> formatCallDuration(call.durationSeconds!!)
-                    call.answeredAt != null && call.endedAt != null -> runCatching {
-                        val ended = call.endedAt.orEmpty()
-                        val answered = call.answeredAt.orEmpty()
-                        formatCallDuration((kotlinx.datetime.Instant.parse(ended).toEpochMilliseconds() - kotlinx.datetime.Instant.parse(answered).toEpochMilliseconds()) / 1000)
-                    }.getOrDefault("")
-                    else -> ""
-                }
-                Card(Modifier.fillMaxWidth().clickable { controller.openConversationById(call.conversationId) }) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(42.dp).clip(CircleShape).background(
-                                if (missed) Color(0xFFE5484D) else MaterialTheme.colorScheme.primary,
-                            ),
-                            contentAlignment = Alignment.Center,
+            items(groups, key = { it.key }) { group ->
+                val latest = group.latest
+                val (direction, missed) = callDirection(latest, me)
+                val title = callTitle(latest, me)
+                val duration = callDurationLabel(latest)
+                val isOpen = group.key in expanded
+                val hasHistory = group.calls.size > 1
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                if (hasHistory) {
+                                    expanded = if (isOpen) expanded - group.key else expanded + group.key
+                                } else {
+                                    controller.openConversationById(latest.conversationId)
+                                }
+                            }.padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(if (call.kind == "video") Icons.Default.Videocam else Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Box(
+                                Modifier.size(42.dp).clip(CircleShape).background(
+                                    if (missed || group.missedCount > 0) Color(0xFFE5484D) else MaterialTheme.colorScheme.primary,
+                                ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(if (latest.kind == "video") Icons.Default.Videocam else Icons.Default.Call, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    if (hasHistory) {
+                                        Box(
+                                            Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                                            contentAlignment = Alignment.Center,
+                                        ) { Text("${group.calls.size}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                                Text(
+                                    buildString {
+                                        append(direction)
+                                        append(" · ")
+                                        append(formatCallDateTime(latest.startedAt))
+                                        if (duration.isNotBlank()) append(" · $duration")
+                                    },
+                                    color = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (group.missedCount > 0 && hasHistory) {
+                                    Text("Пропущено: ${group.missedCount}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            if (hasHistory) {
+                                Text(if (isOpen) "▾" else "▸", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                            }
+                            IconButton(onClick = { controller.callConversationById(latest.conversationId, "audio", title) }) {
+                                Icon(Icons.Default.Call, "Позвонить", tint = MaterialTheme.colorScheme.primary)
+                            }
+                            IconButton(onClick = { controller.callConversationById(latest.conversationId, "video", title) }) {
+                                Icon(Icons.Default.Videocam, "Видеозвонок", tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                buildString {
-                                    append(direction)
-                                    append(" · ")
-                                    append(formatCallDateTime(call.startedAt))
-                                    if (duration.isNotBlank()) append(" · $duration")
-                                },
-                                color = if (missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(onClick = { controller.callConversationById(call.conversationId, "audio", title) }) {
-                            Icon(Icons.Default.Call, "Позвонить", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        IconButton(onClick = { controller.callConversationById(call.conversationId, "video", title) }) {
-                            Icon(Icons.Default.Videocam, "Видеозвонок", tint = MaterialTheme.colorScheme.primary)
+                        if (isOpen && hasHistory) {
+                            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                group.calls.forEach { call ->
+                                    val (itemDir, itemMissed) = callDirection(call, me)
+                                    val itemDuration = callDurationLabel(call)
+                                    Row(
+                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                            .clickable { controller.openConversationById(call.conversationId) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(itemDir, fontWeight = FontWeight.Medium, fontSize = 12.sp,
+                                            color = if (itemMissed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.width(120.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(formatCallDateTime(call.startedAt), fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        Text(itemDuration.ifBlank { "—" }, fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

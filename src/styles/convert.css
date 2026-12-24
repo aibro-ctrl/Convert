@@ -2917,3 +2917,21 @@ html:not([data-backdrop="none"]) .cv-settings__inner {
   .cv-call-history { padding: 10px 8px; }
   .cv-call-history__avatar { width: 46px; height: 46px; flex-basis: 46px; }
 }
+
+/* Grouped call history */
+.cv-call-group { border-radius: 16px; }
+.cv-call-group.is-open { background: color-mix(in srgb, var(--cv-surface-2, var(--cv-surface)) 55%, transparent); margin-bottom: 4px; }
+.cv-call-group__chevron { flex: 0 0 auto; color: var(--cv-text-2); transition: transform 0.18s ease; margin-right: 2px; }
+.cv-call-group__chevron.is-open { transform: rotate(180deg); }
+.cv-call-history__name-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cv-call-history__count { flex: 0 0 auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 750; color: #fff; background: linear-gradient(135deg, #713bff, #2785ff); }
+.cv-call-history__missed-note { font-size: 11.5px; font-weight: 600; color: #e5484d; }
+.cv-call-group__items { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 8px 16px; }
+.cv-call-group__item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; border-radius: 11px; padding: 7px 9px; color: var(--cv-text-2); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.cv-call-group__item:hover { background: color-mix(in srgb, var(--cv-surface) 70%, transparent); }
+.cv-call-group__dot { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: #2f80ed; background: rgba(47,128,237,0.12); }
+.cv-call-group__dot.is-missed { color: #e5484d; background: rgba(229,72,77,0.12); }
+.cv-call-group__item-dir { font-weight: 600; color: var(--cv-text); min-width: 74px; }
+.cv-call-group__item-dir.is-missed { color: #e5484d; }
+.cv-call-group__item-time { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cv-call-group__item-duration { flex: 0 0 auto; font-variant-numeric: tabular-nums; }

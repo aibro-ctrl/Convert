@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCalls } from '../../contexts/CallContext';
 import { callsAPI, BackendCall, Room } from '../../utils/api';
 import { toast } from '../ui/sonner';
-import { Phone, Video, RefreshCw } from '../ui/icons';
+import { Phone, Video, RefreshCw, ChevronDownIcon } from '../ui/icons';
 
 interface CallsPanelProps {
   onOpenRoom: (room: Room, messageId?: string) => void;
@@ -14,8 +14,20 @@ function initials(name: string): string {
   return (name || '?').trim().split(/\s+/).map((p) => p[0]).slice(0, 2).join('').toUpperCase();
 }
 
-function dialogName(call: BackendCall): string {
-  return call.conversationName || call.startedByName || 'Звонок';
+function dialogName(call: BackendCall, selfId: string): string {
+  if (call.conversationName?.trim()) return call.conversationName;
+  const others = (call.participants || []).filter((p) => p.userId !== selfId);
+  if (others.length === 1) return others[0].displayName || others[0].username || call.startedByName || 'Звонок';
+  const other = others.find((p) => (p.displayName || p.username));
+  return other ? (other.displayName || other.username) : (call.startedByName || 'Звонок');
+}
+
+function pluralCalls(n: number): string {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${n} звонок`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} звонка`;
+  return `${n} звонков`;
 }
 
 function formatDuration(call: BackendCall): string {
@@ -45,12 +57,39 @@ function formatWhen(iso: string): { date: string; time: string } {
   return { date, time };
 }
 
+interface CallGroup {
+  key: string;
+  calls: BackendCall[];
+  latest: BackendCall;
+  missedCount: number;
+}
+
+interface CallMeta {
+  outgoing: boolean;
+  missed: boolean;
+  label: string;
+  duration: string;
+  date: string;
+  time: string;
+}
+
+function describeCall(call: BackendCall, selfId: string): CallMeta {
+  const outgoing = call.startedBy === selfId;
+  const me = (call.participants || []).find((p) => p.userId === selfId);
+  const missed = !outgoing && call.status === 'ended' && (!call.answeredAt || me?.state === 'missed');
+  const declined = call.status === 'ended' && !call.answeredAt && call.endedReason === 'declined';
+  const label = missed ? 'Пропущенный' : declined ? (outgoing ? 'Отклонён собеседником' : 'Отклонён') : outgoing ? 'Исходящий' : 'Входящий';
+  const when = formatWhen(call.startedAt);
+  return { outgoing, missed, label, duration: formatDuration(call), date: when.date, time: when.time };
+}
+
 export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
   const { user } = useAuth();
   const { startCall } = useCalls();
   const [calls, setCalls] = useState<BackendCall[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -73,6 +112,28 @@ export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
     return () => { window.clearInterval(timer); window.removeEventListener('convert:realtime', onRealtime); };
   }, [load]);
 
+  const selfId = user?.id || '';
+
+  const groups = useMemo<CallGroup[]>(() => {
+    const map = new Map<string, CallGroup>();
+    for (const call of calls) {
+      // Group by conversation: for direct chats this is one person, for groups the whole chat.
+      const key = call.conversationId || call.id;
+      const existing = map.get(key);
+      const meta = describeCall(call, selfId);
+      if (existing) {
+        existing.calls.push(call);
+        if (new Date(call.startedAt).getTime() > new Date(existing.latest.startedAt).getTime()) existing.latest = call;
+        if (meta.missed) existing.missedCount += 1;
+      } else {
+        map.set(key, { key, calls: [call], latest: call, missedCount: meta.missed ? 1 : 0 });
+      }
+    }
+    return Array.from(map.values())
+      .map((g) => ({ ...g, calls: g.calls.slice().sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime()) }))
+      .sort((a, b) => new Date(b.latest.startedAt).getTime() - new Date(a.latest.startedAt).getTime());
+  }, [calls, selfId]);
+
   const openCall = (call: BackendCall) => {
     const room = rooms.find((r) => r.id === call.conversationId);
     if (room) onOpenRoom(room);
@@ -81,20 +142,30 @@ export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
 
   const redial = async (call: BackendCall, kind: 'audio' | 'video') => {
     try {
-      await startCall(call.conversationId, dialogName(call), kind);
+      await startCall(call.conversationId, dialogName(call, selfId), kind);
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось позвонить');
     }
   };
 
-  const selfId = user?.id || '';
+  const toggleGroup = (group: CallGroup) => {
+    if (group.calls.length === 1) {
+      openCall(group.latest);
+      return;
+    }
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(group.key)) next.delete(group.key); else next.add(group.key);
+      return next;
+    });
+  };
 
   return (
     <div className="cv-calls-panel">
       <div className="cv-sidebar__header">
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="cv-sidebar__title">Звонки</div>
-          <div className="cv-sidebar__subtitle">{calls.length > 0 ? `История · ${calls.length}` : 'История звонков'}</div>
+          <div className="cv-sidebar__subtitle">{groups.length > 0 ? `${pluralCalls(calls.length)} · ${groups.length} ${groups.length === 1 ? 'собеседник' : 'диалогов'}` : 'История звонков'}</div>
         </div>
         <button type="button" className="cv-icon-btn" aria-label="Обновить историю звонков" title="Обновить" onClick={() => void load()}>
           <RefreshCw style={{ width: 17, height: 17 }} />
@@ -104,41 +175,66 @@ export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
       {loading && calls.length === 0 && (
         <div className="cv-calls-empty">Загружаем историю звонков…</div>
       )}
-      {!loading && calls.length === 0 && !error && (
+      {!loading && groups.length === 0 && !error && (
         <div className="cv-calls-empty">
           <Phone style={{ width: 28, height: 28 }} />
           <span>Звонков пока нет</span>
         </div>
       )}
       <div className="cv-calls-list">
-        {calls.map((call) => {
-          const outgoing = call.startedBy === selfId;
-          const me = (call.participants || []).find((p) => p.userId === selfId);
-          const missed = !outgoing && (call.status === 'ended') && (!call.answeredAt || me?.state === 'missed');
-          const declined = call.status === 'ended' && !call.answeredAt && call.endedReason === 'declined';
-          const duration = formatDuration(call);
-          const when = formatWhen(call.startedAt);
-          const kindLabel = missed ? 'Пропущенный' : declined ? (outgoing ? 'Отклонён собеседником' : 'Отклонён') : outgoing ? 'Исходящий' : 'Входящий';
+        {groups.map((group) => {
+          const latest = group.latest;
+          const meta = describeCall(latest, selfId);
+          const isOpen = expanded.has(group.key);
+          const title = dialogName(latest, selfId);
+          const hasMissed = group.missedCount > 0;
           return (
-            <div key={call.id} className={`cv-call-history${missed ? ' is-missed' : ''}`}>
-              <button type="button" className="cv-call-history__main" onClick={() => openCall(call)}>
-                <span className={`cv-call-history__avatar${missed ? ' is-missed' : ''}`}>{initials(dialogName(call))}</span>
-                <span className="cv-call-history__info">
-                  <span className="cv-call-history__name">{dialogName(call)}</span>
-                  <span className="cv-call-history__meta">
-                    <span className={`cv-call-history__dir${missed ? ' is-missed' : ''}`}>{kindLabel}</span>
-                    <span>·</span>
-                    <span>{when.date}, {when.time}</span>
-                    {duration && <><span>·</span><span>{duration}</span></>}
+            <div key={group.key} className={`cv-call-group${isOpen ? ' is-open' : ''}`}>
+              <div className={`cv-call-history${hasMissed ? ' is-missed' : ''}`}>
+                <button type="button" className="cv-call-history__main" onClick={() => toggleGroup(group)} aria-expanded={group.calls.length > 1 ? isOpen : undefined}>
+                  <span className={`cv-call-history__avatar${hasMissed ? ' is-missed' : ''}`}>{initials(title)}</span>
+                  <span className="cv-call-history__info">
+                    <span className="cv-call-history__name-row">
+                      <span className="cv-call-history__name">{title}</span>
+                      {group.calls.length > 1 && <span className="cv-call-history__count">{group.calls.length}</span>}
+                    </span>
+                    <span className="cv-call-history__meta">
+                      <span className={`cv-call-history__dir${meta.missed ? ' is-missed' : ''}`}>{meta.label}</span>
+                      <span>·</span>
+                      <span>{meta.date}, {meta.time}</span>
+                      {meta.duration && <><span>·</span><span>{meta.duration}</span></>}
+                    </span>
+                    {hasMissed && group.calls.length > 1 && (
+                      <span className="cv-call-history__missed-note">Пропущено: {group.missedCount}</span>
+                    )}
                   </span>
-                </span>
-              </button>
-              <button type="button" className="cv-icon-btn" aria-label={`Позвонить ${dialogName(call)}`} title="Позвонить" onClick={() => void redial(call, 'audio')}>
-                <Phone style={{ width: 16, height: 16 }} />
-              </button>
-              <button type="button" className="cv-icon-btn" aria-label={`Видеозвонок ${dialogName(call)}`} title="Видеозвонок" onClick={() => void redial(call, 'video')}>
-                <Video style={{ width: 16, height: 16 }} />
-              </button>
+                  {group.calls.length > 1 && (
+                    <ChevronDownIcon className={`cv-call-group__chevron${isOpen ? ' is-open' : ''}`} style={{ width: 16, height: 16 }} />
+                  )}
+                </button>
+                <button type="button" className="cv-icon-btn" aria-label={`Позвонить ${title}`} title="Позвонить" onClick={() => void redial(latest, 'audio')}>
+                  <Phone style={{ width: 16, height: 16 }} />
+                </button>
+                <button type="button" className="cv-icon-btn" aria-label={`Видеозвонок ${title}`} title="Видеозвонок" onClick={() => void redial(latest, 'video')}>
+                  <Video style={{ width: 16, height: 16 }} />
+                </button>
+              </div>
+              {isOpen && group.calls.length > 1 && (
+                <div className="cv-call-group__items">
+                  {group.calls.map((call) => {
+                    const item = describeCall(call, selfId);
+                    const when = formatWhen(call.startedAt);
+                    return (
+                      <button key={call.id} type="button" className="cv-call-group__item" onClick={() => openCall(call)}>
+                        <span className={`cv-call-group__dot${item.missed ? ' is-missed' : ''}`}>{call.kind === 'video' ? <Video style={{ width: 13, height: 13 }} /> : <Phone style={{ width: 13, height: 13 }} />}</span>
+                        <span className={`cv-call-group__item-dir${item.missed ? ' is-missed' : ''}`}>{item.label}</span>
+                        <span className="cv-call-group__item-time">{when.date}, {when.time}</span>
+                        <span className="cv-call-group__item-duration">{item.duration || '—'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           );
         })}
