@@ -2345,7 +2345,7 @@ private fun ProfilePane(controller: AppController, user: User) {
     LaunchedEffect(user.id) {
         controller.totpStatus { enabled, err -> if (err == null) totpEnabled = enabled else totpError = err }
     }
-    val pickAvatar = rememberFilePicker { file -> if (file != null) controller.uploadAvatar(file) }
+    val pickAvatar = rememberAvatarPicker { file -> if (file != null) controller.uploadAvatar(file) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Профиль", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Card(Modifier.fillMaxWidth()) {

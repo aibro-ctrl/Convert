@@ -373,3 +373,6 @@ actual fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit {
 actual fun PlatformBackHandler(enabled: Boolean, onBack: () -> Unit) {
     // Desktop windows use the on-screen back button; there is no system back gesture to intercept.
 }
+
+@Composable
+actual fun rememberAvatarPicker(onPicked: (PickedFile?) -> Unit): () -> Unit = rememberFilePicker(onPicked)

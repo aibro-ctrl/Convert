@@ -91,6 +91,10 @@ expect fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit
 @Composable
 expect fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit
 
+/** Picks an image and lets the user position/scale it before uploading a square avatar. */
+@Composable
+expect fun rememberAvatarPicker(onPicked: (PickedFile?) -> Unit): () -> Unit
+
 /** Renders a round video message. Android plays it inline with VideoView; desktop shows a compact placeholder. */
 @Composable
 expect fun PlatformVideoNote(url: String, modifier: Modifier)

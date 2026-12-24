@@ -66,6 +66,58 @@ import chat.convert.shared.storage.StoredSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.widget.Toast
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.exifinterface.media.ExifInterface
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 internal var convertAppContext: Context? = null
 
@@ -319,8 +371,29 @@ actual object PlatformBridge {
     private const val CHANNEL_ID = "convert_messages"
 }
 
+/** Decodes an image and applies its EXIF orientation so photos are never shown sideways. */
+internal fun decodeOrientedBitmap(bytes: ByteArray): Bitmap? = runCatching {
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    if (orientation == ExifInterface.ORIENTATION_NORMAL || orientation == ExifInterface.ORIENTATION_UNDEFINED) return@runCatching bitmap
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+        else -> return@runCatching bitmap
+    }
+    runCatching { Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true) }.getOrNull() ?: bitmap
+}.getOrNull()
+
 actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
-    runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+    decodeOrientedBitmap(bytes)?.asImageBitmap()
 
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
@@ -328,9 +401,8 @@ actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.Im
         connection.connectTimeout = 8000
         connection.readTimeout = 8000
         connection.setRequestProperty("Accept", "image/*")
-        connection.getInputStream().use { stream ->
-            android.graphics.BitmapFactory.decodeStream(stream)?.asImageBitmap()
-        }
+        val bytes = connection.getInputStream().use { it.readBytes() }
+        decodeOrientedBitmap(bytes)?.asImageBitmap()
     }.getOrNull()
 }
 
@@ -542,43 +614,275 @@ actual fun rememberPhotoPicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
 @Composable
 actual fun rememberQrScanner(onResult: (String?) -> Unit): () -> Unit {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var pendingUri by remember { mutableStateOf<Uri?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val uri = pendingUri
-        pendingUri = null
-        if (!ok || uri == null) { onResult(null); return@rememberLauncherForActivityResult }
-        scope.launch {
-            val text = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bmp = context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
-                    runCatching { context.contentResolver.delete(uri, null, null) }
-                    if (bmp == null) return@runCatching null
-                    val pixels = IntArray(bmp.width * bmp.height)
-                    bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                    val source = com.google.zxing.RGBLuminanceSource(bmp.width, bmp.height, pixels)
-                    val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
-                    runCatching { com.google.zxing.qrcode.QRCodeReader().decode(bitmap).text }.getOrNull()
-                }.getOrNull()
-            }
-            onResult(text)
-        }
+    var scanning by remember { mutableStateOf(false) }
+    val requestPermission = rememberPermissionRequest("camera") { granted ->
+        if (granted) scanning = true
+        else Toast.makeText(context, "Разрешите доступ к камере, чтобы сканировать QR-код", Toast.LENGTH_LONG).show()
+    }
+    if (scanning) {
+        QrScannerDialog(
+            onResult = { value -> scanning = false; onResult(value) },
+            onCancel = { scanning = false; onResult(null) },
+        )
     }
     return {
-        runCatching {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "qr-${System.currentTimeMillis()}.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            }
-            val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore unavailable")
-            pendingUri = uri
-            launcher.launch(uri)
-        }.onFailure {
-            pendingUri = null
-            onResult(null)
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            scanning = true
+        } else {
+            requestPermission()
         }
     }
 }
+
+@Composable
+private fun QrScannerDialog(onResult: (String?) -> Unit, onCancel: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val finished = remember { AtomicBoolean(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { boundProvider?.unbindAll() }
+            executor.shutdown()
+        }
+    }
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    val previewView = PreviewView(ctx).apply {
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    }
+                    val providerFuture = ProcessCameraProvider.getInstance(ctx)
+                    providerFuture.addListener({
+                        runCatching {
+                            val provider = providerFuture.get()
+                            val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                            analysis.setAnalyzer(executor) { imageProxy ->
+                                try {
+                                    if (!finished.get()) {
+                                        val text = decodeQrFromImageProxy(imageProxy)
+                                        if (!text.isNullOrBlank() && finished.compareAndSet(false, true)) {
+                                            previewView.post { onResult(text) }
+                                        }
+                                    }
+                                } finally {
+                                    imageProxy.close()
+                                }
+                            }
+                            provider.unbindAll()
+                            runCatching {
+                                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                            }.recoverCatching {
+                                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_FRONT_CAMERA, preview, analysis)
+                            }.getOrThrow()
+                            boundProvider = provider
+                        }.onFailure { failure ->
+                            previewView.post { error = "Не удалось открыть камеру: ${failure.message ?: "ошибка"}" }
+                        }
+                    }, ContextCompat.getMainExecutor(ctx))
+                    previewView
+                },
+            )
+            Box(
+                Modifier.align(Alignment.Center).size(250.dp).border(3.dp, Color.White, RoundedCornerShape(18.dp)),
+            )
+            Text(
+                "Наведите камеру на QR-код",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
+            )
+            TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 44.dp)) {
+                Text("Отмена", color = Color.White, fontSize = 16.sp)
+            }
+            error?.let { message ->
+                Text(
+                    message,
+                    color = Color(0xFFFF6B6B),
+                    fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                )
+            }
+        }
+    }
+}
+
+private data class RotatedLuma(val data: ByteArray, val width: Int, val height: Int)
+
+private fun rotateLuma(input: ByteArray, width: Int, height: Int, degrees: Int): RotatedLuma {
+    return when (((degrees % 360) + 360) % 360) {
+        90 -> {
+            val out = ByteArray(width * height)
+            for (y in 0 until height) for (x in 0 until width) out[x * height + (height - 1 - y)] = input[y * width + x]
+            RotatedLuma(out, height, width)
+        }
+        180 -> {
+            val out = ByteArray(width * height)
+            for (y in 0 until height) for (x in 0 until width) out[(height - 1 - y) * width + (width - 1 - x)] = input[y * width + x]
+            RotatedLuma(out, width, height)
+        }
+        270 -> {
+            val out = ByteArray(width * height)
+            for (y in 0 until height) for (x in 0 until width) out[(width - 1 - x) * height + y] = input[y * width + x]
+            RotatedLuma(out, height, width)
+        }
+        else -> RotatedLuma(input, width, height)
+    }
+}
+
+private fun decodeQrFromImageProxy(image: ImageProxy): String? {
+    val plane = image.planes.firstOrNull() ?: return null
+    val width = image.width
+    val height = image.height
+    if (width <= 0 || height <= 0) return null
+    val buffer = plane.buffer
+    val rowStride = plane.rowStride
+    val luma = ByteArray(width * height)
+    val row = ByteArray(rowStride)
+    for (y in 0 until height) {
+        buffer.position(y * rowStride)
+        val toRead = minOf(rowStride, buffer.remaining())
+        buffer.get(row, 0, toRead)
+        System.arraycopy(row, 0, luma, y * width, width)
+    }
+    val rotated = rotateLuma(luma, width, height, image.imageInfo.rotationDegrees)
+    val source = PlanarYUVLuminanceSource(rotated.data, rotated.width, rotated.height, 0, 0, rotated.width, rotated.height, false)
+    val reader = QRCodeReader()
+    val normal = runCatching {
+        reader.decode(BinaryBitmap(HybridBinarizer(source))).text
+    }.getOrNull()
+    if (!normal.isNullOrBlank()) return normal
+    return runCatching {
+        reader.decode(BinaryBitmap(HybridBinarizer(source.invert()))).text
+    }.getOrNull()
+}
+
+@Composable
+actual fun rememberAvatarPicker(onPicked: (PickedFile?) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var cropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) { onPicked(null); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                    decodeOrientedBitmap(bytes)
+                }.getOrNull()
+            }
+            if (decoded == null) onPicked(null) else cropBitmap = decoded
+        }
+    }
+    cropBitmap?.let { bitmap ->
+        AvatarCropDialog(
+            bitmap = bitmap,
+            onCancel = { cropBitmap = null; onPicked(null) },
+            onDone = { bytes ->
+                cropBitmap = null
+                if (bytes == null) onPicked(null)
+                else onPicked(PickedFile("avatar-${System.currentTimeMillis()}.jpg", bytes, "image/jpeg"))
+            },
+        )
+    }
+    return { launcher.launch("image/*") }
+}
+
+@Composable
+private fun AvatarCropDialog(bitmap: Bitmap, onCancel: () -> Unit, onDone: (ByteArray?) -> Unit) {
+    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+    var zoom by remember(bitmap) { mutableStateOf(1f) }
+    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(0f) }
+    val bw = bitmap.width.toFloat()
+    val bh = bitmap.height.toFloat()
+    fun clampOffset(candidate: Offset, nextZoom: Float): Offset {
+        if (viewport <= 0f) return candidate
+        val baseScale = max(viewport / bw, viewport / bh)
+        val total = baseScale * nextZoom
+        val maxX = ((bw * total - viewport) / 2f).coerceAtLeast(0f)
+        val maxY = ((bh * total - viewport) / 2f).coerceAtLeast(0f)
+        return Offset(candidate.x.coerceIn(-maxX, maxX), candidate.y.coerceIn(-maxY, maxY))
+    }
+    Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(color = Color(0xFF11131C), modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("Фото профиля", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Перетащите фото и масштабируйте двумя пальцами", color = Color(0xFF9BA2B7), fontSize = 13.sp)
+                Spacer(Modifier.height(18.dp))
+                Box(
+                    modifier = Modifier.size(300.dp).clip(CircleShape).background(Color.Black)
+                        .onSizeChanged { viewport = it.width.toFloat() }
+                        .pointerInput(bitmap) {
+                            detectTransformGestures { _, pan, zoomChange, _ ->
+                                val nextZoom = (zoom * zoomChange).coerceIn(1f, 4f)
+                                zoom = nextZoom
+                                offset = clampOffset(offset + pan, nextZoom)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (viewport > 0f) {
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("Отмена") }
+                    Button(
+                        onClick = { onDone(cropAvatarBitmap(bitmap, offset, zoom, viewport)) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Готово") }
+                }
+            }
+        }
+    }
+}
+
+private fun cropAvatarBitmap(bitmap: Bitmap, offset: Offset, zoom: Float, viewport: Float): ByteArray? = runCatching {
+    if (viewport <= 0f) return@runCatching null
+    val bw = bitmap.width.toFloat()
+    val bh = bitmap.height.toFloat()
+    val baseScale = max(viewport / bw, viewport / bh)
+    val total = baseScale * zoom
+    val cropSize = (viewport / total).roundToInt().coerceAtLeast(1).coerceAtMost(minOf(bitmap.width, bitmap.height))
+    val centerX = bw / 2f - offset.x / total
+    val centerY = bh / 2f - offset.y / total
+    val left = (centerX - cropSize / 2f).roundToInt().coerceIn(0, (bitmap.width - cropSize).coerceAtLeast(0))
+    val top = (centerY - cropSize / 2f).roundToInt().coerceIn(0, (bitmap.height - cropSize).coerceAtLeast(0))
+    val out = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    canvas.drawBitmap(bitmap, Rect(left, top, left + cropSize, top + cropSize), Rect(0, 0, 512, 512), paint)
+    val stream = ByteArrayOutputStream()
+    out.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+    out.recycle()
+    stream.toByteArray()
+}.getOrNull()
 
 @Composable
 actual fun PlatformVideoNote(url: String, modifier: Modifier) {
