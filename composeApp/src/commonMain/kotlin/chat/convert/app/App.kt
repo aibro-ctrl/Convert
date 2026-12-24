@@ -3102,11 +3102,12 @@ private fun CallsPane(controller: AppController, me: User) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                    if (hasHistory) {
-                                        Box(
-                                            Modifier.size(22.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
-                                            contentAlignment = Alignment.Center,
-                                        ) { Text("${group.calls.size}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    if (hasHistory && !isOpen) {
+                                        Text(
+                                            pluralCallCount(group.calls.size),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
                                     }
                                 }
                                 Text(
@@ -3121,7 +3122,7 @@ private fun CallsPane(controller: AppController, me: User) {
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (group.missedCount > 0 && hasHistory) {
+                                if (group.missedCount > 0 && hasHistory && !isOpen) {
                                     Text("Пропущено: ${group.missedCount}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                                 }
                             }

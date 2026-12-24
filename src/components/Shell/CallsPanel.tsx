@@ -196,7 +196,7 @@ export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
                   <span className="cv-call-history__info">
                     <span className="cv-call-history__name-row">
                       <span className="cv-call-history__name">{title}</span>
-                      {group.calls.length > 1 && <span className="cv-call-history__count">{group.calls.length}</span>}
+                      {!isOpen && group.calls.length > 1 && <span className="cv-call-history__count">{pluralCalls(group.calls.length)}</span>}
                     </span>
                     <span className="cv-call-history__meta">
                       <span className={`cv-call-history__dir${meta.missed ? ' is-missed' : ''}`}>{meta.label}</span>
@@ -204,7 +204,7 @@ export function CallsPanel({ onOpenRoom, rooms }: CallsPanelProps) {
                       <span>{meta.date}, {meta.time}</span>
                       {meta.duration && <><span>·</span><span>{meta.duration}</span></>}
                     </span>
-                    {hasMissed && group.calls.length > 1 && (
+                    {!isOpen && hasMissed && group.calls.length > 1 && (
                       <span className="cv-call-history__missed-note">Пропущено: {group.missedCount}</span>
                     )}
                   </span>
