@@ -821,6 +821,20 @@ export const usersAPI = {
     return { user: legacyUser(data.user) };
   },
 
+  /** Merges nickname colour and avatar frame into profile settings without touching other keys. */
+  updateAppearance: async (updates: { nicknameColor?: string | null; avatarFrame?: string | null }) => {
+    const me = JSON.parse(authStorage.get('user') || 'null');
+    const settings: Record<string, any> = { ...(me?.settings || {}) };
+    if (updates.nicknameColor !== undefined) {
+      if (updates.nicknameColor) settings.nicknameColor = updates.nicknameColor; else delete settings.nicknameColor;
+    }
+    if (updates.avatarFrame !== undefined) {
+      if (updates.avatarFrame && updates.avatarFrame !== 'none') settings.avatarFrame = updates.avatarFrame; else delete settings.avatarFrame;
+    }
+    const data: any = await request('/users/me', { method: 'PATCH', body: JSON.stringify({ settings }) });
+    return { user: legacyUser(data.user) };
+  },
+
   uploadAvatar: async (file: File): Promise<{ user: User; avatarUrl: string }> => {
     const formData = new FormData();
     formData.append('file', file);

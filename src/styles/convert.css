@@ -2698,3 +2698,144 @@ html.dark .cv-auth-input:focus-within { background: #1b1e2b; }
 .cv-frame-blossom { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #ff8fbf, 0 0 0 5.5px #ffd0e5; }
 .cv-frame-ocean { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #0ea5e9, 0 0 0 5.5px #67e8f9; }
 .cv-frame-ember { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #f97316, 0 0 0 5.5px #ffd166; }
+
+/* Painted application backdrops (mirrors Compose ConvertBackdrop styles). */
+html[data-backdrop="aurora"] body {
+  background:
+    radial-gradient(60% 70% at 8% 12%, rgba(124, 92, 255, 0.38), transparent 70%),
+    radial-gradient(55% 60% at 94% 16%, rgba(34, 211, 238, 0.32), transparent 70%),
+    radial-gradient(60% 65% at 72% 88%, rgba(255, 111, 181, 0.24), transparent 72%),
+    linear-gradient(160deg, #f1f3ff 0%, #fff2fb 100%);
+  background-attachment: fixed;
+}
+html.dark[data-backdrop="aurora"] body {
+  background:
+    radial-gradient(60% 70% at 8% 12%, rgba(124, 92, 255, 0.34), transparent 70%),
+    radial-gradient(55% 60% at 94% 16%, rgba(34, 211, 238, 0.22), transparent 70%),
+    radial-gradient(60% 65% at 72% 88%, rgba(255, 111, 181, 0.18), transparent 72%),
+    linear-gradient(160deg, #080b1c 0%, #17102f 100%);
+  background-attachment: fixed;
+}
+html[data-backdrop="sunset"] body {
+  background:
+    radial-gradient(42% 36% at 74% 16%, rgba(255, 210, 140, 0.85), rgba(255, 154, 98, 0.35) 42%, transparent 70%),
+    radial-gradient(70% 55% at 24% 92%, rgba(247, 168, 184, 0.6), transparent 72%),
+    linear-gradient(170deg, #fff0e4 0%, #ffdde9 100%);
+  background-attachment: fixed;
+}
+html.dark[data-backdrop="sunset"] body {
+  background:
+    radial-gradient(42% 36% at 74% 16%, rgba(255, 179, 107, 0.5), rgba(255, 154, 98, 0.15) 45%, transparent 70%),
+    radial-gradient(70% 55% at 24% 92%, rgba(247, 168, 184, 0.2), transparent 72%),
+    linear-gradient(170deg, #2b1230 0%, #5e2130 100%);
+  background-attachment: fixed;
+}
+html[data-backdrop="ocean"] body {
+  background:
+    radial-gradient(55% 60% at 14% 12%, rgba(52, 211, 232, 0.45), transparent 72%),
+    radial-gradient(60% 55% at 88% 54%, rgba(92, 141, 255, 0.3), transparent 72%),
+    linear-gradient(180deg, #e5f7ff 0%, #c9ebff 68%, #8ed3f7 100%);
+  background-attachment: fixed;
+}
+html.dark[data-backdrop="ocean"] body {
+  background:
+    radial-gradient(55% 60% at 14% 12%, rgba(52, 211, 232, 0.25), transparent 72%),
+    radial-gradient(60% 55% at 88% 54%, rgba(92, 141, 255, 0.25), transparent 72%),
+    linear-gradient(180deg, #041a2c 0%, #0a3a52 68%, #0e4f73 100%);
+  background-attachment: fixed;
+}
+html[data-backdrop="sakura"] body {
+  background:
+    radial-gradient(55% 55% at 18% 18%, rgba(255, 143, 191, 0.38), transparent 72%),
+    radial-gradient(50% 50% at 86% 32%, rgba(255, 194, 221, 0.5), transparent 72%),
+    radial-gradient(circle at 80% 8%, rgba(255, 143, 191, 0.25) 0 22px, transparent 24px),
+    linear-gradient(160deg, #fff6f8 0%, #ffe3ee 100%);
+  background-attachment: fixed;
+}
+html.dark[data-backdrop="sakura"] body {
+  background:
+    radial-gradient(55% 55% at 18% 18%, rgba(255, 143, 191, 0.24), transparent 72%),
+    radial-gradient(50% 50% at 86% 32%, rgba(255, 194, 221, 0.18), transparent 72%),
+    linear-gradient(160deg, #251523 0%, #3d1d34 100%);
+  background-attachment: fixed;
+}
+html[data-backdrop="midnight"] body {
+  background:
+    radial-gradient(1.5px 1.5px at 12% 18%, #fff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 34% 9%, #fff 50%, transparent 52%),
+    radial-gradient(2px 2px at 58% 22%, #fff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 78% 12%, #fff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 92% 34%, #fff 50%, transparent 52%),
+    radial-gradient(2px 2px at 22% 44%, #fff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 46% 52%, #fff 50%, transparent 52%),
+    radial-gradient(42% 35% at 80% 16%, rgba(255, 244, 196, 0.85), rgba(246, 217, 138, 0.25) 45%, transparent 70%),
+    linear-gradient(170deg, #edf1ff 0%, #d9e1ff 100%);
+  background-attachment: fixed;
+}
+html.dark[data-backdrop="midnight"] body {
+  background:
+    radial-gradient(1.5px 1.5px at 12% 18%, #dce6ff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 34% 9%, #dce6ff 50%, transparent 52%),
+    radial-gradient(2px 2px at 58% 22%, #dce6ff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 78% 12%, #dce6ff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 92% 34%, #dce6ff 50%, transparent 52%),
+    radial-gradient(2px 2px at 22% 44%, #dce6ff 50%, transparent 52%),
+    radial-gradient(1.5px 1.5px at 46% 52%, #dce6ff 50%, transparent 52%),
+    radial-gradient(15% 14% at 82% 15%, #fff4c4, #f6d98a 70%, transparent 72%),
+    linear-gradient(170deg, #050816 0%, #101636 100%);
+  background-attachment: fixed;
+}
+html:not([data-backdrop="none"]) .cv-app,
+html:not([data-backdrop="none"]) .cv-main,
+html:not([data-backdrop="none"]) .cv-messages,
+html:not([data-backdrop="none"]) .cv-composer,
+html:not([data-backdrop="none"]) .cv-settings,
+html:not([data-backdrop="none"]) .cv-empty {
+  background: transparent !important;
+}
+html:not([data-backdrop="none"]) .cv-sidebar,
+html:not([data-backdrop="none"]) .cv-info,
+html:not([data-backdrop="none"]) .cv-rail,
+html:not([data-backdrop="none"]) .cv-settings__nav {
+  background: color-mix(in srgb, var(--cv-sidebar) 84%, transparent) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+html:not([data-backdrop="none"]) .cv-chat__header,
+html:not([data-backdrop="none"]) .cv-settings__content {
+  background: transparent !important;
+}
+html:not([data-backdrop="none"]) .cv-chat-item {
+  background-color: color-mix(in srgb, var(--cv-sidebar) 72%, transparent);
+}
+html:not([data-backdrop="none"]) .cv-settings__inner {
+  background: transparent;
+}
+
+/* Profile appearance picker (Web). */
+.cv-appearance-preview { display: flex; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--cv-border); }
+.cv-appearance-name { font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+.cv-appearance-hint { font-size: 12.5px; color: var(--cv-text-2); margin-top: 2px; }
+.cv-swatch-row { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 0 8px; }
+.cv-color-swatch { width: 38px; height: 38px; border-radius: 50%; border: 2px solid transparent; padding: 4px; background-clip: content-box; cursor: pointer; transition: transform var(--cv-fast) var(--cv-ease), border-color var(--cv-fast); }
+.cv-color-swatch:hover { transform: scale(1.08); }
+.cv-color-swatch.is-active { border-color: var(--cv-accent); }
+.cv-color-swatch--auto { background: conic-gradient(from 120deg, #8b5cf6, #2477e8, #ff8fbf, #8b5cf6); display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 14px; }
+.cv-frame-row { display: flex; gap: 10px; overflow-x: auto; padding: 6px 2px 4px; }
+.cv-frame-option { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 1px solid transparent; background: transparent; color: var(--cv-text-2); border-radius: 16px; padding: 8px 10px; cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 600; transition: background var(--cv-fast), border-color var(--cv-fast), transform var(--cv-fast); }
+.cv-frame-option:hover { background: var(--cv-hover); transform: translateY(-1px); }
+.cv-frame-option.is-active { background: var(--cv-accent-soft); border-color: color-mix(in srgb, var(--cv-accent) 45%, transparent); color: var(--cv-accent); }
+.cv-backdrop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; padding: 14px 16px 16px; }
+.cv-backdrop-card { position: relative; border: 1.5px solid var(--cv-border); border-radius: 18px; padding: 8px; background: var(--cv-surface); color: var(--cv-text); cursor: pointer; text-align: left; font: inherit; transition: transform var(--cv-fast) var(--cv-ease), border-color var(--cv-fast), box-shadow var(--cv-fast); }
+.cv-backdrop-card:hover { transform: translateY(-2px); box-shadow: var(--cv-shadow-1); }
+.cv-backdrop-card.is-active { border-color: var(--cv-accent); box-shadow: 0 0 0 3px var(--cv-accent-soft); }
+.cv-backdrop-card__preview { height: 86px; border-radius: 13px; margin-bottom: 8px; background-color: var(--cv-surface-2); background-size: cover; }
+.cv-backdrop-card__label { display: block; font-size: 13px; font-weight: 700; }
+.cv-backdrop-card__hint { display: block; font-size: 11px; color: var(--cv-text-2); margin-top: 2px; line-height: 1.35; }
+.cv-backdrop-card__check { position: absolute; top: 12px; right: 12px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--cv-accent); color: #fff; }
+.cv-backdrop-card__preview[data-backdrop="aurora"] { background: radial-gradient(60% 70% at 8% 12%, rgba(124,92,255,.6), transparent 70%), radial-gradient(55% 60% at 94% 16%, rgba(34,211,238,.55), transparent 70%), radial-gradient(60% 65% at 72% 88%, rgba(255,111,181,.45), transparent 72%), linear-gradient(160deg, #eef0ff, #ffe6f6); }
+.cv-backdrop-card__preview[data-backdrop="sunset"] { background: radial-gradient(38% 36% at 76% 22%, #ffd28c, #ff9a62 52%, transparent 70%), linear-gradient(170deg, #fff0e4, #ffb9cd); }
+.cv-backdrop-card__preview[data-backdrop="ocean"] { background: radial-gradient(55% 60% at 14% 12%, rgba(52,211,232,.75), transparent 72%), linear-gradient(180deg, #dff5ff, #8ed3f7); }
+.cv-backdrop-card__preview[data-backdrop="sakura"] { background: radial-gradient(55% 55% at 22% 20%, rgba(255,143,191,.7), transparent 72%), radial-gradient(40% 36% at 80% 30%, rgba(255,255,255,.7), transparent 72%), linear-gradient(160deg, #fff6f8, #ffd5e5); }
+.cv-backdrop-card__preview[data-backdrop="midnight"] { background: radial-gradient(2px 2px at 18% 24%, #fff 50%, transparent 52%), radial-gradient(2px 2px at 48% 16%, #fff 50%, transparent 52%), radial-gradient(2px 2px at 78% 38%, #fff 50%, transparent 52%), radial-gradient(38% 34% at 78% 22%, #ffe9a8, transparent 72%), linear-gradient(170deg, #0b1030, #1c2350); }
+.cv-backdrop-card__preview[data-backdrop="none"] { background: var(--cv-surface-2); }

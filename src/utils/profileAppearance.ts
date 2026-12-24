@@ -24,3 +24,24 @@ export function normalizeAvatarFrame(frame: string | null | undefined): string {
 export function safeNicknameColor(color: string | null | undefined): string | undefined {
   return typeof color === 'string' && HEX_COLOR.test(color) ? color : undefined;
 }
+
+export const AVATAR_FRAME_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: 'none', label: 'Без рамки' },
+  { id: 'aurora', label: 'Аврора' },
+  { id: 'gold', label: 'Золото' },
+  { id: 'neon', label: 'Неон' },
+  { id: 'blossom', label: 'Сакура' },
+  { id: 'ocean', label: 'Океан' },
+  { id: 'ember', label: 'Пламя' },
+];
+
+export const NICKNAME_COLOR_OPTIONS: Array<{ hex: string | null; label: string }> = [
+  { hex: null, label: 'Авто' },
+  { hex: '#7C3AED', label: 'Фиолетовый' },
+  { hex: '#2563EB', label: 'Синий' },
+  { hex: '#0891B2', label: 'Бирюзовый' },
+  { hex: '#059669', label: 'Изумруд' },
+  { hex: '#D97706', label: 'Янтарь' },
+  { hex: '#E11D48', label: 'Роза' },
+  { hex: '#DB2777', label: 'Розовый' },
+];

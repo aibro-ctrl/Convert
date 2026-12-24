@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { describeWebDevice } from '../../utils/deviceInfo';
+import { AVATAR_FRAME_OPTIONS, NICKNAME_COLOR_OPTIONS, parseProfileAppearance } from '../../utils/profileAppearance';
 import { changeKeyBackupPassword, unlockKeyHistory } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
-import { useTheme, themes } from '../../contexts/ThemeContext';
+import { useTheme, themes, backdrops } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
 import { adminAPI, authAPI, getApiOrigin, roomsAPI, usersAPI } from '../../utils/api';
 import { useConnection } from '../../contexts/ConnectionContext';
@@ -60,7 +61,7 @@ function Row({ title, desc, children }: { title: string; desc?: string; children
 
 export function SettingsPanel({ initialSection = 'profile', onClose }: { initialSection?: Section; onClose?: () => void }) {
   const { user } = useAuth();
-  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme, backdrop, setBackdrop } = useTheme();
   const { prefs, update, reset } = useUiPreferences();
   const [section, setSection] = useState<Section>(initialSection);
   const [query, setQuery] = useState('');
@@ -153,7 +154,7 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
           {section === 'notifications' && <NotificationsSection />}
           {section === 'chats' && <ChatsSection prefs={prefs} update={update} />}
           {section === 'appearance' && (
-            <AppearanceSection theme={theme} resolvedTheme={resolvedTheme} setTheme={setTheme} prefs={prefs} update={update} reset={reset} />
+            <AppearanceSection theme={theme} resolvedTheme={resolvedTheme} setTheme={setTheme} backdrop={backdrop} setBackdrop={setBackdrop} prefs={prefs} update={update} reset={reset} />
           )}
           {section === 'language' && <LanguageSection />}
           {section === 'devices' && <DevicesSection />}
@@ -196,7 +197,27 @@ function ProfileSection() {
   const [statusText, setStatusText] = useState(user?.status_text || '');
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [appearanceSaving, setAppearanceSaving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const appearance = parseProfileAppearance(user?.settings || {});
+  const nicknameColor = appearance.nicknameColor;
+  const avatarFrame = appearance.avatarFrame || 'none';
+
+  const saveAppearance = async (patch: { nicknameColor?: string | null; avatarFrame?: string | null }) => {
+    setAppearanceSaving(true);
+    try {
+      await usersAPI.updateAppearance({
+        nicknameColor: patch.nicknameColor !== undefined ? patch.nicknameColor : (nicknameColor ?? null),
+        avatarFrame: patch.avatarFrame !== undefined ? patch.avatarFrame : avatarFrame,
+      });
+      await refreshUser();
+      toast.success('Оформление профиля обновлено');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось сохранить оформление');
+    } finally {
+      setAppearanceSaving(false);
+    }
+  };
 
   useEffect(() => {
     setDisplayName(user?.display_name || '');
@@ -239,15 +260,71 @@ function ProfileSection() {
       <Heading title="Мой профиль" desc="Так вас видят другие пользователи Convert" />
       <div className="cv-card">
         <div className="cv-avatar-editor">
-          <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="lg" />
+          <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="lg" frame={appearance.avatarFrame} />
           <div className="cv-avatar-editor__meta">
-            <div className="cv-avatar-editor__name">{displayName || user?.username}</div>
+            <div className="cv-avatar-editor__name" style={{ color: nicknameColor || undefined }}>{displayName || user?.username}</div>
             <div className="cv-avatar-editor__sub">@{user?.username} · {roleLabel(user?.role)}</div>
           </div>
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(e) => upload(e.target.files?.[0])} />
           <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => fileRef.current?.click()} disabled={uploading}>
             <IconCamera size={15} /> {uploading ? 'Загрузка…' : 'Изменить'}
           </button>
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Оформление профиля</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-appearance-preview">
+            <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="lg" frame={appearance.avatarFrame} />
+            <div>
+              <div className="cv-appearance-name" style={{ color: nicknameColor || undefined }}>{displayName || user?.username}</div>
+              <div className="cv-appearance-hint">Цвет ника и рамка аватарки видны в чатах, списке чатов и профиле</div>
+            </div>
+          </div>
+          <div>
+            <div className="cv-field__label" style={{ marginBottom: 4 }}>Цвет ника</div>
+            <div className="cv-swatch-row">
+              {NICKNAME_COLOR_OPTIONS.map((option) => {
+                const active = (option.hex || null) === (nicknameColor || null);
+                return (
+                  <button
+                    key={option.label}
+                    type="button"
+                    title={option.label}
+                    aria-label={option.label}
+                    aria-pressed={active}
+                    disabled={appearanceSaving}
+                    className={`cv-color-swatch ${option.hex ? '' : 'cv-color-swatch--auto'} ${active ? 'is-active' : ''}`}
+                    style={option.hex ? { background: option.hex } : undefined}
+                    onClick={() => void saveAppearance({ nicknameColor: option.hex })}
+                  >
+                    {option.hex ? '' : 'A'}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div>
+            <div className="cv-field__label" style={{ marginBottom: 4 }}>Рамка аватарки</div>
+            <div className="cv-frame-row">
+              {AVATAR_FRAME_OPTIONS.map((option) => {
+                const active = avatarFrame === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={appearanceSaving}
+                    className={`cv-frame-option ${active ? 'is-active' : ''}`}
+                    aria-pressed={active}
+                    onClick={() => void saveAppearance({ avatarFrame: option.id })}
+                  >
+                    <CvAvatar name={displayName || user?.username} src={user?.avatar_url} seed={user?.id} size="sm" frame={option.id === 'none' ? undefined : option.id} />
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
       <div className="cv-card">
@@ -671,9 +748,10 @@ function ChatsSection({ prefs, update }: { prefs: UiPreferences; update: <K exte
 
 // ---------- Appearance ----------
 function AppearanceSection({
-  theme, resolvedTheme, setTheme, prefs, update, reset,
+  theme, resolvedTheme, setTheme, backdrop, setBackdrop, prefs, update, reset,
 }: {
   theme: string; resolvedTheme: string; setTheme: (t: any) => void;
+  backdrop: string; setBackdrop: (b: any) => void;
   prefs: UiPreferences; update: <K extends keyof UiPreferences>(k: K, v: UiPreferences[K]) => void; reset: () => void;
 }) {
   const themeIcon = (value: string) => value === 'light' ? <IconSun /> : value === 'dark' ? <IconMoon /> : <IconMonitor />;
@@ -689,6 +767,25 @@ function AppearanceSection({
               <span className={`cv-swatch cv-swatch--${option.value}`} />
               <span className="cv-choice__label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{themeIcon(option.value)}{option.label}</span>
               <span className="cv-choice__hint">{option.hint}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Фон приложения</div>
+        <div className="cv-backdrop-grid">
+          {backdrops.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={`cv-backdrop-card ${backdrop === option.value ? 'is-active' : ''}`}
+              aria-pressed={backdrop === option.value}
+              onClick={() => setBackdrop(option.value)}
+            >
+              <span className="cv-backdrop-card__preview" data-backdrop={option.value} />
+              {backdrop === option.value && <span className="cv-backdrop-card__check"><Check className="w-3.5 h-3.5" /></span>}
+              <span className="cv-backdrop-card__label">{option.label}</span>
+              <span className="cv-backdrop-card__hint">{option.hint}</span>
             </button>
           ))}
         </div>
