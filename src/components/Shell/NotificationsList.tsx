@@ -28,7 +28,7 @@ export function NotificationsList({
   onOpenUser,
   onUnreadChange,
 }: {
-  onOpenRoom: (roomId: string) => void;
+  onOpenRoom: (roomId: string, messageId?: string) => void;
   onOpenUser: (userId: string) => void;
   onUnreadChange?: (count: number) => void;
 }) {
@@ -88,7 +88,7 @@ export function NotificationsList({
       onUnreadChange?.(Math.max(0, items.filter((n) => !n.read && n.id !== item.id).length));
     }
     if (item.type === 'friend_request' && item.fromUserId) { onOpenUser(item.fromUserId); return; }
-    if (item.roomId) { onOpenRoom(item.roomId); return; }
+    if (item.roomId) { onOpenRoom(item.roomId, item.messageId); return; }
     if (item.fromUserId) onOpenUser(item.fromUserId);
   };
 

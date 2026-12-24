@@ -37,7 +37,8 @@ import kotlin.time.TimeSource
  *    registers this node with bootstrap/known peers;
  *  - never trusts a directory entry without checking its self-signature and fingerprint.
  *
- * This is discovery and routing metadata only. Federated message delivery is not implemented yet.
+ * This service handles discovery, health and directory replication; federated message and group
+ * delivery lives in FederationService and FederatedChatService.
  */
 class MeshService(
     private val config: AppConfig,

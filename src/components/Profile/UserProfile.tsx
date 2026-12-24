@@ -26,10 +26,11 @@ interface UserProfileProps {
   onOpenChat?: (room: Room) => void;
   onOpenDM?: (dm: DirectMessage) => void;
   onViewUser?: (userId: string) => void;
+  onNavigateToRoom?: (roomId: string, messageId?: string) => void;
   showFriendsTab?: boolean; // Показать вкладку друзей
 }
 
-export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, showFriendsTab }: UserProfileProps) {
+export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, onNavigateToRoom, showFriendsTab }: UserProfileProps) {
   const { user, signout, refreshUser } = useAuth();
   const { tracker } = useAchievements();
   const [viewedUser, setViewedUser] = useState<User | null>(null);
@@ -1093,9 +1094,13 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                 }}
                 hideHeader
                 onNavigateToRoom={(roomId, messageId) => {
-                  // TODO: Реализовать переход к комнате и сообщению
-                  // Это будет работать после интеграции с навигацией в App.tsx
-                  console.log('Navigate to room:', roomId, 'message:', messageId);
+                  if (onNavigateToRoom) onNavigateToRoom(roomId, messageId);
+                  else if (onOpenChat) {
+                    roomsAPI.getAll().then((data) => {
+                      const target = (data.rooms || []).find((room) => room.id === roomId);
+                      if (target) onOpenChat(target);
+                    }).catch(() => undefined);
+                  }
                 }}
               />
             </div>

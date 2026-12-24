@@ -89,6 +89,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const [showMentionSuggestions, setShowMentionSuggestions] = useState(false);
   const [mentionQuery, setMentionQuery] = useState('');
   const [mentionSuggestions, setMentionSuggestions] = useState<User[]>([]);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionPosition, setMentionPosition] = useState({ start: 0, end: 0 });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachButtonRef = useRef<HTMLButtonElement>(null);
@@ -230,17 +231,24 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // Если открыты подсказки меншенов, обрабатываем навигацию
     if (showMentionSuggestions && mentionSuggestions.length > 0) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
-        // TODO: Реализовать навигацию по подсказкам
-        if (e.key === 'Enter') {
-          // Выбираем первую подсказку
-          handleSelectMention(mentionSuggestions[0]);
-        }
+        setMentionIndex((index) => (index + 1) % mentionSuggestions.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionIndex((index) => (index - 1 + mentionSuggestions.length) % mentionSuggestions.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        handleSelectMention(mentionSuggestions[Math.min(mentionIndex, mentionSuggestions.length - 1)]);
         return;
       }
       if (e.key === 'Escape') {
         setShowMentionSuggestions(false);
+        setMentionIndex(0);
         return;
       }
     }
@@ -280,13 +288,16 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         const query = textAfterAt.toLowerCase();
         setMentionQuery(query);
         setMentionPosition({ start: lastAtIndex, end: cursorPosition });
+        setMentionIndex(0);
         searchMentionUsers(query);
         setShowMentionSuggestions(true);
       } else {
         setShowMentionSuggestions(false);
+        setMentionIndex(0);
       }
     } else {
       setShowMentionSuggestions(false);
+      setMentionIndex(0);
     }
   };
 
@@ -335,6 +346,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
 
   const handleSelectMention = (user: User) => {
     if (!textareaRef.current) return;
+    setMentionIndex(0);
 
     // В сообщение всегда подставляем username (логин), а не display_name
     const username = user.username || '';
@@ -1213,8 +1225,14 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
 
       {showMentionSuggestions && mentionSuggestions.length > 0 && textareaRef.current && (
         <div className="cv-mentions" style={{ bottom: `${textareaRef.current.offsetHeight + 56}px` }}>
-          {mentionSuggestions.map((user) => (
-            <button key={user.id} type="button" className="cv-mentions__item" onClick={() => handleSelectMention(user)}>
+          {mentionSuggestions.map((user, index) => (
+            <button
+              key={user.id}
+              type="button"
+              className={`cv-mentions__item${index === mentionIndex ? ' is-active' : ''}`}
+              onMouseEnter={() => setMentionIndex(index)}
+              onClick={() => handleSelectMention(user)}
+            >
               <Avatar className="h-8 w-8">
                 <AvatarImage src={fixMediaUrl(user.avatar_url || user.avatar)} />
                 <AvatarFallback>{(user.display_name || user.username || 'U').charAt(0).toUpperCase()}</AvatarFallback>

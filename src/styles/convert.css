@@ -2439,7 +2439,7 @@ html.dark .cv-auth-input:focus-within { background: #1b1e2b; }
 
 .cv-mentions { position: absolute; left: 22px; z-index: 60; width: 280px; max-height: 260px; overflow-y: auto; padding: 6px; border-radius: 16px; background: var(--cv-surface); border: 1px solid var(--cv-border-strong, var(--cv-border)); box-shadow: var(--cv-shadow-2); animation: cv-pop 0.14s var(--cv-ease); }
 .cv-mentions__item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--cv-text); font: inherit; text-align: left; cursor: pointer; }
-.cv-mentions__item:hover { background: var(--cv-surface-2); }
+.cv-mentions__item:hover, .cv-mentions__item.is-active { background: var(--cv-surface-2); }
 .cv-mentions__text { display: flex; flex-direction: column; min-width: 0; }
 .cv-mentions__name { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-mentions__login { font-size: 12px; color: var(--cv-text-3); }

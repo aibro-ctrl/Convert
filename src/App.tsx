@@ -72,6 +72,7 @@ function MainApp() {
   const [convLoading, setConvLoading] = useState(true);
   const [convError, setConvError] = useState<string | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
   const [infoOpen, setInfoOpen] = useState(false);
   const [viewingUserId, setViewingUserId] = useState<string | null>(null);
   const [notifUnread, setNotifUnread] = useState(0);
@@ -175,6 +176,7 @@ function MainApp() {
     if (!user) {
       setConversations([]);
       setActiveId(null);
+      setFocusMessageId(null);
       setInfoOpen(false);
       setViewingUserId(null);
       lastSeenRef.current = new Map();
@@ -202,10 +204,11 @@ function MainApp() {
     return room;
   };
 
-  const selectRoom = useCallback(async (room: Room) => {
+  const selectRoom = useCallback(async (room: Room, messageId?: string | null) => {
     const joined = await ensureJoined(room);
     if (!joined) return;
     setActiveId(room.id);
+    setFocusMessageId(messageId ?? null);
     setViewingUserId(null);
     setSection('chats');
     // On wide desktops the info panel is part of the three-column layout (as in the reference design);
@@ -213,14 +216,14 @@ function MainApp() {
     setInfoOpen(window.innerWidth >= 1240);
   }, []);
 
-  const openRoomById = useCallback(async (roomId: string) => {
+  const openRoomById = useCallback(async (roomId: string, messageId?: string | null) => {
     const found = conversations.find((c) => c.id === roomId);
-    if (found) { selectRoom(found); return; }
+    if (found) { await selectRoom(found, messageId); return; }
     try {
       const { rooms } = await roomsAPI.getAll();
       setConversations(rooms);
       const match = rooms.find((c) => c.id === roomId);
-      if (match) await selectRoom(match);
+      if (match) await selectRoom(match, messageId);
     } catch { /* ignore */ }
   }, [conversations, selectRoom]);
 
@@ -378,7 +381,7 @@ function MainApp() {
           )}
           {section === 'notifications' && (
             <NotificationsList
-              onOpenRoom={(roomId) => { setViewingUserId(null); setSection('chats'); openRoomById(roomId); }}
+              onOpenRoom={(roomId, messageId) => { setViewingUserId(null); setSection('chats'); openRoomById(roomId, messageId); }}
               onOpenUser={(userId) => { setViewingUserId(userId); setSection('chats'); setActiveId(null); }}
               onUnreadChange={setNotifUnread}
             />
@@ -417,6 +420,7 @@ function MainApp() {
                   onOpenChat={(room) => selectRoom(room)}
                   onOpenDM={async (dm: DirectMessage) => { setViewingUserId(null); await openRoomById(dm.id); }}
                   onViewUser={(userId) => setViewingUserId(userId)}
+                  onNavigateToRoom={(roomId, messageId) => { setViewingUserId(null); setSection('chats'); openRoomById(roomId, messageId); }}
                 />
               </Suspense>
             </div>
@@ -426,7 +430,9 @@ function MainApp() {
                 <ChatRoom
                   key={active.id}
                   room={active}
-                  onBack={() => { setInfoOpen(false); setActiveId(null); }}
+                  focusMessageId={focusMessageId}
+                  onFocusMessageHandled={() => setFocusMessageId(null)}
+                  onBack={() => { setInfoOpen(false); setActiveId(null); setFocusMessageId(null); }}
                   onUserClick={(userId) => { if (userId !== user.id) setViewingUserId(userId); else openSettings('profile'); }}
                   onOpenFriends={() => { setSection('contacts'); setActiveId(null); }}
                   onToggleInfo={() => setInfoOpen((v) => !v)}
@@ -451,7 +457,7 @@ function MainApp() {
       )}
 
       <NotificationToast
-        onOpenChat={(room) => { setSection('chats'); selectRoom(room); }}
+        onOpenChat={(room) => { setSection('chats'); selectRoom(room, room.last_message?.id ?? null); }}
         onOpenDM={async (dm) => { setSection('chats'); await openRoomById(dm.id); }}
         onOpenFriendRequests={() => { setSection('contacts'); setActiveId(null); }}
         currentUserId={user.id}

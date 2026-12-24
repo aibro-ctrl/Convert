@@ -48,7 +48,7 @@
 | BUG-13 | Medium | Исправлено | Анонимный опрос не анонимен | `MessageInput.tsx:405-407` | `anonymous` передаётся, результаты не содержат авторов |
 | BUG-14 | High | Исправлено | Переименование комнаты и удаление участника — заглушки | `RoomManagement.tsx:64-75,129-139` | `PATCH /conversations/{id}`, `DELETE /conversations/{id}/members/{userId}` |
 | BUG-15 | Medium | Исправлено | Блокировка/удаление пользователя недоступны в UI | `UserProfile.tsx:435-487` | Диалоги и кнопки добавлены |
-| BUG-16 | Medium | Исправлено | Навигация из уведомления — TODO | `UserProfile.tsx:1058-1062` | Открытие чата и прокрутка к сообщению |
+| BUG-16 | Medium | Исправлено | Навигация из уведомления — TODO | `App.tsx`, `ChatRoom.tsx`, `NotificationsList.tsx`, `UserProfile.tsx` | Открытие чата из уведомления с прокруткой и подсветкой сообщения (`focusMessageId`, догрузка старых страниц при необходимости); клавиатурная навигация по подсказкам @username |
 | BUG-17 | Medium | Исправлено | Муты не истекают (`mute_until` vs `muted_until`) | `auth.tsx:552`, `messages.tsx:12` | Единое поле `muted_until`, проверка на сервере |
 | BUG-18 | High | Исправлено | Удаление комнат/DM и `clear-data` не работают | `kv_store.tsx:107-113`, `rooms.tsx:487-516` | Реляционные FK/ON DELETE, транзакции |
 | BUG-19 | High | Исправлено | Две несовместимые системы DM | `rooms.tsx`, `direct_messages.tsx` | Единые `conversations type=direct`, `direct_key` |

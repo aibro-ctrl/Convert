@@ -35,6 +35,8 @@ google-services.json
 # Web build output
 dist/
 build/
+buildA/
+buildB/
 coverage/
 playwright-report/
 test-results/

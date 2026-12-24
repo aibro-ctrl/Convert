@@ -30,9 +30,12 @@ interface ChatRoomProps {
   infoOpen?: boolean;
   /** Called after actions that change conversation data (pin, leave, etc.). */
   onRoomChanged?: () => void;
+  /** Message to scroll to and highlight after opening a chat from a notification or search. */
+  focusMessageId?: string | null;
+  onFocusMessageHandled?: () => void;
 }
 
-export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFriends, onToggleInfo, infoOpen, onRoomChanged }: ChatRoomProps) {
+export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFriends, onToggleInfo, infoOpen, onRoomChanged, focusMessageId, onFocusMessageHandled }: ChatRoomProps) {
   const { user } = useAuth();
   const { tracker } = useAchievements();
   const sessionCrypto = useSessionCrypto();
@@ -87,6 +90,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   };
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const focusLoadingRef = useRef(false);
+  const focusLoadedRef = useRef<string | null>(null);
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
   const isCreator = room.created_by === user?.id;
 
@@ -301,6 +306,71 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       setLoadingOlder(false);
     }
   };
+
+  // Jump to a specific message when opened from a notification: scroll, highlight, and
+  // fetch older pages when the target is outside the initial 100-message window.
+  useEffect(() => {
+    if (!focusMessageId) {
+      focusLoadedRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const highlight = (element: HTMLElement) => {
+      element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      element.classList.add('highlight-message');
+      setTimeout(() => element.classList.remove('highlight-message'), 2200);
+      onFocusMessageHandled?.();
+    };
+    const existing = document.getElementById(`message-${focusMessageId}`);
+    if (existing && !loading) {
+      requestAnimationFrame(() => { if (!cancelled) highlight(existing); });
+      return () => { cancelled = true; };
+    }
+    if (loading || focusLoadingRef.current || focusLoadedRef.current === focusMessageId) return () => { cancelled = true; };
+    focusLoadingRef.current = true;
+    void (async () => {
+      try {
+        let before = olderCursor;
+        let more = hasMoreMessages;
+        let found = false;
+        const olderPages: Message[] = [];
+        let pages = 0;
+        while (!cancelled && !found && more && before && pages < 10) {
+          pages += 1;
+          const data = await messagesAPI.get(room.id, 100, before);
+          const page = data.messages.filter((msg: Message | null) => msg !== null && msg !== undefined);
+          if (page.some((msg) => msg.id === focusMessageId)) found = true;
+          olderPages.unshift(...page);
+          more = data.hasMore;
+          before = data.nextBefore || null;
+        }
+        focusLoadedRef.current = focusMessageId;
+        if (cancelled) return;
+        if (olderPages.length) {
+          setMessages((prev) => {
+            const seen = new Set(prev.map((m) => m.id));
+            return [...olderPages.filter((m) => !seen.has(m.id)), ...prev];
+          });
+          setHasMoreMessages(more);
+          setOlderCursor(before);
+        }
+        if (!found) {
+          const element = document.getElementById(`message-${focusMessageId}`);
+          if (element) highlight(element);
+          else {
+            toast.info('Сообщение не найдено — возможно, оно удалено');
+            onFocusMessageHandled?.();
+          }
+        }
+      } catch {
+        toast.error('Не удалось открыть сообщение');
+        onFocusMessageHandled?.();
+      } finally {
+        focusLoadingRef.current = false;
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [focusMessageId, loading, messages, hasMoreMessages, olderCursor, room.id, onFocusMessageHandled]);
 
   const handleSendMessage = async (content: string, type: Message['type'], replyTo?: string, editingMessageId?: string) => {
     try {
