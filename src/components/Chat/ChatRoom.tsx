@@ -39,6 +39,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const { startCall } = useCalls();
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [olderCursor, setOlderCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
@@ -210,6 +213,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       const data = await messagesAPI.get(room.id, 100);
       // Фильтруем null и undefined сообщения
       const newMessages = data.messages.filter((msg: Message | null) => msg !== null && msg !== undefined);
+      setHasMoreMessages(data.hasMore);
+      setOlderCursor(data.nextBefore || null);
       
       // Проверяем новые упоминания
       if (messages.length > 0 && user) {
@@ -239,7 +244,12 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
          (messages[messages.length - 1]?.id !== newMessages[newMessages.length - 1]?.id ||
           messages[messages.length - 1]?.updated_at !== newMessages[newMessages.length - 1]?.updated_at));
       if (messagesChanged) {
-        setMessages(newMessages);
+        // Keep already loaded older pages when the newest page is refreshed.
+        const firstNew = newMessages[0]?.created_at || '';
+        setMessages((prev) => {
+          const older = prev.filter((m) => !String(m.id).startsWith('temp-') && firstNew && m.created_at < firstNew);
+          return [...older, ...newMessages];
+        });
         
         // Если были внизу, плавно прокручиваем к новым сообщениям
         if (wasAtBottom && container) {
@@ -265,6 +275,30 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       
       // После всех попыток или других ошибок - отключаем loading
       setLoading(false);
+    }
+  };
+
+  const loadOlderMessages = async () => {
+    if (loadingOlder || !hasMoreMessages || !olderCursor) return;
+    setLoadingOlder(true);
+    const container = messagesContainerRef.current;
+    const previousHeight = container?.scrollHeight || 0;
+    try {
+      const data = await messagesAPI.get(room.id, 100, olderCursor);
+      const older = data.messages.filter((msg: Message | null) => msg !== null && msg !== undefined);
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id));
+        return [...older.filter((m) => !seen.has(m.id)), ...prev];
+      });
+      setHasMoreMessages(data.hasMore);
+      setOlderCursor(data.nextBefore || null);
+      if (container) {
+        requestAnimationFrame(() => { container.scrollTop = container.scrollHeight - previousHeight; });
+      }
+    } catch (error: any) {
+      toast.error(error?.message || 'Не удалось загрузить более ранние сообщения');
+    } finally {
+      setLoadingOlder(false);
     }
   };
 
@@ -919,6 +953,13 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
             </div>
           ) : (
             <>
+              {hasMoreMessages && !searchQuery && (
+                <div className="flex justify-center py-2">
+                  <button type="button" className="cv-btn cv-btn--ghost cv-btn--sm" disabled={loadingOlder} onClick={() => void loadOlderMessages()}>
+                    {loadingOlder ? 'Загружаем…' : 'Загрузить более ранние сообщения'}
+                  </button>
+                </div>
+              )}
               {messages
                 .filter(msg => msg !== null && msg !== undefined)
                 .filter(msg =>

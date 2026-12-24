@@ -1065,8 +1065,9 @@ export const messagesAPI = {
   send: (roomId: string, content: string, type: Message['type'] = 'text', replyTo?: string) =>
     sendNewMessage(roomId, content, type, replyTo),
 
-  get: async (roomId: string, limit: number = 100) => {
-    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages?limit=${Math.min(Math.max(limit, 1), 100)}`);
+  get: async (roomId: string, limit: number = 100, before?: string | null) => {
+    const beforeQuery = before ? `&before=${encodeURIComponent(before)}` : '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/messages?limit=${Math.min(Math.max(limit, 1), 100)}${beforeQuery}`);
     return { messages: (data.messages || []).map((m: any) => legacyMessage(m, roomId)), hasMore: Boolean(data.hasMore), nextBefore: data.nextBefore };
   },
 

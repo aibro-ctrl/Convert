@@ -139,16 +139,18 @@ export function ForwardMessagesDialog({
       for (const roomId of selectedRooms) {
         for (const message of messages) {
           try {
-            // Расшифровываем сообщение для пересылки
+            // Расшифровываем сообщение для пересылки. Опросы сервер парсит сам, поэтому их
+            // содержимое остаётся открытым JSON и не проходит повторное E2EE-шифрование.
             let content = message.content;
-            if (message.type === 'text' || message.type === 'poll') {
+            if (message.type === 'poll') {
+              content = await decryptMessageContent(message.content, sessionCrypto, message);
+            } else if (message.type === 'text') {
               try {
-                content = await decryptMessageContent(message.content, sessionCrypto, message);
+                const decrypted = await decryptMessageContent(message.content, sessionCrypto, message);
                 // Шифруем заново для нового чата
-                content = await encryptMessageContent(content, sessionCrypto, roomId, message.type);
+                content = await encryptMessageContent(decrypted, sessionCrypto, roomId, message.type);
               } catch (error) {
                 console.error('Ошибка расшифровки/шифрования при пересылке:', error);
-                // Если не удалось расшифровать, отправляем как есть (может быть незашифрованное)
               }
             }
             

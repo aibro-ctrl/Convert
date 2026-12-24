@@ -77,6 +77,7 @@ export function MessageBubble({
   const [showActions, setShowActions] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [decryptedContent, setDecryptedContent] = useState<string>(message.content);
+  const [decryptedReplyPreview, setDecryptedReplyPreview] = useState<string>('');
   const [editedContent, setEditedContent] = useState(message.content);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showAllEmojis, setShowAllEmojis] = useState(false);
@@ -109,6 +110,18 @@ export function MessageBubble({
     
     decryptMessage();
   }, [message.content, message.id, message.type, sessionCrypto]);
+
+  // Reply previews must also be decrypted locally; otherwise they expose raw E2EE JSON.
+  useEffect(() => {
+    let cancelled = false;
+    if (!replyToMessage?.content) { setDecryptedReplyPreview(''); return; }
+    const raw = replyToMessage.content;
+    if (!raw.includes('convert.e2ee.v1')) { setDecryptedReplyPreview(raw); return; }
+    void decryptMessageContent(raw, sessionCrypto, replyToMessage as any).then((text) => {
+      if (!cancelled) setDecryptedReplyPreview(text);
+    }).catch(() => { if (!cancelled) setDecryptedReplyPreview('Зашифрованное сообщение'); });
+    return () => { cancelled = true; };
+  }, [replyToMessage?.id, replyToMessage?.content, sessionCrypto]);
   
   const isOwnMessage = message.sender_id === user?.id;
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
@@ -628,12 +641,8 @@ export function MessageBubble({
               <span className="text-foreground/80 line-clamp-1">
                 {(() => {
                   // Расшифровываем контент ответа для превью
-                  try {
-                    // Для превью ответа показываем оригинальный контент (расшифровка произойдет при необходимости)
-                    return replyToMessage.content.substring(0, 50) + (replyToMessage.content.length > 50 ? '...' : '');
-                  } catch {
-                    return '[🔒 Зашифровано]';
-                  }
+                  const preview = decryptedReplyPreview || 'Зашифрованное сообщение';
+                  return preview.length > 80 ? preview.substring(0, 80) + '...' : preview;
                 })()}
               </span>
             </div>

@@ -780,36 +780,17 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
 
   const switchCamera = async () => {
     if (!isRecordingVideo) return;
-    
     const newFacingMode = facingMode === 'user' ? 'environment' : 'user';
-    setFacingMode(newFacingMode);
-    
-    // Останавливаем только видео треки для превью, но не останавливаем MediaRecorder
-    if (streamRef.current) {
-      streamRef.current.getVideoTracks().forEach(track => track.stop());
-    }
-    
-    // Запускаем новый поток с новой камерой только для превью
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { facingMode: newFacingMode }, 
-        audio: false // Не нужен новый аудио поток
-      });
-      
-      // Обновляем только превью, НЕ затрагивая MediaRecorder
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-      }
-      
-      // Сохраняем новый поток для превью
-      if (streamRef.current) {
-        const audioTracks = streamRef.current.getAudioTracks();
-        streamRef.current = new MediaStream([...stream.getVideoTracks(), ...audioTracks]);
-      }
-
-      // MediaRecorder продолжает запись с исходного потока
+      // Change the active camera on the SAME track so MediaRecorder keeps recording without
+      // interruption (stopping the track used to break video-note recording).
+      await track.applyConstraints({ facingMode: { ideal: newFacingMode } } as MediaTrackConstraints);
+      setFacingMode(newFacingMode);
     } catch (error: any) {
       console.error('Ошибка переключения камеры:', error);
+      toast.error('Не удалось переключить камеру на этом устройстве');
     }
   };
 

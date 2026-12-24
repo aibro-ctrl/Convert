@@ -13,7 +13,7 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class RealtimeHub {
+class RealtimeHub(private val bus: RealtimeBus? = null) {
     private class Connection(val session: DefaultWebSocketServerSession, val mutex: Mutex = Mutex())
 
     private val clients = ConcurrentHashMap<UUID, MutableSet<Connection>>()
@@ -40,7 +40,7 @@ class RealtimeHub {
 
     fun isOnline(userId: UUID): Boolean = !clients[userId].isNullOrEmpty()
 
-    suspend fun sendToUser(userId: UUID, event: RealtimeEvent) {
+    private suspend fun deliverToUser(userId: UUID, event: RealtimeEvent) {
         val text = appJson.encodeToString(event)
         clients[userId]?.forEach { connection ->
             connection.mutex.withLock {
@@ -49,13 +49,28 @@ class RealtimeHub {
         }
     }
 
+    /** Delivers locally and publishes to peer replicas through the realtime bus. */
+    suspend fun sendToUser(userId: UUID, event: RealtimeEvent) {
+        deliverToUser(userId, event)
+        bus?.publish(listOf(userId), event)
+    }
+
     suspend fun broadcast(userIds: Collection<UUID>, type: String, payload: JsonObject? = null, conversationId: String? = null) {
+        val ids = userIds.distinct()
         val event = RealtimeEvent(type, payload, conversationId, Instant.now().toString())
-        userIds.distinct().forEach { sendToUser(it, event) }
+        ids.forEach { deliverToUser(it, event) }
+        bus?.publish(ids, event)
     }
 
     suspend fun broadcastAll(type: String, payload: JsonObject? = null) {
         val event = RealtimeEvent(type, payload, null, Instant.now().toString())
-        clients.keys.forEach { sendToUser(it, event) }
+        clients.keys.forEach { deliverToUser(it, event) }
+        bus?.publish(null, event)
+    }
+
+    /** Delivers an event received from another replica without re-publishing it. */
+    suspend fun deliverRemote(targetUserIds: List<UUID>?, event: RealtimeEvent) {
+        if (targetUserIds == null) clients.keys.forEach { deliverToUser(it, event) }
+        else targetUserIds.forEach { deliverToUser(it, event) }
     }
 }

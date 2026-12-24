@@ -32,6 +32,7 @@ import chat.convert.backend.mesh.FederationService
 import chat.convert.backend.mesh.MeshGatewayProxy
 import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
+import chat.convert.backend.realtime.RealtimeBus
 import chat.convert.backend.realtime.RealtimeHub
 import chat.convert.backend.repo.CallE2eeRepository
 import chat.convert.backend.federation.FederatedChatService
@@ -101,7 +102,8 @@ class ConvertApp(
     val callE2ee = CallE2eeRepository(db)
     val sync = SyncRepository(db)
     val e2ee = E2eeRepository(db)
-    val hub = RealtimeHub()
+    val realtimeBus = RealtimeBus(db)
+    val hub = RealtimeHub(realtimeBus)
     val livekit = LiveKitTokenService(config)
     /** Stage 1 mesh node (identity, signed directory, health). Null when MESH_ENABLED=false. */
     val mesh: MeshService? = if (config.meshEnabled) MeshService(config, db, auth, storage, hub) else null
@@ -263,6 +265,7 @@ fun Application.module(app: ConvertApp) {
     }
 
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    app.realtimeBus.start(meshScope) { targets, event -> app.hub.deliverRemote(targets, event) }
     app.mesh?.start(meshScope)
     app.federation?.start(meshScope)
     app.federatedChat?.apply {

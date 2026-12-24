@@ -238,6 +238,7 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
   const [cameraNoFrames, setCameraNoFrames] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(active.call.kind === 'video');
+  const [screenOn, setScreenOn] = useState(false);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([]);
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
@@ -388,6 +389,21 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
     }
   };
 
+  const toggleScreen = async () => {
+    const room = roomRef.current;
+    if (!room) return;
+    try {
+      const next = !screenOn;
+      await room.localParticipant.setScreenShareEnabled(next);
+      setScreenOn(next);
+      forceRender();
+    } catch (e: any) {
+      if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') {
+        setError(`Не удалось показать экран: ${e?.message || e}`);
+      }
+    }
+  };
+
   const switchCamera = async () => {
     const room = roomRef.current;
     if (!room || cameras.length < 2) return;
@@ -507,6 +523,9 @@ function CallOverlay({ active, onEnded }: { active: ActiveCall; onEnded: () => v
             <button type="button" onClick={switchCamera} disabled={cameras.length < 2} className="cv-call__round" aria-label="Сменить камеру" title="Сменить камеру">
               <IconFlip />
             </button>
+            <button type="button" onClick={toggleScreen} className={`cv-call__round${screenOn ? ' is-active' : ''}`} aria-label={screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'} title={screenOn ? 'Остановить демонстрацию экрана' : 'Поделиться экраном'}>
+              <IconScreen />
+            </button>
           </>
         )}
         <button type="button" onClick={() => { endedRef.current = true; roomRef.current?.disconnect(); onEnded(); }} className="cv-call__round cv-call__round--leave" aria-label="Завершить звонок" title="Завершить звонок">
@@ -528,6 +547,9 @@ function IconCam() {
 }
 function IconCamOff() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10.5 6H12a3 3 0 0 1 3 3v1.5m0 3V15a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3M20 7v10l-5-3M4 4l16 16" /></svg>;
+}
+function IconScreen() {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4M9 11l3-3 3 3M12 8v6" /></svg>;
 }
 function IconFlip() {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4" /></svg>;

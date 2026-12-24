@@ -42,6 +42,9 @@ class Db(private val dataSource: HikariDataSource) : AutoCloseable {
 
     fun <T> readOnly(block: (Connection) -> T): T = dataSource.connection.use(block)
 
+    /** Opens a pooled connection that the caller keeps until closing it (used for LISTEN). */
+    fun openConnection(): Connection = dataSource.connection
+
     override fun close() = dataSource.close()
 
     companion object {
