@@ -179,6 +179,7 @@ data class FederationInboxResponse(val items: List<FederationInboxEntryDto>)
 class FederationService(
     private val mesh: MeshService,
     private val db: Db,
+    private val failoverResolver: MeshFailoverResolver? = null,
     /** Looks up a local (non-deleted) profile by username for federated address resolution. */
     private val localUserByUsername: (String) -> FederationPublicUser? = { null },
 ) {
@@ -261,17 +262,24 @@ class FederationService(
             markFailed(item.envelopeId, item.attempts, "Destination is not in the verified directory")
             return false
         }
-        val ok = try {
-            val response = http.post("${destination.baseUrl.trimEnd('/')}/api/v1/federation/v1/envelope") {
-                contentType(ContentType.Application.Json)
-                setBody(meshJson.encodeToString(envelope))
+        suspend fun deliverTo(baseUrl: String): Boolean {
+            return try {
+                val response = http.post("${baseUrl.trimEnd('/')}/api/v1/federation/v1/envelope") {
+                    contentType(ContentType.Application.Json)
+                    setBody(meshJson.encodeToString(envelope))
+                }
+                val text = response.bodyAsText()
+                val ack = runCatching { meshJson.decodeFromString<FederationAck>(text) }.getOrNull()
+                response.status.isSuccess() && ack?.accepted == true
+            } catch (e: Exception) {
+                log.debug("Federation delivery to {} ({}) failed: {}", destination.serverId, baseUrl, e.message)
+                false
             }
-            val text = response.bodyAsText()
-            val ack = runCatching { meshJson.decodeFromString<FederationAck>(text) }.getOrNull()
-            response.status.isSuccess() && ack?.accepted == true
-        } catch (e: Exception) {
-            log.debug("Federation delivery to {} failed: {}", destination.serverId, e.message)
-            false
+        }
+        var ok = deliverTo(destination.baseUrl)
+        if (!ok) {
+            val standby = failoverResolver?.resolve(destination, http)
+            if (standby != null) ok = deliverTo(standby)
         }
         if (ok) {
             db.tx { c ->

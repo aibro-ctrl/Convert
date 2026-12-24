@@ -50,6 +50,13 @@ data class AppConfig(
     /** When non-empty, only these pinned fingerprints (SHA-256 hex) or base64 public keys are trusted. */
     val meshTrustAnchors: Set<String> = emptySet(),
     /**
+     * Hot-standby failover targets: home server id -> local/base URL of a replica serving the same
+     * home identity. Used only after the configured home endpoint becomes unreachable.
+     */
+    val meshFailoverTargets: Map<String, String> = emptyMap(),
+    /** This process is a standby replica: skip mesh/federation registration loops. */
+    val meshReplicaMode: Boolean = false,
+    /**
      * Optional bootstrap super-administrator username supplied only by the deployment environment.
      * The value is never committed to the repository; when set, that account is enforced as admin
      * and protected from demotion, bans, mutes and deletion.
@@ -109,6 +116,14 @@ data class AppConfig(
                 meshRecoveryThreshold = value("MESH_RECOVERY_THRESHOLD", "2").toInt().coerceAtLeast(1),
                 meshAllowlist = value("MESH_ALLOWLIST").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
                 meshTrustAnchors = value("MESH_TRUST_ANCHORS").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet(),
+                meshFailoverTargets = value("MESH_FAILOVER_TARGETS").split(',')
+                    .mapNotNull { raw ->
+                        val idx = raw.indexOf('=')
+                        if (idx <= 0) null else raw.substring(0, idx).trim() to raw.substring(idx + 1).trim().trimEnd('/')
+                    }
+                    .filter { it.first.isNotEmpty() && (it.second.startsWith("http://") || it.second.startsWith("https://")) }
+                    .toMap(),
+                meshReplicaMode = value("MESH_REPLICA_MODE", "false").toBoolean(),
                 superadminUsername = value("SUPERADMIN_USERNAME").trim().lowercase().takeIf { it.isNotBlank() },
                 fcmServiceAccountJson = run {
                     val raw = value("FCM_SERVICE_ACCOUNT_JSON")

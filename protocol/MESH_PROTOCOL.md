@@ -405,3 +405,28 @@ single protected bootstrap super-administrator.
    cross-server message delivery on top of federation envelopes.
 3. Signed directory snapshots and registration policy/reputation beyond static allow-list/anchors.
 5. Only then: E2EE (Signal/MLS), encrypted attachments, E2EE media, installers and admin panel.
+
+### 3.3 Hot-standby replicas (`MESH_FAILOVER_TARGETS`)
+
+A home node can have a hot standby replica that serves the exact same node identity
+(`server_id`, public key, fingerprint) from replicated PostgreSQL + uploads storage.
+
+- On the standby backend set `MESH_REPLICA_MODE=true` (skips mesh/federation registration loops and
+  is intended to run against a PostgreSQL streaming replica). The standby still answers
+  `/api/v1/mesh/node` and `/api/v1/mesh/health` with the home node's signed identity; the signature
+  is verified against the primary directory record before any fallback traffic is routed.
+- On a regional gateway node set:
+
+  `MESH_FAILOVER_TARGETS=<home-server-id>=http://127.0.0.1:<standby-api-port>[,<other-id>=...]`
+
+  Gateway HTTP and WebSocket requests are sent to the verified home `baseUrl` first. If the
+  connection fails, the gateway probes the configured standby `/api/v1/mesh/node`, requires an
+  exact `serverId` + `fingerprint` + `publicKey` + valid self-signature match, and retries the
+  request/WebSocket against the standby. Responses carry `X-Convert-Home-Standby: 1`.
+- Federation outbox delivery uses the same verified fallback for the destination home server, so
+  cross-node envelopes keep flowing while the primary is unreachable.
+- A standby promotion (`scripts/hot-standby.sh promote ...`) promotes PostgreSQL
+  (`pg_ctl promote`) and restarts the standby backend with `MESH_REPLICA_MODE=false`. Only one side
+  may be writable at a time; use fencing/quorum for unattended automatic failover to avoid
+  split-brain. `scripts/hot-standby.sh setup ...` prepares PostgreSQL streaming replication,
+  uploads sync, identity/release copy and the standby systemd services.

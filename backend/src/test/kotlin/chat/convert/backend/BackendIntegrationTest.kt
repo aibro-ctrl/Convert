@@ -19,6 +19,11 @@ import chat.convert.backend.db.query
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.storage.LocalFileStorage
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import chat.convert.backend.mesh.MeshFailoverResolver
+import chat.convert.backend.mesh.MeshNodeResponse
+import chat.convert.backend.mesh.meshJson
+import kotlinx.coroutines.runBlocking
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.*
@@ -465,6 +470,47 @@ class BackendIntegrationTest {
         val conversations = c.queryOne("select count(*) as c from conversations") { it.getInt("c") } ?: 0
         val messages = c.queryOne("select count(*) as c from messages") { it.getInt("c") } ?: 0
         return conversations to messages
+    }
+
+    @Test
+    @Order(3)
+    fun `hot standby failover target is accepted only with the exact home identity`() = testApplication {
+        val identityDir = Files.createTempDirectory("standby-identity")
+        val identityFile = identityDir.resolve("node-identity.json")
+        val meshConfig = app.config.copy(
+            meshEnabled = true,
+            meshServerId = "hot-standby-test",
+            meshBaseUrl = "http://127.0.0.1:18080",
+            meshIdentityFile = identityFile,
+        )
+        val mesh = chat.convert.backend.mesh.MeshService(meshConfig, app.db, app.auth, app.storage, app.hub)
+        val nodeJson = runBlocking { meshJson.encodeToString(MeshNodeResponse.serializer(), mesh.node()) }
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/v1/mesh/node") { exchange ->
+            val bytes = nodeJson.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            val home = mesh.buildOwnRecord()
+            val resolver = MeshFailoverResolver(mesh, mapOf(home.serverId to url))
+            val client = HttpClient(CIO)
+            try {
+                assertEquals(url, resolver.resolve(home, client))
+                // A different expected fingerprint must be rejected even if the standby serves a valid record.
+                val fakeHome = home.copy(fingerprint = "sha256:" + "0".repeat(64))
+                assertTrue(resolver.resolve(fakeHome, client) == null || resolver.resolve(fakeHome, client) != url)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop(0)
+            Files.deleteIfExists(identityFile)
+            Files.deleteIfExists(identityDir)
+        }
     }
 
     @Test

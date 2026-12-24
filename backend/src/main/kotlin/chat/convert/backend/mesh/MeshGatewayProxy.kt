@@ -46,6 +46,7 @@ import java.time.Instant
 class MeshGatewayProxy(
     private val mesh: MeshService,
     private val maxBodyBytes: Long = 60L * 1024 * 1024,
+    private val failoverResolver: MeshFailoverResolver? = null,
 ) {
     private val log = LoggerFactory.getLogger("MeshGatewayProxy")
     private val client = HttpClient(CIO) {
@@ -240,22 +241,37 @@ class MeshGatewayProxy(
             bytes
         }
 
-        val started = System.nanoTime()
-        val upstream = try {
-            client.request(target) {
-                this.method = method
-                for (name in listOf(HttpHeaders.Authorization, HttpHeaders.Accept, HttpHeaders.ContentType, HttpHeaders.Range, HttpHeaders.IfNoneMatch, "X-Requested-With")) {
-                    call.request.headers[name]?.let { header(name, it) }
-                }
-                if (body != null) setBody(body)
+        suspend fun requestUpstream(baseUrl: String) = client.request("$baseUrl/api/v1/${segments.joinToString("/") { it.encodeURLParameter() }}" + (if (query.isNotEmpty()) "?$query" else "")) {
+            this.method = method
+            for (name in listOf(HttpHeaders.Authorization, HttpHeaders.Accept, HttpHeaders.ContentType, HttpHeaders.Range, HttpHeaders.IfNoneMatch, "X-Requested-With")) {
+                call.request.headers[name]?.let { header(name, it) }
             }
+            if (body != null) setBody(body)
+        }
+        val started = System.nanoTime()
+        var usedStandby = false
+        val upstream = try {
+            requestUpstream(record.baseUrl)
         } catch (e: Exception) {
             log.debug("Gateway proxy to {} ({}) failed: {}", homeId, target, e.message)
-            throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
+            val standby = failoverResolver?.resolve(record, client)
+            if (standby != null) {
+                try {
+                    usedStandby = true
+                    requestUpstream(standby)
+                } catch (standbyError: Exception) {
+                    log.debug("Standby proxy for {} ({}) failed: {}", homeId, standby, standbyError.message)
+                    failoverResolver.invalidate(record.serverId)
+                    throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
+                }
+            } else {
+                throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
+            }
         }
         val responseBytes = try { upstream.readBytes() } catch (e: Exception) {
             throw ServiceException(502, "Домашний сервер прервал ответ", "HOME_SERVER_UNAVAILABLE")
         }
+        if (usedStandby) call.response.header("X-Convert-Home-Standby", "1")
         for (name in listOf(HttpHeaders.ContentType, HttpHeaders.ContentDisposition, HttpHeaders.ContentRange, HttpHeaders.AcceptRanges, HttpHeaders.CacheControl, HttpHeaders.ETag, HttpHeaders.RetryAfter)) {
             upstream.headers[name]?.let { call.response.header(name, it) }
         }
@@ -278,13 +294,28 @@ class MeshGatewayProxy(
             runCatching { session.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "home server unavailable")) }
             return
         }
-        val wsBase = record.baseUrl.trimEnd('/')
-            .replaceFirst("https://", "wss://")
-            .replaceFirst("http://", "ws://")
-        val upstream = try {
-            client.webSocketSession("$wsBase/api/v1/ws")
+        fun wsUrl(baseUrl: String): String {
+            val wsBase = baseUrl.trimEnd('/')
+                .replaceFirst("https://", "wss://")
+                .replaceFirst("http://", "ws://")
+            return "$wsBase/api/v1/ws"
+        }
+        var upstream = try {
+            client.webSocketSession(wsUrl(record.baseUrl))
         } catch (e: Exception) {
             log.debug("Gateway WebSocket to {} failed: {}", homeId, e.message)
+            val standby = failoverResolver?.resolve(record, client)
+            if (standby != null) {
+                try {
+                    client.webSocketSession(wsUrl(standby))
+                } catch (standbyError: Exception) {
+                    log.debug("Gateway WebSocket standby for {} failed: {}", homeId, standbyError.message)
+                    failoverResolver.invalidate(record.serverId)
+                    null
+                }
+            } else null
+        }
+        if (upstream == null) {
             runCatching { session.close(CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "home server unavailable")) }
             return
         }

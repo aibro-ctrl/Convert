@@ -29,6 +29,7 @@ import chat.convert.backend.mesh.FederationUserResolution
 import chat.convert.backend.mesh.FederationUserSearchResponse
 import chat.convert.backend.mesh.FederationSendRequest
 import chat.convert.backend.mesh.FederationService
+import chat.convert.backend.mesh.MeshFailoverResolver
 import chat.convert.backend.mesh.MeshGatewayProxy
 import chat.convert.backend.mesh.MeshRegistration
 import chat.convert.backend.mesh.MeshService
@@ -109,11 +110,13 @@ class ConvertApp(
     val mesh: MeshService? = if (config.meshEnabled) MeshService(config, db, auth, storage, hub) else null
     /** Stable home-server id returned in auth responses (null when mesh is disabled). */
     val homeServerId: String? get() = mesh?.identity?.serverId
+    /** Verified hot-standby targets for home servers that become unreachable. */
+    val failoverResolver: MeshFailoverResolver? = mesh?.let { MeshFailoverResolver(it, config.meshFailoverTargets) }
     /** Reverse proxy that lets any verified node act as a regional gateway to a user's home server. */
-    val gatewayProxy: MeshGatewayProxy? = mesh?.let { MeshGatewayProxy(it, config.maxUploadBytes + 8L * 1024 * 1024) }
+    val gatewayProxy: MeshGatewayProxy? = mesh?.let { MeshGatewayProxy(it, config.maxUploadBytes + 8L * 1024 * 1024, failoverResolver) }
     /** Federation v1 signed envelope transport (outbox with retries, idempotent inbox). */
     val federation: FederationService? = mesh?.let { service ->
-        FederationService(service, db) { username ->
+        FederationService(service, db, failoverResolver) { username ->
             users.findByUsername(username)?.let { u ->
                 FederationPublicUser(
                     id = u.id,
@@ -266,8 +269,10 @@ fun Application.module(app: ConvertApp) {
 
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     app.realtimeBus.start(meshScope) { targets, event -> app.hub.deliverRemote(targets, event) }
-    app.mesh?.start(meshScope)
-    app.federation?.start(meshScope)
+    if (!app.config.meshReplicaMode) {
+        app.mesh?.start(meshScope)
+        app.federation?.start(meshScope)
+    }
     app.federatedChat?.apply {
         onConversationCreated = { userId, conv -> app.emitToUser(userId, "conversation.created", jsonPayload(conv), conv.id) }
         onConversationDeleted = { userId, convId -> app.emitToUser(userId, "conversation.deleted", buildJsonObject { put("conversationId", convId) }, convId) }
