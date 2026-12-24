@@ -7,6 +7,7 @@ import { useAchievements } from '../../contexts/AchievementsContext';
 import { encryptMessageContent } from '../../utils/messageEncryption';
 import { MessageBubble } from './MessageBubble';
 import { MessageInput } from './MessageInput';
+import { ForwardMessagesDialog } from './ForwardMessagesDialog';
 import { Button } from '../ui/button';
 import { Avatar, AvatarImage, AvatarFallback } from '../ui/avatar';
 import { toast } from '../ui/sonner';
@@ -27,6 +28,10 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [replyingTo, setReplyingTo] = useState<Message | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMessages, setSelectedMessages] = useState<Set<string>>(new Set());
+  const [forwardingMessages, setForwardingMessages] = useState<Message[]>([]);
+  const [showForwardDialog, setShowForwardDialog] = useState(false);
   const [otherUser, setOtherUser] = useState<User | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [hasSentFirstMessage, setHasSentFirstMessage] = useState(false);
@@ -225,6 +230,13 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
   const isMuted = user?.muted;
   const isBanned = user?.banned;
   const canSend = !isMuted && !isBanned;
+  const startSelection = (messageId: string) => { setSelectionMode(true); setSelectedMessages(new Set([messageId])); };
+  const toggleSelected = (messageId: string) => setSelectedMessages((prev) => {
+    const next = new Set(prev);
+    if (next.has(messageId)) next.delete(messageId); else next.add(messageId);
+    return next;
+  });
+  const exitSelection = () => { setSelectionMode(false); setSelectedMessages(new Set()); };
 
   return (
     <div className="h-full flex flex-col">
@@ -284,6 +296,21 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
 
       {/* Messages Container */}
       <div className="flex-1 relative">
+        {selectionMode && (
+          <div className="cv-selection-bar" role="toolbar" aria-label="Выбранные сообщения">
+            <span>Выбрано: {selectedMessages.size}</span>
+            <button type="button" onClick={exitSelection}>Отмена</button>
+            <button
+              type="button"
+              className="is-primary"
+              disabled={selectedMessages.size === 0}
+              onClick={() => {
+                const selected = messages.filter((m) => selectedMessages.has(m.id));
+                if (selected.length) { setForwardingMessages(selected); setShowForwardDialog(true); }
+              }}
+            >Переслать</button>
+          </div>
+        )}
         <div ref={messagesContainerRef} className="absolute inset-0 overflow-y-auto p-4">
           {loading ? (
             <div className="flex items-center justify-center h-full">
@@ -313,6 +340,12 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
                       isPinned={false}
                       replyToMessage={replyToMsg}
                       onEdit={loadMessages}
+                      onForward={(msg) => { setForwardingMessages([msg]); setShowForwardDialog(true); }}
+                      allowPin={false}
+                      selectionMode={selectionMode}
+                      selected={selectedMessages.has(message.id)}
+                      onToggleSelect={toggleSelected}
+                      onStartSelection={startSelection}
                     />
                   );
                 })}
@@ -356,6 +389,14 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
           />
         )}
       </div>
+      {forwardingMessages.length > 0 && (
+        <ForwardMessagesDialog
+          open={showForwardDialog}
+          onOpenChange={(open) => { setShowForwardDialog(open); if (!open) setForwardingMessages([]); }}
+          messages={forwardingMessages}
+          onForwardComplete={() => { setForwardingMessages([]); exitSelection(); }}
+        />
+      )}
     </div>
   );
 }

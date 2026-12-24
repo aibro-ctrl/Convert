@@ -2936,3 +2936,30 @@ html:not([data-backdrop="none"]) .cv-settings__inner {
 .cv-call-group__item-time { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-call-group__item-duration { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .cv-call-history__count { flex: 0 0 auto; font-size: 11.5px; font-weight: 500; color: var(--cv-text-2); background: none; padding: 0; min-width: 0; height: auto; }
+
+/* ---------- Telegram-style message action menu ---------- */
+.cv-msg-menu { width: 286px; max-width: calc(100vw - 24px); max-height: 80vh; overflow-y: auto; padding: 8px; border-radius: 20px; border: 1px solid color-mix(in srgb, var(--cv-border) 80%, #fff 20%); background: color-mix(in srgb, var(--cv-surface) 88%, #6a3cff 12%); box-shadow: 0 24px 60px -18px rgba(0,0,0,0.55), 0 6px 18px -8px rgba(0,0,0,0.35); backdrop-filter: blur(24px) saturate(140%); animation: cv-msg-menu-in 0.14s ease-out; }
+@keyframes cv-msg-menu-in { from { opacity: 0; transform: translate(-50%, 0) scale(0.96); } to { opacity: 1; } }
+.cv-msg-menu__reactions { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; padding: 4px 4px 9px; border-bottom: 1px solid color-mix(in srgb, var(--cv-border) 70%, transparent); margin-bottom: 6px; }
+.cv-msg-menu__emoji { width: 36px; height: 36px; border: 0; border-radius: 11px; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; transition: background 0.14s, transform 0.14s; }
+.cv-msg-menu__emoji:hover { background: color-mix(in srgb, var(--cv-text) 9%, transparent); transform: scale(1.16); }
+.cv-msg-menu__list { display: flex; flex-direction: column; gap: 1px; }
+.cv-msg-menu__item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 42px; padding: 0 12px; border: 0; border-radius: 11px; background: transparent; color: var(--cv-text); font: inherit; font-size: 14.5px; font-weight: 550; text-align: left; cursor: pointer; transition: background 0.12s; }
+.cv-msg-menu__item:hover { background: color-mix(in srgb, var(--cv-text) 8%, transparent); }
+.cv-msg-menu__icon { width: 19px; height: 19px; flex: 0 0 19px; stroke-width: 1.9; color: var(--cv-text-2); }
+.cv-msg-menu__label { flex: 1; min-width: 0; }
+.cv-msg-menu__hint { font-size: 12px; color: var(--cv-text-3, var(--cv-text-2)); font-weight: 500; letter-spacing: 0.02em; }
+.cv-msg-menu__sep { height: 1px; margin: 5px 8px; background: color-mix(in srgb, var(--cv-border) 75%, transparent); }
+.cv-msg-menu__item--danger { color: #f25b5b; }
+.cv-msg-menu__item--danger .cv-msg-menu__icon { color: #f25b5b; }
+.cv-msg-menu__item--danger:hover { background: rgba(242, 91, 91, 0.12); }
+
+/* Message selection mode */
+.cv-msg-selecting { cursor: pointer; padding-left: 34px; border-radius: 14px; }
+.cv-msg-selecting:hover { background: color-mix(in srgb, var(--cv-text) 5%, transparent); }
+.cv-msg-select-mark { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--cv-text-2); background: color-mix(in srgb, var(--cv-surface) 85%, transparent); border: 1px solid var(--cv-border); }
+.cv-msg-select-mark.is-selected { color: #fff; border-color: transparent; background: linear-gradient(135deg, #713bff, #2785ff); }
+.cv-selection-bar { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 35; display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 14px; border-radius: 16px; border: 1px solid var(--cv-border); background: color-mix(in srgb, var(--cv-surface) 92%, transparent); box-shadow: 0 16px 34px -18px rgba(0,0,0,0.5); backdrop-filter: blur(18px); font-size: 13px; color: var(--cv-text); }
+.cv-selection-bar button { border: 0; border-radius: 10px; padding: 6px 11px; font: inherit; font-size: 12.5px; font-weight: 650; cursor: pointer; background: color-mix(in srgb, var(--cv-text) 8%, transparent); color: var(--cv-text); }
+.cv-selection-bar button.is-primary { background: linear-gradient(135deg, #713bff, #2785ff); color: #fff; }
+.cv-selection-bar button:disabled { opacity: 0.45; cursor: default; }

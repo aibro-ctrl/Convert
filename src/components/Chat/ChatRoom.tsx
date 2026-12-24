@@ -87,8 +87,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const [typingUsers, setTypingUsers] = useState<Record<string, { name: string; expiresAt: number }>>({});
   const [dmOtherUser, setDmOtherUser] = useState<User | null>(null);
   const [selectedMessages, setSelectedMessages] = useState<Set<string>>(new Set());
+  const [selectionMode, setSelectionMode] = useState(false);
   const [showForwardDialog, setShowForwardDialog] = useState(false);
-  const [forwardingMessage, setForwardingMessage] = useState<Message | null>(null);
+  const [forwardingMessages, setForwardingMessages] = useState<Message[]>([]);
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const [lastReadMessageId, setLastReadMessageId] = useState<string | null>(null);
   const [showNewMessagesDivider, setShowNewMessagesDivider] = useState(false);
@@ -110,8 +111,23 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   }, [showSearch]);
 
   const handleForwardMessages = (message: Message) => {
-    setForwardingMessage(message);
+    setForwardingMessages([message]);
     setShowForwardDialog(true);
+  };
+  const startSelection = (messageId: string) => {
+    setSelectionMode(true);
+    setSelectedMessages(new Set([messageId]));
+  };
+  const toggleSelected = (messageId: string) => {
+    setSelectedMessages((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId); else next.add(messageId);
+      return next;
+    });
+  };
+  const exitSelection = () => {
+    setSelectionMode(false);
+    setSelectedMessages(new Set());
   };
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -1113,6 +1129,21 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
 
       {/* Messages Container with scroll button */}
       <div className="flex-1 relative">
+        {selectionMode && (
+          <div className="cv-selection-bar" role="toolbar" aria-label="Выбранные сообщения">
+            <span>Выбрано: {selectedMessages.size}</span>
+            <button type="button" onClick={exitSelection}>Отмена</button>
+            <button
+              type="button"
+              className="is-primary"
+              disabled={selectedMessages.size === 0}
+              onClick={() => {
+                const selected = messages.filter((m) => selectedMessages.has(m.id));
+                if (selected.length) { setForwardingMessages(selected); setShowForwardDialog(true); }
+              }}
+            >Переслать</button>
+          </div>
+        )}
         <div
           ref={messagesContainerRef}
           className="cv-messages absolute inset-0 overflow-y-auto p-4 space-y-1 lg:space-y-1.5"
@@ -1191,6 +1222,10 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                           replyToMessage={replyToMsg}
                           onEdit={loadMessages}
                           onForward={handleForwardMessages}
+                          selectionMode={selectionMode}
+                          selected={selectedMessages.has(message.id)}
+                          onToggleSelect={toggleSelected}
+                          onStartSelection={startSelection}
                           onStartEdit={(msg) => {
                             setEditingMessage(msg);
                             setReplyingTo(null); // Отменяем ответ при начале редактирования
@@ -1293,14 +1328,14 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       />
 
       {/* Диалог пересылки сообщений */}
-      {forwardingMessage && (
+      {forwardingMessages.length > 0 && (
         <ForwardMessagesDialog
           open={showForwardDialog}
-          onOpenChange={setShowForwardDialog}
-          messages={[forwardingMessage]}
+          onOpenChange={(open) => { setShowForwardDialog(open); if (!open) setForwardingMessages([]); }}
+          messages={forwardingMessages}
           onForwardComplete={() => {
-            setForwardingMessage(null);
-            setSelectedMessages(new Set());
+            setForwardingMessages([]);
+            exitSelection();
           }}
         />
       )}

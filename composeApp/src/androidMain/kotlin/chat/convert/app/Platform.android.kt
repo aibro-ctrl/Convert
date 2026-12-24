@@ -329,6 +329,13 @@ actual object PlatformBridge {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
+    actual fun copyToClipboard(text: String): Boolean = runCatching {
+        val context = appContext ?: return@runCatching false
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        manager.setPrimaryClip(android.content.ClipData.newPlainText("Convert", text))
+        true
+    }.getOrDefault(false)
+
     actual fun setAutostart(enabled: Boolean): Boolean = false
     actual fun setUnreadBadge(count: Int) {}
 

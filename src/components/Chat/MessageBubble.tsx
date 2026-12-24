@@ -10,7 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { Input } from '../ui/input';
 import { Dialog, DialogContent } from '../ui/dialog';
 import { toast } from '../ui/sonner';
-import { Smile, Reply, Pin, Trash2, Edit, MoreHorizontal, Copy, Star, RefreshCw, ArrowRight } from '../ui/icons';
+import { Smile, Reply, Pin, Trash2, Edit, MoreHorizontal, Copy, Star, RefreshCw, ArrowRight, Check, Square } from '../ui/icons';
 import { quickFix } from '../../utils/keyboardLayout';
 import { PollMessage } from './PollMessage';
 import { SimpleAudioPlayer } from './SimpleAudioPlayer';
@@ -57,6 +57,11 @@ interface MessageBubbleProps {
   onEdit?: () => void;
   onForward?: (message: Message) => void;
   onStartEdit?: (message: Message) => void;
+  selectionMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (messageId: string) => void;
+  onStartSelection?: (messageId: string) => void;
+  allowPin?: boolean;
 }
 
 export function MessageBubble({ 
@@ -69,7 +74,12 @@ export function MessageBubble({
   replyToMessage,
   onEdit,
   onForward,
-  onStartEdit
+  onStartEdit,
+  selectionMode = false,
+  selected = false,
+  onToggleSelect,
+  onStartSelection,
+  allowPin = true,
 }: MessageBubbleProps) {
   const { prefs: uiPrefs } = useUiPreferences();
   const [showMediaAnyway, setShowMediaAnyway] = useState(false);
@@ -131,7 +141,7 @@ export function MessageBubble({
   
   const isOwnMessage = message.sender_id === user?.id;
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
-  const canPin = user && ['admin', 'moderator', 'vip'].includes(user.role);
+  const canPin = allowPin && user && ['admin', 'moderator', 'vip'].includes(user.role);
   const isMentioned = message.mentions?.includes(user?.id || '');
 
   const handleReaction = async (emoji: string) => {
@@ -233,6 +243,21 @@ export function MessageBubble({
 
   const handleQuickFix = async () => {
     try {
+      if (!isOwnMessage) {
+        toast.error('Исправлять можно только свои сообщения');
+        setShowEmojiPicker(false);
+        return;
+      }
+      if (message.type !== 'text' && message.type !== 'poll') {
+        toast.info('Исправить можно только текстовые сообщения');
+        setShowEmojiPicker(false);
+        return;
+      }
+      if (decryptedContent.includes('convert.e2ee.v1')) {
+        toast.error('Не удалось расшифровать сообщение для исправления');
+        setShowEmojiPicker(false);
+        return;
+      }
       // Применяем быстрое исправление к расшифрованному контенту
       const fixedContent = quickFix(decryptedContent);
       
@@ -388,6 +413,28 @@ export function MessageBubble({
       setCopyFallbackText(decryptedContent);
     }
   };
+
+  // Shortcuts shown in the message menu must actually work while the menu is open.
+  useEffect(() => {
+    if (!showEmojiPicker) return;
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (e.key === 'Escape') { setShowEmojiPicker(false); return; }
+      if (!mod) return;
+      if (e.key.toLowerCase() === 'c') {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+        e.preventDefault();
+        void handleCopyMessage();
+      } else if (e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        onReply(message);
+        setShowEmojiPicker(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showEmojiPicker, message, onReply]);
 
   // When auto-download is disabled in Settings, images and videos load only after an explicit tap.
   const mediaPlaceholder = (label: string) => (
@@ -603,8 +650,14 @@ export function MessageBubble({
   return (
     <div
       id={`message-${message.id}`}
-      className={`flex ${isOwnMessage ? 'justify-end' : 'justify-start'} mb-4 group relative`}
+      className={`flex ${isOwnMessage ? 'justify-end' : 'justify-start'} mb-4 group relative${selectionMode ? ' cv-msg-selecting' : ''}`}
+      onClick={selectionMode ? (e) => { e.stopPropagation(); onToggleSelect?.(message.id); } : undefined}
     >
+      {selectionMode && (
+        <span className={`cv-msg-select-mark${selected ? ' is-selected' : ''}`} aria-label={selected ? 'Выбрано' : 'Не выбрано'}>
+          {selected ? <Check className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+        </span>
+      )}
       <div 
         className={`flex gap-2 max-w-[75%] ${isOwnMessage ? 'flex-row-reverse' : 'flex-row'} relative`}
       >
@@ -669,7 +722,7 @@ export function MessageBubble({
                       : isOwnMessage
                         ? 'cv-bubble cv-bubble--own'
                         : 'cv-bubble cv-bubble--in'
-                  } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${
+                  } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${selected ? 'ring-2 ring-primary' : ''} ${
                     isMentioned && !isOwnMessage ? 'ring-2 ring-yellow-300 dark:ring-yellow-700' : ''
                   } transition-transform duration-200 ease-out group-hover:-translate-y-0.5`
             }`}
@@ -907,162 +960,90 @@ export function MessageBubble({
             </>
           )}
 
-          {/* Actions menu - Context menu style */}
+          {/* Actions menu - Telegram-style context menu */}
           {showEmojiPicker && !isEditing && (
             <>
-              {/* Backdrop */}
-              <div 
-                className="fixed inset-0 z-40" 
-                onClick={() => setShowEmojiPicker(false)}
-              />
-              
-              {/* Context Menu - эффект стекла, всегда в поле видимости */}
-              <div 
-                className="fixed z-50 w-64 p-3 bg-background/98 backdrop-blur-md border border-border/60 rounded-2xl shadow-2xl animate-context-menu-pop"
+              <div className="fixed inset-0 z-40" onClick={() => setShowEmojiPicker(false)} />
+              <div
+                className="cv-msg-menu fixed z-50"
+                role="menu"
+                aria-label="Действия с сообщением"
+                onClick={(e) => e.stopPropagation()}
                 style={{
                   top: `${menuPosition.y}px`,
                   left: `${menuPosition.x}px`,
-                  transform: menuPosition.y > window.innerHeight / 2 
-                    ? 'translate(-50%, -100%) translateY(-8px)' 
+                  transform: menuPosition.y > window.innerHeight / 2
+                    ? 'translate(-50%, -100%) translateY(-8px)'
                     : 'translate(-50%, 0) translateY(8px)',
-                  boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)',
-                  maxHeight: '80vh',
-                  overflowY: 'auto'
                 }}
               >
-                <div className="space-y-1">
-                  <div className="space-y-1">
-                    {/* Emoji Reactions - горизонтально в 3 строки */}
-                    <div className="border-b pb-2 mb-2">
-                      <div className="flex items-center justify-between mb-2 px-2">
-                        <p className="text-xs text-muted-foreground">Реакции</p>
-                      </div>
-                      <div className="grid grid-cols-6 gap-1.5">
-                        {quickEmojis.map((emoji) => (
-                          <Button
-                            key={emoji}
-                            variant="ghost"
-                            size="sm"
-                            className="h-9 w-9 p-0 hover:bg-accent/80 text-xl transition-transform duration-150 hover:scale-125 active:scale-100 animate-reaction-pop rounded-lg"
-                            onClick={() => handleReaction(emoji)}
-                          >
-                            {emoji}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Actions */}
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start h-8"
-                      onClick={() => {
-                        onReply(message);
-                        setShowEmojiPicker(false);
-                      }}
+                <div className="cv-msg-menu__reactions">
+                  {quickEmojis.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className="cv-msg-menu__emoji"
+                      onClick={() => handleReaction(emoji)}
+                      aria-label={`Реакция ${emoji}`}
                     >
-                      <Reply className="w-4 h-4 mr-2" />
-                      Ответить
-                    </Button>
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start h-8"
-                      onClick={handleCopyMessage}
-                    >
-                      <Copy className="w-4 h-4 mr-2" />
-                      Копировать
-                    </Button>
-
-                    {onForward && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="w-full justify-start h-8"
-                        onClick={() => {
-                          if (onForward) {
-                            onForward(message);
-                          }
-                          setShowEmojiPicker(false);
-                        }}
-                      >
-                        <ArrowRight className="w-4 h-4 mr-2" />
-                        Переслать
-                      </Button>
-                    )}
-
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="w-full justify-start h-8"
-                      onClick={handleAddToFavorites}
-                    >
-                      <Star className="w-4 h-4 mr-2" />
-                      Добавить в избранное
-                    </Button>
-
-                    {/* Быстрое исправление - доступно для своих сообщений или модераторам */}
-                    {(isOwnMessage || canModerate) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="w-full justify-start h-8"
-                        onClick={handleQuickFix}
-                      >
-                        <RefreshCw className="w-4 h-4 mr-2" />
-                        Быстрое исправление
-                      </Button>
-                    )}
-
-                    {isOwnMessage && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="w-full justify-start h-8"
-                        onClick={() => {
-                          if (onStartEdit) {
-                            onStartEdit(message);
-                          }
-                          setShowEmojiPicker(false);
-                        }}
-                      >
-                        <Edit className="w-4 h-4 mr-2" />
-                        Редактировать
-                      </Button>
-                    )}
-
-                    {canPin && !isPinned && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="w-full justify-start h-8"
-                        onClick={() => {
-                          onPin(message.id);
-                          setShowEmojiPicker(false);
-                        }}
-                      >
-                        <Pin className="w-4 h-4 mr-2" />
-                        Закрепить
-                      </Button>
-                    )}
-
-                    {(isOwnMessage || canModerate) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="w-full justify-start h-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                        onClick={() => {
-                          onDelete(message.id);
-                          setShowEmojiPicker(false);
-                        }}
-                      >
-                        <Trash2 className="w-4 h-4 mr-2" />
-                        Удалить
-                      </Button>
-                    )}
-                  </div>
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                <div className="cv-msg-menu__list">
+                  <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => { onReply(message); setShowEmojiPicker(false); }}>
+                    <Reply className="cv-msg-menu__icon" />
+                    <span className="cv-msg-menu__label">Ответить</span>
+                    <span className="cv-msg-menu__hint">{typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform) ? '⌘R' : 'Ctrl+R'}</span>
+                  </button>
+                  <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => void handleCopyMessage()}>
+                    <Copy className="cv-msg-menu__icon" />
+                    <span className="cv-msg-menu__label">Копировать текст</span>
+                    <span className="cv-msg-menu__hint">{typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform) ? '⌘C' : 'Ctrl+C'}</span>
+                  </button>
+                  {isOwnMessage && (
+                    <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => void handleQuickFix()}>
+                      <RefreshCw className="cv-msg-menu__icon" />
+                      <span className="cv-msg-menu__label">Исправить</span>
+                    </button>
+                  )}
+                  {isOwnMessage && onStartEdit && (
+                    <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => { onStartEdit(message); setShowEmojiPicker(false); }}>
+                      <Edit className="cv-msg-menu__icon" />
+                      <span className="cv-msg-menu__label">Редактировать</span>
+                    </button>
+                  )}
+                  {canPin && !isPinned && (
+                    <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => { onPin(message.id); setShowEmojiPicker(false); }}>
+                      <Pin className="cv-msg-menu__icon" />
+                      <span className="cv-msg-menu__label">Закрепить</span>
+                    </button>
+                  )}
+                  {onForward && (
+                    <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => { onForward(message); setShowEmojiPicker(false); }}>
+                      <ArrowRight className="cv-msg-menu__icon" />
+                      <span className="cv-msg-menu__label">Переслать</span>
+                    </button>
+                  )}
+                  {onStartSelection && (
+                    <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => { onStartSelection(message.id); setShowEmojiPicker(false); }}>
+                      <Check className="cv-msg-menu__icon" />
+                      <span className="cv-msg-menu__label">Выбрать</span>
+                    </button>
+                  )}
+                  <button type="button" role="menuitem" className="cv-msg-menu__item" onClick={() => void handleAddToFavorites()}>
+                    <Star className="cv-msg-menu__icon" />
+                    <span className="cv-msg-menu__label">В избранное</span>
+                  </button>
+                  {(isOwnMessage || canModerate) && (
+                    <>
+                      <div className="cv-msg-menu__sep" />
+                      <button type="button" role="menuitem" className="cv-msg-menu__item cv-msg-menu__item--danger" onClick={() => { onDelete(message.id); setShowEmojiPicker(false); }}>
+                        <Trash2 className="cv-msg-menu__icon" />
+                        <span className="cv-msg-menu__label">Удалить</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </>

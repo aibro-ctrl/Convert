@@ -1067,24 +1067,52 @@ class AppController(
         }
     }
 
-    /** Re-encrypts a message for each target conversation and sends a copy there. */
-    fun forwardMessage(message: Message, targetIds: List<String>, onDone: (Int) -> Unit = {}) {
+    fun copyMessageText(text: String) {
+        if (PlatformBridge.copyToClipboard(text)) emitInfo("Сообщение скопировано") else emitError("Не удалось скопировать сообщение")
+    }
+
+    /** Fixes keyboard layout/typos in an own message and saves the edit via the normal encrypted edit flow. */
+    fun fixMessage(message: Message) {
+        if (message.senderId != currentUserId()) { emitError("Исправлять можно только свои сообщения"); return }
+        if (message.type != "text" && message.type != "poll") { emitInfo("Исправить можно только текстовые сообщения"); return }
+        val fixed = quickFixText(message.content)
+        if (fixed == message.content) { emitInfo("Текст не требует исправления"); return }
+        val conv = _activeConversation.value?.takeIf { it.id == message.conversationId }
+            ?: _conversations.value.firstOrNull { it.id == message.conversationId }
+            ?: run { emitError("Чат не найден"); return }
         scope.launch {
             try {
-                val plain = decryptMessageLocal(message)
-                val type = if (plain.type == "poll") "text" else plain.type
-                if (plain.content.isBlank() && plain.type != "poll") {
-                    emitError("Нельзя переслать вложение без текста")
-                    onDone(0)
-                    return@launch
-                }
+                val wireContent = encryptForConversation(conv, fixed, message.type)
+                val result = api.editMessage(message.id, wireContent)
+                val local = decryptMessageLocal(result)
+                replaceMessage(local)
+                upsertConversation(conv.copy(lastMessage = local, lastMessageAt = local.createdAt))
+                emitInfo("Сообщение исправлено")
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
+    /** Re-encrypts one or more messages for each target conversation and sends copies there. */
+    fun forwardMessages(messages: List<Message>, targetIds: List<String>, onDone: (Int) -> Unit = {}) {
+        scope.launch {
+            try {
                 val conversations = _conversations.value.ifEmpty { runCatching { api.conversations() }.getOrDefault(emptyList()) }
                 var sent = 0
-                for (targetId in targetIds.distinct()) {
-                    val target = conversations.firstOrNull { it.id == targetId } ?: continue
-                    val wire = if (plain.type == "poll") plain.content else encryptForConversation(target, plain.content, type)
-                    api.sendMessage(target.id, randomUuid(), wire, type)
-                    sent += 1
+                for (original in messages) {
+                    val plain = decryptMessageLocal(original)
+                    val type = if (plain.type == "poll") "text" else plain.type
+                    if (plain.content.isBlank() && plain.type != "poll") {
+                        emitError("Нельзя переслать вложение без текста")
+                        continue
+                    }
+                    for (targetId in targetIds.distinct()) {
+                        val target = conversations.firstOrNull { it.id == targetId } ?: continue
+                        val wire = if (plain.type == "poll") plain.content else encryptForConversation(target, plain.content, type)
+                        api.sendMessage(target.id, randomUuid(), wire, type)
+                        sent += 1
+                    }
                 }
                 if (sent > 0) {
                     emitInfo("Переслано в ${if (sent == 1) "1 чат" else "$sent чатов"}")
@@ -1095,6 +1123,28 @@ class AppController(
             } catch (e: Exception) {
                 emitError(friendlyError(e))
                 onDone(0)
+            }
+        }
+    }
+
+    fun forwardMessage(message: Message, targetIds: List<String>, onDone: (Int) -> Unit = {}) {
+        forwardMessages(listOf(message), targetIds, onDone)
+    }
+
+    fun toggleMessagePin(message: Message) {
+        val conv = _activeConversation.value ?: _conversations.value.firstOrNull { it.id == message.conversationId } ?: return
+        scope.launch {
+            try {
+                val updated = if (conv.pinnedMessageId == message.id) {
+                    api.unpinMessage(conv.id, message.id)
+                } else {
+                    api.pinMessage(conv.id, message.id)
+                }
+                upsertConversation(updated)
+                if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
+                emitInfo(if (updated.pinnedMessageId == message.id) "Сообщение закреплено" else "Сообщение откреплено")
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
             }
         }
     }

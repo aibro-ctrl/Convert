@@ -229,6 +229,11 @@ actual object PlatformBridge {
         }
     }
 
+    actual fun copyToClipboard(text: String): Boolean = runCatching {
+        java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null)
+        true
+    }.getOrDefault(false)
+
     actual fun setAutostart(enabled: Boolean): Boolean {
         val os = System.getProperty("os.name", "").lowercase()
         if (!os.contains("win")) return false

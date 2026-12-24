@@ -1787,7 +1787,9 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     var replyTo by remember(conv.id) { mutableStateOf<Message?>(null) }
     var editing by remember(conv.id) { mutableStateOf<Message?>(null) }
     var reactionTarget by remember { mutableStateOf<Message?>(null) }
-    var forwardTarget by remember { mutableStateOf<Message?>(null) }
+    var forwardTargets by remember { mutableStateOf<List<Message>>(emptyList()) }
+    var selectionMode by remember(conv.id) { mutableStateOf(false) }
+    var selectedMessageIds by remember(conv.id) { mutableStateOf<Set<String>>(emptySet()) }
     var showManage by remember { mutableStateOf(false) }
     var showSearch by remember(conv.id) { mutableStateOf(false) }
     var searchQuery by remember(conv.id) { mutableStateOf("") }
@@ -2031,6 +2033,28 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (selectionMode) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface.copy(alpha = 0.95f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Выбрано: ${selectedMessageIds.size}", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        TextButton(onClick = { selectionMode = false; selectedMessageIds = emptySet() }) { Text("Отмена", fontSize = 12.sp) }
+                        Button(
+                            onClick = {
+                                val selected = messages.filter { it.id in selectedMessageIds }
+                                if (selected.isNotEmpty()) forwardTargets = selected
+                            },
+                            enabled = selectedMessageIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) { Text("Переслать", fontSize = 12.sp) }
+                    }
+                }
+            }
             if (loading && messages.isEmpty()) {
                 CircularProgressIndicator(Modifier.align(Alignment.Center))
             } else if (searchQuery.isNotBlank() && visibleMessages.isEmpty()) {
@@ -2054,7 +2078,20 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                             onReply = { replyTo = message; editing = null },
                             onEdit = { editing = message; replyTo = null; text = message.content },
                             onDelete = { controller.deleteMessage(message.id) },
-                            onForward = { forwardTarget = message },
+                            onForward = { forwardTargets = listOf(message) },
+                            onCopy = { controller.copyMessageText(message.content) },
+                            onFix = { controller.fixMessage(message) },
+                            onPin = { controller.toggleMessagePin(message) },
+                            pinned = conv.pinnedMessageId == message.id,
+                            selectionMode = selectionMode,
+                            selected = message.id in selectedMessageIds,
+                            onToggleSelect = {
+                                selectedMessageIds = if (message.id in selectedMessageIds) selectedMessageIds - message.id else selectedMessageIds + message.id
+                            },
+                            onSelect = {
+                                selectionMode = true
+                                selectedMessageIds = setOf(message.id)
+                            },
                             onReact = { emoji -> controller.toggleReaction(message, emoji) },
                             onFavorite = { controller.addMessageToFavorites(message) },
                             onAddReaction = { reactionTarget = message },
@@ -2285,8 +2322,12 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
         }
     }
     if (showManage) MembersDialog(controller, conv, me) { showManage = false }
-    forwardTarget?.let { target ->
-        ForwardMessageDialog(controller, target) { forwardTarget = null }
+    if (forwardTargets.isNotEmpty()) {
+        ForwardMessageDialog(controller, forwardTargets) {
+            forwardTargets = emptyList()
+            selectionMode = false
+            selectedMessageIds = emptySet()
+        }
     }
 }
 
@@ -2435,6 +2476,35 @@ private fun MessageImage(url: String, mine: Boolean) {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageMenuItem(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    shortcut: String? = null,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val colors = convertColors
+    val tint = if (danger) colors.danger else colors.textSecondary
+    DropdownMenuItem(
+        text = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    label,
+                    color = if (danger) colors.danger else colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 14.5.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                if (shortcut != null) Text(shortcut, color = colors.textTertiary, fontSize = 12.sp)
+            }
+        },
+        leadingIcon = { Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp)) },
+        onClick = onClick,
+    )
+}
+
 @Composable
 private fun MessageRow(
     message: Message,
@@ -2444,6 +2514,14 @@ private fun MessageRow(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onForward: () -> Unit = {},
+    onCopy: () -> Unit = {},
+    onFix: () -> Unit = {},
+    onPin: () -> Unit = {},
+    pinned: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onSelect: () -> Unit = {},
     onReact: (String) -> Unit,
     onFavorite: () -> Unit = {},
     onAddReaction: () -> Unit,
@@ -2464,9 +2542,20 @@ private fun MessageRow(
     LaunchedEffect(message.id) { appeared = true }
     val appear by animateFloatAsState(if (appeared) 1f else 0f, tween(220), label = "message-appear")
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp).graphicsLayer { alpha = appear; translationY = (1f - appear) * 14f },
+        Modifier.fillMaxWidth().padding(vertical = 2.dp).graphicsLayer { alpha = appear; translationY = (1f - appear) * 14f }
+            .then(if (selectionMode) Modifier.clip(RoundedCornerShape(14.dp)).clickable { onToggleSelect() }.padding(horizontal = 4.dp, vertical = 2.dp) else Modifier),
         verticalAlignment = Alignment.Bottom,
     ) {
+        if (selectionMode) {
+            Box(
+                Modifier.size(24.dp).clip(CircleShape).background(if (selected) colors.accent else colors.surface)
+                    .border(1.dp, if (selected) colors.accent else colors.border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) Icon(Icons.Default.Check, "Выбрано", tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+            Spacer(Modifier.width(7.dp))
+        }
         if (!mine) {
             Avatar(senderLabel, 34, senderAvatarUrl, frame = senderFrame)
             Spacer(Modifier.width(7.dp))
@@ -2493,7 +2582,7 @@ private fun MessageRow(
                         else -> Brush.linearGradient(listOf(colors.bubbleIn, colors.bubbleIn))
                     },
                 )
-                .then(if (!mine && !isCircle) Modifier.border(1.dp, colors.border, bubbleShape) else Modifier)
+                .then(if (selected) Modifier.border(2.dp, colors.accent, bubbleShape) else if (!mine && !isCircle) Modifier.border(1.dp, colors.border, bubbleShape) else Modifier)
                 .padding(horizontal = if (isCircle) 0.dp else 13.dp, vertical = if (isCircle) 0.dp else 9.dp),
         ) {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides bubbleContent) {
@@ -2598,13 +2687,26 @@ private fun MessageRow(
                         IconButton(onClick = onAddReaction, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.AddReaction, "Реакция", Modifier.size(16.dp)) }
                         Box {
                             IconButton(onClick = { menu = true }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.MoreVert, "Действия", Modifier.size(16.dp)) }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("Ответить") }, onClick = { menu = false; onReply() }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) })
-                                DropdownMenuItem(text = { Text("Переслать") }, onClick = { menu = false; onForward() }, leadingIcon = { Icon(Icons.Default.Send, null) })
-                                DropdownMenuItem(text = { Text("В избранное") }, onClick = { menu = false; onFavorite() }, leadingIcon = { Icon(Icons.Default.Star, null) })
-                                if (mine) DropdownMenuItem(text = { Text("Редактировать") }, onClick = { menu = false; onEdit() }, leadingIcon = { Icon(Icons.Default.Edit, null) })
+                            val menuColors = convertColors
+                            DropdownMenu(
+                                expanded = menu,
+                                onDismissRequest = { menu = false },
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = menuColors.surface,
+                                modifier = Modifier.width(280.dp),
+                            ) {
+                                val shortcut = if (PlatformInfo.platform == "macos") "⌘" else "Ctrl+"
+                                MessageMenuItem("Ответить", Icons.AutoMirrored.Filled.Reply, "${shortcut}R") { menu = false; onReply() }
+                                MessageMenuItem("Копировать текст", Icons.Default.ContentCopy, "${shortcut}C") { menu = false; onCopy() }
+                                if (mine) MessageMenuItem("Исправить", Icons.Default.Refresh) { menu = false; onFix() }
+                                if (mine) MessageMenuItem("Редактировать", Icons.Default.Edit) { menu = false; onEdit() }
+                                MessageMenuItem(if (pinned) "Открепить" else "Закрепить", Icons.Default.PushPin) { menu = false; onPin() }
+                                MessageMenuItem("Переслать", Icons.Default.Send) { menu = false; onForward() }
+                                MessageMenuItem("Выбрать", Icons.Default.CheckCircle) { menu = false; onSelect() }
+                                MessageMenuItem("В избранное", Icons.Default.Star) { menu = false; onFavorite() }
                                 if (mine || me.role == "admin" || me.role == "moderator") {
-                                    DropdownMenuItem(text = { Text("Удалить") }, onClick = { menu = false; onDelete() }, leadingIcon = { Icon(Icons.Default.Delete, null) })
+                                    HorizontalDivider(color = menuColors.border, modifier = Modifier.padding(vertical = 4.dp))
+                                    MessageMenuItem("Удалить", Icons.Default.Delete, danger = true) { menu = false; onDelete() }
                                 }
                             }
                         }
@@ -2635,7 +2737,7 @@ private fun MessageRow(
 }
 
 @Composable
-private fun ForwardMessageDialog(controller: AppController, message: Message, onDismiss: () -> Unit) {
+private fun ForwardMessageDialog(controller: AppController, messages: List<Message>, onDismiss: () -> Unit) {
     val colors = convertColors
     val conversations by controller.conversations.collectAsState()
     var query by remember { mutableStateOf("") }
@@ -2660,7 +2762,7 @@ private fun ForwardMessageDialog(controller: AppController, message: Message, on
                     ) { Icon(Icons.Default.Send, null, tint = colors.accent, modifier = Modifier.size(18.dp)) }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Переслать сообщение", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(if (messages.size > 1) "Переслать ${messages.size} сообщений" else "Переслать сообщение", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                         Text("Выберите один или несколько чатов", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                     }
                     IconButton(onClick = { if (!sending) onDismiss() }) { Icon(Icons.Default.Close, "Закрыть", tint = colors.textSecondary) }
@@ -2736,7 +2838,7 @@ private fun ForwardMessageDialog(controller: AppController, message: Message, on
                     androidx.compose.material3.Button(
                         onClick = {
                             sending = true
-                            controller.forwardMessage(message, selected.toList()) { sent ->
+                            controller.forwardMessages(messages, selected.toList()) { sent ->
                                 sending = false
                                 if (sent > 0) onDismiss()
                             }
