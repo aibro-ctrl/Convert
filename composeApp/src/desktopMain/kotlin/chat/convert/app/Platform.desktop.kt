@@ -46,7 +46,19 @@ import javax.swing.filechooser.FileNameExtensionFilter
 
 actual object PlatformInfo {
     actual val platform: String = "windows"
-    actual val deviceName: String = System.getenv("COMPUTERNAME") ?: System.getProperty("user.name", "Windows PC")
+    actual val deviceName: String = run {
+        val osName = System.getProperty("os.name", "").let { name ->
+            when {
+                name.contains("Mac", ignoreCase = true) -> "macOS"
+                name.contains("Win", ignoreCase = true) -> "Windows"
+                name.contains("Linux", ignoreCase = true) -> "Linux"
+                else -> name.ifBlank { "Desktop" }
+            }
+        }
+        val host = System.getenv("COMPUTERNAME") ?: System.getenv("HOSTNAME")?.takeIf { it.isNotBlank() && it != "localhost" }
+            ?: System.getProperty("user.name", "PC")
+        "$osName · $host"
+    }
     actual val version: String = "2.0.0"
     actual val defaultBaseUrl: String = System.getenv("CONVERT_API_URL")?.takeIf { it.isNotBlank() } ?: "http://localhost:8080"
     actual val directoryUrls: List<String> = (System.getenv("CONVERT_DIRECTORY_URLS") ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }

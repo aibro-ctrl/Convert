@@ -905,4 +905,34 @@ class BackendIntegrationTest {
             c.exec("delete from auth.users where id::text in (?, ?, ?)", alice.user.id, bob.user.id, outsider.user.id)
         }
     }
+    @Test
+    fun `registering the same device repeatedly without a push token keeps a single row`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val owner = client.register(client, "device-$suffix@example.com", "device_$suffix")
+        val userId = UUID.fromString(owner.user.id)
+        // Simulate legacy duplicate rows created by repeated logins on older clients.
+        db.tx { c ->
+            repeat(3) {
+                c.exec("insert into user_devices (user_id, platform, device_name) values (?, 'android', 'Test Phone')", userId)
+            }
+        }
+        suspend fun registerDevice() = client.post("/api/v1/devices") {
+            header(HttpHeaders.Authorization, "Bearer ${owner.accessToken}")
+            contentType(ContentType.Application.Json)
+            setBody("""{"platform":"android","deviceName":"Test Phone"}""")
+        }
+        assertEquals(HttpStatusCode.OK, registerDevice().status)
+        assertEquals(HttpStatusCode.OK, registerDevice().status)
+        val devices = client.get("/api/v1/devices") { header(HttpHeaders.Authorization, "Bearer ${owner.accessToken}") }
+            .decode<JsonObject>()["devices"]!!.jsonArray
+        assertEquals(1, devices.size)
+        assertEquals("Test Phone", devices.single().jsonObject["deviceName"]!!.jsonPrimitive.content)
+        db.tx { c -> c.exec("delete from auth.users where id = ?", userId) }
+    }
+
 }

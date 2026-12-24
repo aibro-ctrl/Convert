@@ -9,11 +9,12 @@ import { CallProvider } from './contexts/CallContext';
 import { AuthScreen } from './components/Auth/AuthScreen';
 import { NotificationToast } from './components/Profile/NotificationToast';
 import { Toaster, ToastProvider, useToastListener } from './components/ui/sonner';
-import { Room, DirectMessage, roomsAPI, notificationsAPI } from './utils/api';
+import { Room, DirectMessage, roomsAPI, notificationsAPI, usersAPI } from './utils/api';
 import { showInAppNotification } from './utils/inAppNotify';
 import { ensureE2eeRegistered } from './utils/e2ee';
 import { decryptMessageContent } from './utils/messageEncryption';
 import { previewOf } from './utils/messagePreview';
+import { describeWebDevice } from './utils/deviceInfo';
 import { validateAndCleanToken } from './utils/tokenUtils';
 import { startRealtime, stopRealtime } from './utils/realtime';
 import { ChatListPanel } from './components/Shell/ChatListPanel';
@@ -85,9 +86,11 @@ function MainApp() {
 
   useToastListener();
 
-  // Publish this browser device's public E2EE keys as soon as the user is signed in.
+  // Publish this browser device's public E2EE keys and register it in the account's device list.
   useEffect(() => {
-    if (user) void ensureE2eeRegistered().catch(() => {});
+    if (!user) return;
+    void ensureE2eeRegistered().catch(() => {});
+    void usersAPI.registerDevice('web', describeWebDevice()).catch(() => {});
   }, [user?.id]);
 
   const notifyIncoming = useCallback(async (rooms: Room[]) => {

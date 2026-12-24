@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { describeWebDevice } from '../../utils/deviceInfo';
 import { changeKeyBackupPassword } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes } from '../../contexts/ThemeContext';
@@ -735,11 +736,8 @@ function DevicesSection() {
   const registerThis = async () => {
     setBusy(true);
     try {
-      const ua = navigator.userAgent;
-      const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Браузер';
-      const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS X/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : 'Web';
-      await usersAPI.registerDevice('web', `${browser} · ${os}`);
-      toast.success('Это устройство добавлено в список');
+      await usersAPI.registerDevice('web', describeWebDevice());
+      toast.success('Это устройство обновлено в списке');
       await load();
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось зарегистрировать устройство');
@@ -767,7 +765,7 @@ function DevicesSection() {
       <div className="cv-card">
         <div className="cv-card__header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <span>Устройства</span>
-          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={registerThis} disabled={busy}>{busy ? 'Добавляем…' : 'Добавить это устройство'}</button>
+          <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={registerThis} disabled={busy}>{busy ? 'Обновляем…' : 'Обновить это устройство'}</button>
         </div>
         <div className="cv-card__body">
           {loading ? (

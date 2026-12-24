@@ -67,16 +67,67 @@ class NotificationsRepository(private val db: Db) {
 
     fun registerDevice(userId: UUID, request: DeviceRequest) {
         if (request.platform !in setOf("android", "windows", "web", "unknown")) throw ServiceException(400, "Недопустимая платформа")
+        val deviceName = request.deviceName?.take(120)
+        val pushToken = request.pushToken?.trim()?.takeIf { it.isNotEmpty() }?.take(512)
         db.tx { c ->
-            if (request.pushToken == null) {
-                c.exec("insert into user_devices (user_id, platform, device_name) values (?, ?, ?)", userId, request.platform, request.deviceName?.take(120))
-            } else {
-                c.exec(
-                    """insert into user_devices (user_id, platform, device_name, push_token, last_seen_at)
-                       values (?, ?, ?, ?, now())
-                       on conflict (user_id, push_token) do update set platform = excluded.platform, device_name = excluded.device_name, last_seen_at = now()""",
-                    userId, request.platform, request.deviceName?.take(120), request.pushToken.take(512),
+            // Older clients registered without a push token on every login, producing duplicate rows
+            // for the same physical device. Keep only the freshest tokenless row for this device.
+            c.exec(
+                """delete from user_devices
+                   where user_id = ? and platform = ? and coalesce(device_name, '') = coalesce(?, '')
+                     and (push_token is null or push_token = '')
+                     and id <> (
+                         select id from user_devices d
+                         where d.user_id = ? and d.platform = ? and coalesce(d.device_name, '') = coalesce(?, '')
+                           and (d.push_token is null or d.push_token = '')
+                         order by d.last_seen_at desc, d.created_at desc limit 1
+                     )""",
+                userId, request.platform, deviceName, userId, request.platform, deviceName,
+            )
+            if (pushToken == null) {
+                val updated = c.exec(
+                    """update user_devices set last_seen_at = now()
+                       where user_id = ? and platform = ? and coalesce(device_name, '') = coalesce(?, '')
+                         and (push_token is null or push_token = '')""",
+                    userId, request.platform, deviceName,
                 )
+                if (updated == 0) {
+                    c.exec("insert into user_devices (user_id, platform, device_name) values (?, ?, ?)", userId, request.platform, deviceName)
+                }
+            } else {
+                val tokenExists = c.queryOne(
+                    "select id from user_devices where user_id = ? and push_token = ?",
+                    userId, pushToken,
+                ) { true } == true
+                if (tokenExists) {
+                    c.exec(
+                        """delete from user_devices
+                           where user_id = ? and platform = ? and coalesce(device_name, '') = coalesce(?, '')
+                             and (push_token is null or push_token = '')""",
+                        userId, request.platform, deviceName,
+                    )
+                    c.exec(
+                        "update user_devices set platform = ?, device_name = ?, last_seen_at = now() where user_id = ? and push_token = ?",
+                        request.platform, deviceName, userId, pushToken,
+                    )
+                } else {
+                    val updated = c.exec(
+                        """update user_devices set push_token = ?, platform = ?, device_name = ?, last_seen_at = now()
+                           where id = (
+                               select id from user_devices
+                               where user_id = ? and platform = ? and coalesce(device_name, '') = coalesce(?, '')
+                                 and (push_token is null or push_token = '')
+                               order by last_seen_at desc, created_at desc limit 1
+                           )""",
+                        pushToken, request.platform, deviceName, userId, request.platform, deviceName,
+                    )
+                    if (updated == 0) {
+                        c.exec(
+                            "insert into user_devices (user_id, platform, device_name, push_token, last_seen_at) values (?, ?, ?, ?, now())",
+                            userId, request.platform, deviceName, pushToken,
+                        )
+                    }
+                }
             }
         }
     }
