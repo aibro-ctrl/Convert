@@ -63,7 +63,8 @@ jobs:
           CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
         run: |
           set -o pipefail
-          ./gradlew :composeApp:assembleDebug --console=plain 2>&1 | tee /tmp/android-build.log
+          ./gradlew :composeApp:assembleDebug --console=plain 2>&1 | tee /tmp/android-build.log || \
+            ./gradlew :composeApp:assembleDebug --console=plain --refresh-dependencies 2>&1 | tee -a /tmp/android-build.log
       - name: Show Android build errors
         if: failure()
         shell: bash

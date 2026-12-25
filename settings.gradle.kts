@@ -8,6 +8,7 @@ pluginManagement {
             }
         }
         maven { url = uri("https://maven.pkg.jetbrains.space/public/p/compose/dev") }
+        mavenCentral()
     }
 }
 
@@ -22,6 +23,7 @@ dependencyResolutionManagement {
             }
         }
         maven { url = uri("https://maven.pkg.jetbrains.space/public/p/compose/dev") }
+        mavenCentral()
         // JOGL/GlueGen (transitive dependencies of KCEF used by the desktop WebView) are not on Maven Central.
         maven { url = uri("https://jogamp.org/deployment/maven") }
     }
