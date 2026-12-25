@@ -423,7 +423,9 @@ A home node can have a hot standby replica that serves the exact same node ident
   connection fails (or HTTP answers `502/503/504`, for example from a fenced home proxy), the
   gateway probes the configured standby `/api/v1/mesh/node`, requires an exact `serverId` +
   `fingerprint` + `publicKey` + valid self-signature match, and retries the request/WebSocket
-  against the standby. Responses carry `X-Convert-Home-Standby: 1`.
+  against the standby. Responses carry `X-Convert-Home-Standby: 1`. A standby backend still in
+  recovery answers writes with `503 HOME_STANDBY_READ_ONLY`; the gateway retries such requests on
+  the standby for up to 15 seconds so in-flight actions survive the promotion window.
 - Web and Compose clients detect transport failures / `502-504` and dropped realtime sockets,
   reroute through the next verified gateway, and retry the failed request once. Historical
   home-node `/api/v1/media/...` URLs are rewritten to `/api/v1/gateway/<homeId>/media/...` on the

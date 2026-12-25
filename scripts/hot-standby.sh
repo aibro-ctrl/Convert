@@ -227,8 +227,8 @@ cat > /etc/systemd/system/convert-uploads-sync.timer <<'UNIT'
 Description=Sync uploads to Convert hot standby
 [Timer]
 OnBootSec=5s
-OnUnitActiveSec=10s
-AccuracySec=2s
+OnUnitActiveSec=2s
+AccuracySec=1s
 [Install]
 WantedBy=timers.target
 UNIT

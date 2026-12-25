@@ -261,6 +261,20 @@ fun Application.module(app: ConvertApp) {
         exception<BadRequestException> { call, _ ->
             call.respond(HttpStatusCode.BadRequest, ErrorResponse("Некорректный запрос", "BAD_REQUEST"))
         }
+        exception<java.sql.SQLException> { call, cause ->
+            val readOnly = generateSequence<Throwable>(cause) { it.cause }.any { error ->
+                (error as? java.sql.SQLException)?.sqlState == "25006" ||
+                    error.message?.contains("read-only transaction", ignoreCase = true) == true
+            }
+            if (readOnly) {
+                // Hot standby still in recovery: the gateway/client retries once the replica promotes.
+                backendLog.info("Read-only standby rejected {} -> 503 HOME_STANDBY_READ_ONLY", call.request.path())
+                call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("Домашний узел переключается на резервный, повторите запрос", "HOME_STANDBY_READ_ONLY"))
+            } else {
+                backendLog.error("Unhandled SQL error on ${call.request.path()}", cause)
+                call.respond(HttpStatusCode.InternalServerError, ErrorResponse("Внутренняя ошибка сервера", "SERVER_ERROR"))
+            }
+        }
         exception<Throwable> { call, cause ->
             if (cause is CancellationException) throw cause
             backendLog.error("Unhandled error on ${call.request.path()}", cause)

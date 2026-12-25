@@ -586,3 +586,11 @@
 - **Проверено вживую**: повторно вызван автоматический failover (блокировка VPS2→VPS1, ~24 с), на promoted VPS2 выполнен `POST /auth/activity`; затем запущен `recover` — VPS1 снова стал primary с данными, снятыми с promoted VPS2, VPS2 снова hot standby (`pg_is_in_recovery()=t`, `sync_state=sync`), оба API здоровы, старый токен работает через gateway без заголовка standby, таймеры guard/auto-promote активны. Старые данные VPS1 сохранены в `/opt/convert-test/var/pg.pre-recover-<ts>`.
 - **Ограничение**: `recover` — плановое переключение с коротким окном недоступности (backend останавливается на время переключения), не мгновенный failback; при возврате старого primary без `recover` он остаётся зафенсенным.
 - **Проверки**: `bash -n scripts/hot-standby.sh` — PASS; end-to-end прогон failover → promote → запись → recover → проверка репликации/health/gateway — PASS.
+
+## Stage 35: устойчивость запросов и uploads в окне promotion
+
+- **Backend standby**: ошибки PostgreSQL `25006` (read-only transaction) на standby-backend теперь преобразуются в `503 HOME_STANDBY_READ_ONLY` с понятным сообщением вместо `500 SERVER_ERROR`. Это позволяет gateway и клиентам отличать «реплика ещё не promoted» от настоящей ошибки приложения.
+- **Gateway**: при недоступности primary и ответах `503` от standby (ещё в recovery) HTTP-запрос повторяется на standby до 15 секунд с интервалом 500 мс, поэтому запрос, попавший ровно в окно promotion, дожидается writable-реплики и завершается успешно, а не падает один раз.
+- **Uploads**: интервал синхронизации uploads на standby уменьшен с 10 до 2 секунд (таймер обновлён на VPS2 и в `scripts/hot-standby.sh`), чтобы новые файлы почти сразу оказывались на резервном узле.
+- **Проверено вживую**: при блокировке VPS2→VPS1 запись `POST /gateway/f73d…/auth/activity`, отправленная в окно promotion (через 16 с после обрыва), дождалась promoted-реплики и вернула `200 {"success":true}`; после чего `recover` снова вернул VPS1 в роль primary, VPS2 — в hot standby (`sync_state=sync`, uploads timer 2 с), оба API здоровы, gateway отвечает `200` без заголовка standby.
+- **Проверки**: `:backend:test`, `:backend:installDevDist` — PASS; backend задеплоен на VPS1, VPS2 main slots и standby-app, Web не менялся.

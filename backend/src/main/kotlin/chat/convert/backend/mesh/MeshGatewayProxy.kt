@@ -9,6 +9,7 @@ import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.client.request.header
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readBytes
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -24,6 +25,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.send
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -263,11 +265,32 @@ class MeshGatewayProxy(
             if (primaryUpstream != null) runCatching { primaryUpstream.readBytes() }
             val standby = failoverResolver?.resolve(record, client)
             if (standby != null) {
-                try {
-                    usedStandby = true
-                    requestUpstream(standby)
-                } catch (standbyError: Exception) {
-                    log.debug("Standby proxy for {} ({}) failed: {}", homeId, standby, standbyError.message)
+                usedStandby = true
+                // The standby may still be in recovery for a few seconds between primary fencing and
+                // its promotion. Writes then answer 503 HOME_STANDBY_READ_ONLY; wait briefly and retry
+                // so in-flight requests survive the promotion window instead of failing once.
+                val deadline = System.currentTimeMillis() + 15_000
+                var lastError: Exception? = null
+                var result: io.ktor.client.statement.HttpResponse? = null
+                while (true) {
+                    try {
+                        val attempt = requestUpstream(standby)
+                        if (attempt.status.value == 503 && System.currentTimeMillis() < deadline) {
+                            runCatching { attempt.bodyAsText() }
+                        } else {
+                            result = attempt
+                            break
+                        }
+                    } catch (standbyError: Exception) {
+                        lastError = standbyError
+                        if (System.currentTimeMillis() >= deadline) break
+                    }
+                    delay(500)
+                }
+                if (result != null) {
+                    result
+                } else {
+                    log.debug("Standby proxy for {} ({}) failed: {}", homeId, standby, lastError?.message)
                     failoverResolver.invalidate(record.serverId)
                     throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
                 }
