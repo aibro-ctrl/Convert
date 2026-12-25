@@ -45,6 +45,7 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
       const result = await roomsAPI.updateFeatures(room.id, { [key]: !features[key] });
       const next = { ...DEFAULT_ROOM_FEATURES, ...(result.room?.features || {}) };
       setFeatures(next);
+      room.features = next;
       toast.success('Настройки помощника сохранены');
     } catch (error: any) {
       toast.error(error?.message || 'Не удалось изменить опции комнаты');
@@ -63,11 +64,26 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
 
   const loadRoomData = async () => {
     try {
-      // Загружаем участников
-      const memberPromises = room.members.map((memberId: string) => usersAPI.getById(memberId));
-      const memberData = await Promise.all(memberPromises);
-      const loadedMembers = memberData.map((data) => data.user).filter(Boolean);
-      setMembers(loadedMembers);
+      // Загружаем участников: сначала используем members_info (работает и для федеративных),
+      // затем добираем профили по id, не роняя весь список из-за одного недоступного пользователя.
+      if (room.members_info && room.members_info.length > 0) {
+        setMembers(room.members_info.map((m: any) => ({
+          id: m.user_id,
+          username: m.username,
+          display_name: m.display_name,
+          avatar_url: m.avatar_url,
+          role: m.role || 'user',
+          status: m.is_online ? 'online' : 'offline',
+          created_at: new Date().toISOString(),
+          email: '',
+        })) as User[]);
+      } else {
+        const memberData = await Promise.all(
+          room.members.map((memberId: string) => usersAPI.getById(memberId).catch(() => null)),
+        );
+        const loadedMembers = memberData.map((data) => data?.user).filter(Boolean) as User[];
+        setMembers(loadedMembers);
+      }
 
       // Загружаем историю закрепленных сообщений
       const pinnedIds = room.pinned_message_ids || (room.pinned_message_id ? [room.pinned_message_id] : []);

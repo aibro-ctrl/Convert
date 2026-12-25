@@ -969,9 +969,13 @@ class AppController(
         // Public channels and polls keep compatible mode; private chats including federated use E2EE.
         if (conversation.type == "public" || type == "poll") return content
         val members = conversation.memberIds.ifEmpty { conversation.members.map { it.userId } }
-        if (members.isEmpty()) throw IllegalStateException("Не удалось определить участников чата для шифрования")
+        if (members.isEmpty()) return content
         return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
-            ?: throw IllegalStateException("Не удалось зашифровать сообщение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.")
+            ?: run {
+                // Keep the user's message if another member has not registered an E2EE device yet.
+                emitInfo("Отправлено без E2EE: у одного из участников нет зарегистрированного устройства")
+                content
+            }
     }
 
     suspend fun refreshMessages(conversationId: String, silent: Boolean = false) {
@@ -1057,11 +1061,9 @@ class AppController(
                     else -> "file"
                 }
                 val members = conv.memberIds.ifEmpty { conv.members.map { it.userId } }
-                val requireE2ee = conv.type != "public"
-                val useE2ee = requireE2ee && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
-                if (requireE2ee && !useE2ee) {
-                    emitError("Не удалось зашифровать вложение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.")
-                    return@launch
+                val useE2ee = conv.type != "public" && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
+                if (conv.type != "public" && !useE2ee) {
+                    emitInfo("Вложение отправлено без E2EE: у одного из участников нет зарегистрированного устройства")
                 }
                 val message: Message
                 if (useE2ee) {

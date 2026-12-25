@@ -30,7 +30,16 @@ export function BotRoomPanel({ room }: { room: Room }) {
 
   if (!features || room.type === 'dm' || room.is_favorites) return null;
   const nothing = !features.games && !features.horoscope && !features.secretSanta && !features.pets && !features.captcha && !features.birthdays;
-  if (nothing) return null;
+  if (nothing) {
+    return (
+      <div className="cv-info__section">
+        <div className="cv-info__section-title">Помощник комнаты</div>
+        <p style={{ fontSize: 13, opacity: .8, margin: 0 }}>
+          Все функции помощника сейчас выключены. Создатель комнаты или назначенный помощник может включить их в разделе «Управление чатом».
+        </p>
+      </div>
+    );
+  }
 
   const run = async (fn: () => Promise<any>, ok?: string) => {
     setBusy(true); setResult(null);

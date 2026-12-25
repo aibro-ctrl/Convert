@@ -788,7 +788,7 @@ private suspend fun ApplicationCall.serveWebFile(app: ConvertApp, relative: Stri
     var bytes = java.nio.file.Files.readAllBytes(target)
     val isIndex = target.fileName.toString() == "index.html"
     if (isIndex) {
-        response.header(HttpHeaders.CacheControl, "no-cache")
+        response.header(HttpHeaders.CacheControl, "no-store, max-age=0")
         response.header(
             "Content-Security-Policy",
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +

@@ -346,9 +346,12 @@ export function RoomList({ onSelectRoom }: RoomListProps) {
           </div>
         ) : (
           filteredRooms.map((room) => {
-            const canManage = 
+            const myRoomRole = user
+              ? (room.member_roles?.[user.id] || room.members_info?.find((m: any) => m.user_id === user.id)?.role)
+              : undefined;
+            const canManage =
               (room.type === 'public' && user && ['admin', 'moderator'].includes(user.role)) ||
-              (room.type === 'private' && room.created_by === user?.id);
+              (room.type === 'private' && (room.created_by === user?.id || ['owner', 'admin', 'moderator'].includes(myRoomRole || '')));
             
             // Отладочная информация для меншенов (удалено для продакшена)
 

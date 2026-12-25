@@ -15,6 +15,7 @@ import { findUnreadBoundary } from '../../utils/chatUnread';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
+import { BotRoomPanel } from './BotRoomPanel';
 import { ForwardMessagesDialog } from './ForwardMessagesDialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -22,7 +23,7 @@ import { Badge } from '../ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { toast } from '../ui/sonner';
-import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video } from '../ui/icons';
+import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video, Star } from '../ui/icons';
 import { IconInfo } from '../ui/cv-icons';
 import { CvAvatar, CvMenu, formatDayLabel, formatLastSeen } from '../Shell/ui';
 
@@ -83,6 +84,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const [showMembersModal, setShowMembersModal] = useState(false);
   const [roomMembers, setRoomMembers] = useState<User[]>([]);
   const [showRoomManagement, setShowRoomManagement] = useState(false);
+  const [showBotPanel, setShowBotPanel] = useState(false);
   const [showRoomOptions, setShowRoomOptions] = useState(false);
   const [showScrollButton, setShowScrollButton] = useState(false);
   const [unreadMentions, setUnreadMentions] = useState(0);
@@ -176,6 +178,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       if (convId && convId !== room.id) return;
       if (data.type === 'message.created' || data.type === 'message.updated' || data.type === 'message.deleted' || data.type === 'message.reaction' || data.type === 'conversation.updated') {
         void loadMessages();
+        if (data.type === 'conversation.updated' || data.type === 'message.created') void updateUnreadCounts();
       }
       if (data.type === 'typing') {
         const payload = data.payload || {};
@@ -502,7 +505,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       // Если редактируем сообщение
       if (editingMessageId) {
         // Шифруем отредактированное сообщение
-        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
+        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, false, () => toast.info('Отправлено без E2EE: у одного из участников нет зарегистрированного устройства'));
         await messagesAPI.edit(editingMessageId, encryptedContent);
         setEditingMessage(null);
         // Обновляем сообщения после редактирования
@@ -535,7 +538,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         encryptedContent = content;
       } else {
         // Шифруем сообщение перед отправкой в базу
-        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type);
+        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, false, () => toast.info('Сообщение отправлено без E2EE: у одного из участников нет зарегистрированного устройства'));
         console.log('SessionCrypto: Message encrypted for database');
       }
       
@@ -835,6 +838,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   // В Азкабане забаненные могут писать, но мут действует
   const canSend = (isAzkaban ? !isMuted : (!isMuted && !isBanned)) && !captchaChallenge;
   const canLeaveRoom = !(isAzkaban && isBanned); // Нельзя покинуть Азкабан, если забанен
+  const myRoomRole = currentRoom.member_roles?.[user?.id || ''] || currentRoom.members_info?.find((m: any) => m.user_id === user?.id)?.role;
+  const canManageRoom = (canModerate || isCreator || myRoomRole === 'owner' || myRoomRole === 'admin' || myRoomRole === 'moderator') && !isAzkaban;
+  const roomHelperVisible = currentRoom.type !== 'dm' && !currentRoom.is_favorites;
 
   // Показываем компонент управления комнатой, если он открыт
   if (showRoomManagement) {
@@ -982,6 +988,28 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               <UserPlus className="w-4 h-4" />
             </button>
           )}
+          {roomHelperVisible && (
+            <button
+              type="button"
+              className={`cv-header-btn ${showBotPanel ? 'is-active' : ''}`}
+              title="Помощник комнаты"
+              aria-label="Помощник комнаты"
+              onClick={() => setShowBotPanel(true)}
+            >
+              <Star className="w-4 h-4" />
+            </button>
+          )}
+          {canManageRoom && (
+            <button
+              type="button"
+              className="cv-header-btn"
+              title="Управление чатом"
+              aria-label="Управление чатом"
+              onClick={() => setShowRoomManagement(true)}
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             className="cv-header-btn"
@@ -1034,7 +1062,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                     ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'none' ? [{ label: 'Добавить в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.sendRequest() }] : []),
                     ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'incoming' ? [{ label: 'Принять заявку в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.acceptRequest() }] : []),
                     ...(onOpenFriends ? [{ label: 'Друзья и контакты', icon: <MessageCircle className="w-4 h-4" />, onClick: onOpenFriends }] : []),
-                    ...((canModerate || isCreator) && !isAzkaban ? [{ label: 'Управление чатом', icon: <Settings className="w-4 h-4" />, onClick: () => setShowRoomManagement(true) }] : []),
+                    ...(roomHelperVisible ? [{ label: 'Помощник комнаты', icon: <Star className="w-4 h-4" />, onClick: () => setShowBotPanel(true) }] : []),
+                    ...(canManageRoom ? [{ label: 'Управление чатом', icon: <Settings className="w-4 h-4" />, onClick: () => setShowRoomManagement(true) }] : []),
                     ...(onToggleInfo ? [{ label: infoOpen ? 'Скрыть информацию' : 'Информация о чате', icon: <IconInfo className="w-4 h-4" />, onClick: () => onToggleInfo() }] : []),
                     ...(canLeaveRoom ? [{ label: room.type === 'dm' ? 'Удалить чат из списка' : 'Покинуть чат', icon: <LogOut className="w-4 h-4" />, danger: true, separatorBefore: true, onClick: handleLeaveRoom }] : []),
                   ]}
@@ -1362,7 +1391,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               onCancelReply={() => setReplyingTo(null)}
               disabled={!canSend}
               roomId={room.id}
-              allowPlaintext={false}
+              allowPlaintext={true}
               editingMessage={editingMessage}
               onCancelEdit={() => setEditingMessage(null)}
               onTyping={notifyTyping}
@@ -1380,6 +1409,15 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         canModerate={canModerate || false}
         onUserClick={handleUserClick}
       />
+
+      <Dialog open={showBotPanel} onOpenChange={setShowBotPanel}>
+        <DialogContent className="max-w-lg max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Помощник комнаты</DialogTitle>
+          </DialogHeader>
+          <BotRoomPanel room={currentRoom} />
+        </DialogContent>
+      </Dialog>
 
       {/* Диалог пересылки сообщений */}
       {forwardingMessages.length > 0 && (

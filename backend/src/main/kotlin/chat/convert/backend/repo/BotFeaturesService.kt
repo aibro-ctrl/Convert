@@ -113,8 +113,22 @@ class BotFeaturesService(
 
     private fun zodiacFor(birthday: String): String? {
         val parts = birthday.split('.'); val d = parts.getOrNull(0)?.toIntOrNull() ?: return null; val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+        if (m !in 1..12 || d !in 1..31) return null
         val value = m * 100 + d
-        return zodiac.lastOrNull { value >= it.second.first * 100 + it.second.second }?.first ?: "Козерог"
+        return when {
+            value >= 1222 || value <= 119 -> "Козерог"
+            value <= 218 -> "Водолей"
+            value <= 320 -> "Рыбы"
+            value <= 419 -> "Овен"
+            value <= 520 -> "Телец"
+            value <= 620 -> "Близнецы"
+            value <= 722 -> "Рак"
+            value <= 822 -> "Лев"
+            value <= 922 -> "Дева"
+            value <= 1022 -> "Весы"
+            value <= 1121 -> "Скорпион"
+            else -> "Стрелец"
+        }
     }
 
     // ---- horoscope ----

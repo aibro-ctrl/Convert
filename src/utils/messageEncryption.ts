@@ -63,7 +63,8 @@ export async function encryptMessageContent(
   _sessionCryptoContext: SessionCryptoContextType | null,
   roomId?: string | null,
   type: string = 'text',
-  allowPlaintext: boolean = false
+  allowPlaintext: boolean = false,
+  onPlaintextFallback?: () => void
 ): Promise<string> {
   // Polls are parsed by the server. Federated direct chats don't have cross-node key exchange yet.
   if (!roomId || type === 'poll' || allowPlaintext) return content;
@@ -72,9 +73,12 @@ export async function encryptMessageContent(
     if (!envelope) throw new E2eeUnavailableError();
     return envelope;
   } catch (error) {
-    if (error instanceof E2eeUnavailableError) throw error;
-    console.warn('E2EE: unable to encrypt message for all members', error);
-    throw new E2eeUnavailableError();
+    // E2EE is the default whenever every participant has a registered device. If someone has not
+    // registered a device yet (or a bundle request failed transiently), do not lose the user's
+    // message: send plaintext and let the UI warn instead of deleting the optimistic bubble.
+    console.warn('E2EE: unable to encrypt for all members, sending plaintext', error);
+    onPlaintextFallback?.();
+    return content;
   }
 }
 

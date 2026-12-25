@@ -5,7 +5,7 @@ import { changeKeyBackupPassword, unlockKeyHistory } from '../../utils/e2ee';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme, themes, backdrops } from '../../contexts/ThemeContext';
 import { useUiPreferences, UiPreferences } from '../../contexts/UiPreferencesContext';
-import { adminAPI, authAPI, roomsAPI, usersAPI } from '../../utils/api';
+import { adminAPI, authAPI, roomsAPI, usersAPI, botAPI } from '../../utils/api';
 import { useConnection } from '../../contexts/ConnectionContext';
 import { toast } from '../ui/sonner';
 import { CvAvatar, CvSegmented, CvSwitch } from './ui';
@@ -197,6 +197,14 @@ function ProfileSection() {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [appearanceSaving, setAppearanceSaving] = useState(false);
+  const [birthday, setBirthday] = useState('');
+  const [birthdayGreetings, setBirthdayGreetings] = useState(true);
+  const [horoscopeText, setHoroscopeText] = useState('');
+  const [zodiac, setZodiac] = useState<string | null>(null);
+  const [pet, setPet] = useState<any>(null);
+  const [petName, setPetName] = useState('');
+  const [petSpecies, setPetSpecies] = useState('cat');
+  const [petBusy, setPetBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const appearance = parseProfileAppearance(user?.settings || {});
   const nicknameColor = appearance.nicknameColor;
@@ -222,6 +230,53 @@ function ProfileSection() {
     setDisplayName(user?.display_name || '');
     setStatusText(user?.status_text || '');
   }, [user?.id, user?.display_name, user?.status_text]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
+    botAPI.profile().then(async (p: any) => {
+      if (cancelled) return;
+      setBirthday(p?.birthday || '');
+      setBirthdayGreetings(p?.birthdayGreetings !== false);
+      setZodiac(p?.zodiac || null);
+      try {
+        const h = await botAPI.horoscope(p?.zodiac || undefined);
+        if (!cancelled) setHoroscopeText(h?.text || '');
+      } catch { /* ignore */ }
+      try {
+        const petData = await botAPI.pet();
+        if (!cancelled) setPet(petData?.name ? petData : null);
+      } catch { /* ignore */ }
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [user?.id]);
+
+  const saveBirthday = async (patch: { birthday?: string; birthdayGreetings?: boolean }) => {
+    try {
+      const updated = await botAPI.updateProfile(patch);
+      setBirthday(updated?.birthday || '');
+      setBirthdayGreetings(updated?.birthdayGreetings !== false);
+      setZodiac(updated?.zodiac || null);
+      try { setHoroscopeText((await botAPI.horoscope(updated?.zodiac || undefined))?.text || ''); } catch { /* ignore */ }
+      toast.success('Данные дня рождения сохранены');
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось сохранить день рождения');
+    }
+  };
+
+  const petAction = async (action: string, species?: string, name?: string) => {
+    setPetBusy(true);
+    try {
+      const res = action === 'adopt' ? await botAPI.adoptPet(species || 'cat', name || '') : await botAPI.petAction(action);
+      setPet(res?.name ? res : null);
+      if (action === 'adopt') setPetName('');
+      toast.success(res?.message || (action === 'adopt' ? 'Питомец заведён!' : 'Готово'));
+    } catch (err: any) {
+      toast.error(err?.message || 'Не удалось выполнить действие');
+    } finally {
+      setPetBusy(false);
+    }
+  };
 
   const save = async () => {
     if (!displayName.trim()) { toast.error('Имя не может быть пустым'); return; }
@@ -324,6 +379,70 @@ function ProfileSection() {
               })}
             </div>
           </div>
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">День рождения и помощник Конверта</div>
+        <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="cv-field">
+            <label className="cv-field__label" htmlFor="st-birthday">День рождения</label>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                id="st-birthday"
+                className="cv-input"
+                value={birthday}
+                maxLength={5}
+                placeholder="ДД.ММ"
+                onChange={(e) => setBirthday(e.target.value.replace(/[^0-9.]/g, '').slice(0, 5))}
+              />
+              <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" onClick={() => void saveBirthday({ birthday })}>
+                Сохранить
+              </button>
+            </div>
+            <span className="cv-field__hint">Используется для поздравлений и ежедневного гороскопа. Формат: ДД.ММ.</span>
+          </div>
+          <Row title="Поздравлять с днём рождения" desc="Показывать поздравление в групповых чатах, где включены дни рождения">
+            <CvSwitch checked={birthdayGreetings} label="Поздравлять с днём рождения" onChange={(next) => void saveBirthday({ birthdayGreetings: next })} />
+          </Row>
+          <div className="cv-row">
+            <div className="cv-row__main">
+              <div className="cv-row__title">Гороскоп{zodiac ? ` · ${zodiac}` : ''}</div>
+              <div className="cv-row__desc">{horoscopeText || 'Укажите день рождения, чтобы увидеть гороскоп.'}</div>
+            </div>
+          </div>
+          <div className="cv-row" style={{ alignItems: 'flex-start' }}>
+            <div className="cv-row__main">
+              <div className="cv-row__title">Тамагочи</div>
+              <div className="cv-row__desc">
+                {pet?.name ? `${pet.name} · уровень ${pet.level} · настроение: ${pet.mood} · 🍖 ${pet.hunger}% · 🎾 ${pet.happiness}% · ⚡ ${pet.energy}% · ❤️ ${pet.health}%` : 'Заведите питомца — он появится в вашем профиле.'}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                {pet?.name ? (
+                  [['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']].map(([action, label]) => (
+                    <button key={action} type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={petBusy} onClick={() => void petAction(action)}>{label}</button>
+                  ))
+                ) : (
+                  <>
+                    <select className="cv-input" style={{ maxWidth: 150 }} value={petSpecies} onChange={(e) => setPetSpecies(e.target.value)} aria-label="Вид питомца">
+                      <option value="cat">Котик</option>
+                      <option value="dog">Собачка</option>
+                      <option value="fox">Лисёнок</option>
+                      <option value="panda">Панда</option>
+                      <option value="dragon">Дракончик</option>
+                    </select>
+                    <input className="cv-input" style={{ maxWidth: 180 }} value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" />
+                    <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={petBusy} onClick={() => void petAction('adopt', petSpecies, petName)}>Завести питомца</button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="cv-card">
+        <div className="cv-card__header">Достижения</div>
+        <div className="cv-card__pad">
+          <AchievementsPanel userId={user?.id || ''} />
         </div>
       </div>
       <div className="cv-card">

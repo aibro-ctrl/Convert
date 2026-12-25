@@ -727,6 +727,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                   <div><span>Имя</span><strong>{displayName}</strong></div>
                   <div><span>Логин</span><strong>@{viewedUser.username}</strong></div>
                   <div><span>Статус</span><strong>{lastSeenLabel}</strong></div>
+                  {(viewedUser as any).settings?.birthday && <div><span>День рождения</span><strong>{(viewedUser as any).settings.birthday}</strong></div>}
                   {canShowEmail && viewedUser.email && <div><span>Email</span><strong>{viewedUser.email}</strong></div>}
                   {viewedUser.address && <div><span>Адрес</span><strong>{viewedUser.address}</strong></div>}
                   {((viewedUser as any).gender || (viewedUser as any).age || (viewedUser as any).interests) && (
@@ -741,6 +742,9 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
               <div className="cv-profile-card">
                 <div className="cv-profile-card__title">Достижения</div>
+                <div className="cv-profile-empty" style={{ marginBottom: 8 }}>
+                  Открыто {Math.min(ACHIEVEMENTS.length, Object.values(achievementData?.achievements || {}).filter((a: any) => a?.isUnlocked).length)} из {ACHIEVEMENTS.length}
+                </div>
                 {latestAchievements.length > 0 ? (
                   <>
                     <div className="cv-profile-achievements">
@@ -754,7 +758,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                     <button type="button" className="cv-profile-link" onClick={() => setShowAllAchievements(true)}>Все достижения</button>
                   </>
                 ) : (
-                  <div className="cv-profile-empty">Достижений пока нет</div>
+                  <button type="button" className="cv-profile-link" onClick={() => setShowAllAchievements(true)}>Посмотреть все достижения</button>
                 )}
               </div>
             </div>
@@ -1287,7 +1291,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
           </TabsTrigger>
           <TabsTrigger value="achievements">
             <Star className="w-4 h-4 mr-2" />
-            Ачивки
+            Достижения
           </TabsTrigger>
           <TabsTrigger value="settings">
             <Settings className="w-4 h-4 mr-2" />
@@ -1366,30 +1370,79 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                     {getRoleIcon(user.role)}
                     {getRoleLabel(user.role)}
                   </Badge>
-                  
-                  {/* Последние 5 достижений */}
-                  {getLatestAchievements().length > 0 && (
-                    <div className="mt-3">
-                      <div 
-                        className="flex items-center justify-center gap-2 cursor-pointer hover:opacity-80 transition-opacity"
+
+                  <div className="w-full max-w-sm mt-2 rounded-lg border p-3 space-y-2 text-left">
+                    <Label htmlFor="birthday-input-top">День рождения</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="birthday-input-top"
+                        value={birthdayInput}
+                        onChange={(e) => setBirthdayInput(e.target.value)}
+                        placeholder="ДД.ММ"
+                        maxLength={5}
+                      />
+                      <Button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const updated = await botAPI.updateProfile({ birthday: birthdayInput });
+                            setBotProfile(updated);
+                            setHoroscope(await botAPI.horoscope(updated?.zodiac || undefined));
+                            toast.success(updated?.birthday ? 'День рождения сохранён' : 'День рождения очищен');
+                          } catch (e: any) {
+                            toast.error(e?.message || 'Не удалось сохранить дату');
+                          }
+                        }}
+                      >
+                        Сохранить
+                      </Button>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={botProfile?.birthdayGreetings !== false}
+                        onChange={async (e) => {
+                          const next = e.target.checked;
+                          setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: next }));
+                          try {
+                            setBotProfile(await botAPI.updateProfile({ birthdayGreetings: next }));
+                          } catch (err: any) {
+                            setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: !next }));
+                            toast.error(err?.message || 'Не удалось сохранить настройку');
+                          }
+                        }}
+                      />
+                      Поздравлять в групповых чатах
+                    </label>
+                  </div>
+
+                  <div className="mt-2 w-full">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-sm font-medium">Достижения</span>
+                      <span className="text-xs text-muted-foreground">
+                        {Math.min(ACHIEVEMENTS.length, Object.values(achievementData?.achievements || {}).filter((a: any) => a?.isUnlocked).length)} из {ACHIEVEMENTS.length}
+                      </span>
+                    </div>
+                    {getLatestAchievements().length > 0 ? (
+                      <button
+                        type="button"
+                        className="flex flex-wrap items-center justify-center gap-2 hover:opacity-80 transition-opacity mx-auto"
                         onClick={() => setShowAllAchievements(true)}
                         title="Нажмите, чтобы увидеть все достижения"
                       >
                         {getLatestAchievements().map((achievement: any) => (
-                          <div 
-                            key={achievement.id}
-                            className="text-2xl"
-                            title={achievement.name}
-                          >
+                          <span key={achievement.id} className="text-2xl" title={achievement.name}>
                             {achievement.icon}
-                          </div>
+                          </span>
                         ))}
-                      </div>
-                      <p className="text-xs text-muted-foreground mt-1">
-                        Все достижения
-                      </p>
-                    </div>
-                  )}
+                      </button>
+                    ) : (
+                      <p className="text-xs text-muted-foreground text-center">Пока нет открытых достижений</p>
+                    )}
+                    <button type="button" className="cv-profile-link mx-auto block mt-1" onClick={() => setShowAllAchievements(true)}>
+                      Все достижения
+                    </button>
+                  </div>
                 </div>
               </CardHeader>
             </Card>
@@ -1401,53 +1454,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                 <CardDescription>Дни рождения, гороскоп и тамагочи — без команд, прямо в профиле</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="birthday-input">День рождения</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="birthday-input"
-                      value={birthdayInput}
-                      onChange={(e) => setBirthdayInput(e.target.value)}
-                      placeholder="ДД.ММ"
-                      maxLength={5}
-                    />
-                    <Button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const updated = await botAPI.updateProfile({ birthday: birthdayInput });
-                          setBotProfile(updated);
-                          const h = await botAPI.horoscope(updated?.zodiac || undefined);
-                          setHoroscope(h);
-                          toast.success(updated?.birthday ? 'День рождения сохранён' : 'День рождения очищен');
-                        } catch (e: any) {
-                          toast.error(e?.message || 'Не удалось сохранить дату');
-                        }
-                      }}
-                    >
-                      Сохранить
-                    </Button>
-                  </div>
-                  <label className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={botProfile?.birthdayGreetings !== false}
-                      onChange={async (e) => {
-                        const next = e.target.checked;
-                        setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: next }));
-                        try {
-                          const updated = await botAPI.updateProfile({ birthdayGreetings: next });
-                          setBotProfile(updated);
-                        } catch (err: any) {
-                          setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: !next }));
-                          toast.error(err?.message || 'Не удалось сохранить настройку');
-                        }
-                      }}
-                    />
-                    Поздравлять с днём рождения в групповых чатах
-                  </label>
-                </div>
-
                 <div className="rounded-lg border p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <p className="font-medium">Гороскоп{horoscope?.sign ? ` · ${horoscope.sign}` : ''}</p>

@@ -571,7 +571,8 @@ export async function encryptForMembers(memberIds: string[], payload: E2eePayloa
   const plaintext = enc.encode(JSON.stringify(payload));
   const bundles: PrekeyBundle[] = [];
   for (const memberId of members) {
-    const list = await fetchBundles(memberId);
+    let list: PrekeyBundle[] = [];
+    try { list = await fetchBundles(memberId); } catch { list = []; }
     if (memberId !== senderUserId && list.length === 0) return null;
     bundles.push(...list);
   }
@@ -675,20 +676,15 @@ export async function canEncryptConversation(memberIds: string[]): Promise<boole
  */
 export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null, allowPlaintext: boolean = false): Promise<{ url: string; encrypted: boolean }> {
   const { storageAPI } = await import('./api');
-  if (memberIds && memberIds.length > 0) {
-    if (!(await canEncryptConversation(memberIds))) {
-      if (!allowPlaintext) throw new Error('Не удалось зашифровать вложение: у всех участников чата должно быть зарегистрировано E2EE-устройство. Отправка без шифрования запрещена.');
-    } else {
-      const plain = new Uint8Array(await file.arrayBuffer());
-      const encResult = await encryptAttachmentBytes(plain);
-      const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
-      const uploaded = await storageAPI.uploadFile(encryptedFile);
-      const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
-      return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
-    }
-  } else if (!allowPlaintext) {
-    throw new Error('Не удалось определить участников чата для шифрования вложения.');
+  if (memberIds && memberIds.length > 0 && await canEncryptConversation(memberIds)) {
+    const plain = new Uint8Array(await file.arrayBuffer());
+    const encResult = await encryptAttachmentBytes(plain);
+    const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
+    const uploaded = await storageAPI.uploadFile(encryptedFile);
+    const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
+    return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
   }
+  if (!allowPlaintext) console.warn('E2EE: attachment uploaded without encryption — not all members have registered devices');
   const uploaded = await storageAPI.uploadFile(file);
   return { url: uploaded.url, encrypted: false };
 }
