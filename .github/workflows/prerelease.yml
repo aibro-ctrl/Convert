@@ -26,22 +26,48 @@ jobs:
           distribution: temurin
           java-version: 21
       - name: Prepare Android SDK
+        shell: bash
         run: |
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          set -e
+          echo "Initial ANDROID_HOME=$ANDROID_HOME ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          SDK=""
+          for candidate in "$ANDROID_SDK_ROOT" "$ANDROID_HOME" /usr/local/lib/android/sdk /opt/android-sdk /usr/lib/android-sdk; do
+            if [ -n "$candidate" ] && [ -d "$candidate" ]; then SDK="$candidate"; break; fi
+          done
+          SDK="${SDK:-/usr/local/lib/android/sdk}"
+          mkdir -p "$SDK"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK" -path '*/cmdline-tools/*/bin/sdkmanager' -type f 2>/dev/null | head -1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Downloading Android command-line tools"
+            curl -fsSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
+            rm -rf "$SDK/cmdline-tools/latest"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "Using SDK=$SDK SDKMANAGER=$SDKMANAGER"
           echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ]; then SDKMANAGER="$(find "$SDK" -name sdkmanager -type f 2>/dev/null | head -1)"; fi
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" >/dev/null
-          fi
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;35.0.0"
+          ls -la "$SDK/platforms" "$SDK/build-tools"
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
       - name: Build test APK
+        shell: bash
         env:
           CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
-        run: ./gradlew :composeApp:assembleDebug --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew :composeApp:assembleDebug --console=plain 2>&1 | tee /tmp/android-build.log
+      - name: Show Android build errors
+        if: failure()
+        shell: bash
+        run: grep -E "^e:|FAILURE|What went wrong|SDK|error:|Could not" /tmp/android-build.log | tail -80 | while IFS= read -r line; do echo "::error::$line"; done || true
       - name: Collect APK
         run: |
           mkdir -p dist-android
