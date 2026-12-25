@@ -63,6 +63,35 @@ export function getRealtimeWsUrl(): string | null {
   return `${base}/ws`;
 }
 
+type MeshFailureHandler = () => Promise<boolean> | boolean;
+let meshFailureHandler: MeshFailureHandler | null = null;
+let meshFailureInFlight: Promise<boolean> | null = null;
+let lastMeshFailureAt = 0;
+
+/** Registers the mesh runtime callback used to reroute API traffic after a home/gateway loss. */
+export function setMeshFailureHandler(handler: MeshFailureHandler | null): void {
+  meshFailureHandler = handler;
+  lastMeshFailureAt = 0;
+}
+
+/** Runs one throttled failover attempt; concurrent callers share it. True when traffic was rerouted. */
+export async function requestMeshFailover(): Promise<boolean> {
+  if (!meshFailureHandler) return false;
+  if (meshFailureInFlight) return meshFailureInFlight;
+  const now = Date.now();
+  if (now - lastMeshFailureAt < 1_500) return false;
+  lastMeshFailureAt = now;
+  const attempt = Promise.resolve()
+    .then(() => meshFailureHandler!())
+    .then((value) => Boolean(value))
+    .catch(() => false)
+    .finally(() => {
+      if (meshFailureInFlight === attempt) meshFailureInFlight = null;
+    });
+  meshFailureInFlight = attempt;
+  return attempt;
+}
+
 function rememberHomeServer(homeServerId: unknown): void {
   if (typeof homeServerId === 'string' && homeServerId.trim()) authStorage.set('home_server_id', homeServerId.trim());
 }
@@ -554,7 +583,7 @@ export async function request(path: string, options: RequestInit = {}, retryOn40
     ...((options.headers as Record<string, string>) || {}),
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  let response: Response;
+  let response!: Response;
   const doFetch = async () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 45000);
@@ -562,6 +591,18 @@ export async function request(path: string, options: RequestInit = {}, retryOn40
       return await fetch(`${apiBase()}${path}`, { ...options, headers, signal: controller.signal });
     } finally {
       clearTimeout(timeout);
+    }
+  };
+  let failoverTried = false;
+  const retryAfterFailover = async (): Promise<Response | null> => {
+    if (failoverTried) return null;
+    failoverTried = true;
+    const switched = await requestMeshFailover();
+    if (!switched) return null;
+    try {
+      return await doFetch();
+    } catch {
+      return null;
     }
   };
   try {
@@ -572,8 +613,16 @@ export async function request(path: string, options: RequestInit = {}, retryOn40
       clearStaleGatewayHome();
       response = await doFetch();
     }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      // The selected gateway could not reach the home node (for example during promotion):
+      // reroute through another verified gateway and repeat the same request once.
+      const retried = await retryAfterFailover();
+      if (retried) response = retried;
+    }
   } catch (error) {
-    throw networkError(error);
+    const retried = await retryAfterFailover();
+    if (retried) response = retried;
+    else throw networkError(error);
   }
 
   if (response.status === 401 && retryOn401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/register') && !path.startsWith('/auth/refresh')) {

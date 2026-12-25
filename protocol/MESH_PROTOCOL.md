@@ -423,8 +423,12 @@ A home node can have a hot standby replica that serves the exact same node ident
   connection fails (or HTTP answers `502/503/504`, for example from a fenced home proxy), the
   gateway probes the configured standby `/api/v1/mesh/node`, requires an exact `serverId` +
   `fingerprint` + `publicKey` + valid self-signature match, and retries the request/WebSocket
-  against the standby. Responses carry `X-Convert-Home-Standby: 1`. On the Web client historical
-  home-node `/api/v1/media/...` URLs are relayed through the active gateway after failover.
+  against the standby. Responses carry `X-Convert-Home-Standby: 1`.
+- Web and Compose clients detect transport failures / `502-504` and dropped realtime sockets,
+  reroute through the next verified gateway, and retry the failed request once. Historical
+  home-node `/api/v1/media/...` URLs are rewritten to `/api/v1/gateway/<homeId>/media/...` on the
+  active gateway (Web and Kotlin platforms), so old avatars, images, audio and attachments keep
+  loading from the standby.
 - Federation outbox delivery uses the same verified fallback for the destination home server, so
   cross-node envelopes keep flowing while the primary is unreachable.
 - Automatic two-node failover (`scripts/hot-standby.sh setup|arm ...`) uses synchronous

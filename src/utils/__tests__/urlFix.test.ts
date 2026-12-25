@@ -30,12 +30,12 @@ describe('rewriteMediaThroughGateway', () => {
 
   it('relays historical home-node media through the active gateway', () => {
     expect(rewriteMediaThroughGateway('https://153.76.208.62:18443/api/v1/media/convert-media/a.jpg?expires=1&signature=x', context))
-      .toBe('https://46.8.103.46:28443/api/v1/gateway/home-1/api/v1/media/convert-media/a.jpg?expires=1&signature=x');
+      .toBe('https://46.8.103.46:28443/api/v1/gateway/home-1/media/convert-media/a.jpg?expires=1&signature=x');
   });
 
   it('keeps already-gateway-prefixed and unrelated media URLs unchanged', () => {
-    expect(rewriteMediaThroughGateway('https://46.8.103.46:28443/api/v1/gateway/home-1/api/v1/media/convert-media/a.jpg', context))
-      .toBe('https://46.8.103.46:28443/api/v1/gateway/home-1/api/v1/media/convert-media/a.jpg');
+    expect(rewriteMediaThroughGateway('https://46.8.103.46:28443/api/v1/gateway/home-1/media/convert-media/a.jpg', context))
+      .toBe('https://46.8.103.46:28443/api/v1/gateway/home-1/media/convert-media/a.jpg');
     expect(rewriteMediaThroughGateway('https://cdn.example/avatars/a.jpg', context))
       .toBe('https://cdn.example/avatars/a.jpg');
     expect(rewriteMediaThroughGateway('https://153.76.208.62:18443/api/v1/media/a.jpg', null))

@@ -61,10 +61,12 @@ export function rewriteMediaThroughGateway(url: string, context: MediaGatewayCon
     const matchesHome = homeOrigin != null && parsed.hostname === homeOrigin.hostname;
     const matchesGateway = parsed.hostname === gatewayOrigin.hostname && parsed.port === gatewayOrigin.port;
     if (!matchesHome && !matchesGateway) return url;
-    if (parsed.origin === gatewayOrigin.origin && parsed.pathname.startsWith(`/api/v1/gateway/${encodeURIComponent(context.homeId)}/`)) return url;
     if (parsed.origin === gatewayOrigin.origin && homeOrigin != null && parsed.hostname === homeOrigin.hostname) return url;
     const base = context.apiOrigin.replace(/\/+$/, '');
-    return `${base}/api/v1/gateway/${encodeURIComponent(context.homeId)}${parsed.pathname}${parsed.search}`;
+    // The gateway route is /api/v1/gateway/<homeId>/<path-after-/api/v1>, so /api/v1/media/...
+    // becomes /api/v1/gateway/<homeId>/media/... on the selected node.
+    const suffix = parsed.pathname.replace(/^\/api\/v1(?=\/)/, '');
+    return `${base}/api/v1/gateway/${encodeURIComponent(context.homeId)}${suffix}${parsed.search}`;
   } catch {
     return url;
   }

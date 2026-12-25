@@ -236,6 +236,13 @@ class AppController(
     private var activeCallId: String? = null
 
     init {
+        api.onNetworkFailure = {
+            val before = meshManager.currentRecord?.serverId
+            val result = runCatching { connectMeshInternal(true) }.getOrNull()
+            val after = meshManager.currentRecord?.serverId
+            result?.connected == true && after != null && after != before
+        }
+        chat.convert.shared.network.MediaUrlResolver.install { api.resolveMediaUrl(it) }
         scope.launch {
             realtime.events.collect { handleRealtimeEvent(it) }
         }
@@ -401,6 +408,10 @@ class AppController(
             // Regional gateway mode: the selected node relays API calls to the account's home server.
             // When the selected node IS the home server, calls go directly to its own /api/v1.
             api.updateBaseUrl(record.baseUrl)
+            val homeEntry = api.homeServerId?.let { homeId ->
+                meshManager.verifiedEntries().firstOrNull { it.record.serverId == homeId }?.record
+            }
+            api.updateHomeBaseUrl(homeEntry?.baseUrl ?: record.baseUrl.takeIf { api.homeServerId == record.serverId })
             api.setGatewayHomeId(api.homeServerId?.takeIf { it != record.serverId })
             _serverUrl.value = record.baseUrl
             if ((baseChanged || gatewayChanged) && _auth.value is AuthState.LoggedIn) {

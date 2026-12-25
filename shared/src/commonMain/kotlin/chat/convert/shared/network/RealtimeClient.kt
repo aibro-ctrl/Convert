@@ -96,6 +96,13 @@ class RealtimeClient(private val http: HttpClient, private val api: ConvertApi) 
                 }
                 _connected.value = false
                 attempt++
+                if (attempt == 1) {
+                    val switched = runCatching { api.onNetworkFailure?.invoke() ?: false }.getOrDefault(false)
+                    if (switched) {
+                        attempt = 0
+                        continue
+                    }
+                }
                 val delayMs = when {
                     attempt <= 1 -> 1_000L
                     attempt <= 3 -> 3_000L

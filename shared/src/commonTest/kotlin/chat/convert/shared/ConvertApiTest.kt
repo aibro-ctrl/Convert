@@ -158,6 +158,48 @@ class ConvertApiTest {
     }
 
     @Test
+    fun networkFailureTriggersGatewayRerouteAndRetriesOnce() = runTest {
+        var calls = 0
+        var failovers = 0
+        val engine = MockEngine { request ->
+            calls++
+            if (calls == 1) throw java.io.IOException("connection refused")
+            respond(
+                """{"conversations":[{"id":"c1","type":"group","name":"Team","memberIds":["u1"],"unreadCount":0,"isMuted":false,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]}""",
+                HttpStatusCode.OK, jsonHeaders(),
+            )
+        }
+        val store = InMemorySessionStore(chat.convert.shared.storage.StoredSession(baseUrl = "https://home.example", accessToken = "jwt", userId = "u1"))
+        val api = ConvertApi(HttpClient(engine) { install(ContentNegotiation) { json(convertJson) }; expectSuccess = false }, "https://home.example", store)
+        api.restoreSession()
+        api.updateBaseUrl("https://gateway2.example")
+        api.setGatewayHomeId("home-1")
+        api.onNetworkFailure = {
+            failovers++
+            true
+        }
+        val conversations = api.conversations()
+        assertEquals(1, failovers)
+        assertEquals(2, calls)
+        assertEquals("Team", conversations.single().name)
+    }
+
+    @Test
+    fun historicalMediaUrlsAreRelayedThroughCurrentGateway() {
+        val api = ConvertApi(HttpClient(MockEngine { respond("{}") }), "https://gateway2.example", InMemorySessionStore())
+        api.updateHomeBaseUrl("https://home.example")
+        assertEquals(
+            "https://home.example/api/v1/media/convert-media/a.jpg?signature=x",
+            api.resolveMediaUrl("https://home.example/api/v1/media/convert-media/a.jpg?signature=x"),
+        )
+        api.setGatewayHomeId("home-1")
+        assertEquals(
+            "https://gateway2.example/api/v1/gateway/home-1/media/convert-media/a.jpg?signature=x",
+            api.resolveMediaUrl("https://home.example/api/v1/media/convert-media/a.jpg?signature=x"),
+        )
+    }
+
+    @Test
     fun randomUuidIsStableUuidShape() {
         val first = randomUuid()
         val second = randomUuid()

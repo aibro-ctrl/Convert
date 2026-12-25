@@ -123,6 +123,11 @@ class ConvertApi(
     /** When set, API calls go through `/api/v1/gateway/{homeServerId}/...` on [baseUrl]. */
     var gatewayHomeId: String? = null
         private set
+    /** Verified directory base URL of the account's home node (used to rewrite historical media links). */
+    var homeBaseUrl: String? = null
+        private set
+    /** Called on transport errors / gateway 502-504 to reroute through another verified gateway. */
+    var onNetworkFailure: (suspend () -> Boolean)? = null
     var onSessionChanged: ((StoredSession?) -> Unit)? = null
     private var refreshMutex: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex()
 
@@ -141,6 +146,13 @@ class ConvertApi(
     fun updateBaseUrl(url: String) {
         baseUrl = normalizeBaseUrl(url)
     }
+
+    fun updateHomeBaseUrl(url: String?) {
+        homeBaseUrl = url?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
+    }
+
+    fun resolveMediaUrl(url: String): String =
+        rewriteMediaThroughGateway(url, baseUrl, gatewayHomeId, homeBaseUrl)
 
     /** Switches API calls to gateway-proxy mode for a remote home server, or back to direct mode with null. */
     fun setGatewayHomeId(homeServerId: String?) {
@@ -222,15 +234,26 @@ class ConvertApi(
     private suspend inline fun <reified B, reified T> send(method: HttpMethod, path: String, body: B?, retryOn401: Boolean = true): T {
         var attempt = 0
         var gatewayFallbackTried = false
+        var networkFailoverTried = false
         while (true) {
             val viaGateway = gatewayHomeId != null
-            val response = http.request(apiUrl(path)) {
-                this.method = method
-                accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
-                if (body != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(body)
+            val response: HttpResponse = try {
+                http.request(apiUrl(path)) {
+                    this.method = method
+                    accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
+                    if (body != null) {
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!networkFailoverTried && onNetworkFailure != null) {
+                    networkFailoverTried = true
+                    if (onNetworkFailure!!.invoke()) continue
+                }
+                throw e
             }
             // A gateway 404 means the stored home-server id no longer exists on the selected node.
             // Fall back to a direct request instead of logging the user out; /auth/me refreshes the id.
@@ -238,6 +261,13 @@ class ConvertApi(
                 gatewayFallbackTried = true
                 clearStaleGateway()
                 continue
+            }
+            if ((response.status.value == 502 || response.status.value == 503 || response.status.value == 504) &&
+                !networkFailoverTried && onNetworkFailure != null
+            ) {
+                networkFailoverTried = true
+                runCatching { response.bodyAsText() }
+                if (onNetworkFailure!!.invoke()) continue
             }
             if (response.status == HttpStatusCode.Unauthorized && retryOn401 && attempt == 0 && refreshToken != null) {
                 attempt++
@@ -478,15 +508,30 @@ class ConvertApi(
                 append(HttpHeaders.ContentDisposition, "filename=\"${fileName.replace("\"", "_").take(200)}\"")
             })
         })
-        var response = http.post(apiUrl(path)) {
+        suspend fun execute(): HttpResponse = http.post(apiUrl(path)) {
             accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
             setBody(build())
         }
+        var networkFailoverTried = false
+        var response: HttpResponse = try {
+            execute()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!networkFailoverTried && onNetworkFailure != null) {
+                networkFailoverTried = true
+                if (onNetworkFailure!!.invoke()) execute() else throw e
+            } else throw e
+        }
+        if ((response.status.value == 502 || response.status.value == 503 || response.status.value == 504) &&
+            !networkFailoverTried && onNetworkFailure != null
+        ) {
+            networkFailoverTried = true
+            runCatching { response.bodyAsText() }
+            if (onNetworkFailure!!.invoke()) response = execute()
+        }
         if (response.status == HttpStatusCode.Unauthorized && refreshToken != null && refreshAccessToken()) {
-            response = http.post(apiUrl(path)) {
-                accessToken?.let { header(HttpHeaders.Authorization, "Bearer $it") }
-                setBody(build())
-            }
+            response = execute()
         }
         if (!response.status.isSuccess()) throw parseError(response)
         return response.bodyAsText()

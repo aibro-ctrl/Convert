@@ -612,7 +612,8 @@ actual object PlatformBridge {
 
     actual fun openUrl(url: String) {
         val context = appContext ?: return
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
     actual fun copyToClipboard(text: String): Boolean = runCatching {
@@ -704,7 +705,8 @@ actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.Ima
 
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
-        val connection = java.net.URL(url).openConnection()
+        val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url
+        val connection = java.net.URL(resolved).openConnection()
         connection.connectTimeout = 8000
         connection.readTimeout = 8000
         connection.setRequestProperty("Accept", "image/*")
@@ -785,7 +787,7 @@ actual class AudioPlayer {
         runCatching {
             val mp = MediaPlayer()
             mp.setAudioStreamType(android.media.AudioManager.STREAM_MUSIC)
-            mp.setDataSource(url)
+            mp.setDataSource(chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url)
             mp.setOnPreparedListener { runCatching { it.start() } }
             mp.setOnCompletionListener { completed ->
                 player = null

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { authAPI, authStorage, callsAPI, dmAPI, messagesAPI, pollsAPI, roomsAPI, usersAPI } from '../api';
+import { authAPI, authStorage, callsAPI, dmAPI, messagesAPI, pollsAPI, roomsAPI, setMeshFailureHandler, usersAPI } from '../api';
 
 function storageMock() {
   const data = new Map<string, string>();
@@ -250,3 +250,43 @@ describe('Convert Web API adapter', () => {
     expect(session.getItem('access_token')).toBeNull();
   });
 })
+
+describe('Mesh failover during an API request', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', storageMock());
+    localStorage.setItem('access_token', 'access-token');
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    setMeshFailureHandler(null);
+    vi.unstubAllGlobals();
+  });
+
+  it('reroutes and retries the same request once after a network failure', async () => {
+    let switched = false;
+    setMeshFailureHandler(async () => { switched = true; return true; });
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse({ rooms: [] }));
+    const rooms = await roomsAPI.getAll();
+    expect(switched).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(rooms).toEqual({ rooms: [] });
+  });
+
+  it('retries once on gateway 503 after a successful reroute and does not loop', async () => {
+    let calls = 0;
+    setMeshFailureHandler(async () => true);
+    fetchMock.mockImplementation(async () => {
+      calls += 1;
+      return calls === 1 ? jsonResponse({ error: 'unavailable' }, 503) : jsonResponse({ rooms: [] });
+    });
+    const rooms = await roomsAPI.getAll();
+    expect(rooms).toEqual({ rooms: [] });
+    expect(calls).toBe(2);
+  });
+});

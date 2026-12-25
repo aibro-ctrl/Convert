@@ -1,4 +1,4 @@
-import { authStorage, getRealtimeWsUrl } from './api';
+import { authStorage, getRealtimeWsUrl, requestMeshFailover } from './api';
 import { applyPresenceEvent, resetPresence } from './presence';
 
 let socket: WebSocket | null = null;
@@ -56,6 +56,8 @@ function connect(): void {
       if (socket === ws) socket = null;
       if (stopped) return;
       attempt += 1;
+      // A dropped realtime channel is the earliest sign of a lost home node; ask mesh to reroute.
+      void requestMeshFailover();
       timer = setTimeout(connect, Math.min(5000, 300 * attempt));
     };
     ws.onerror = () => { try { ws.close(); } catch { /* ignore */ } };

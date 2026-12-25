@@ -224,7 +224,8 @@ actual object PlatformBridge {
     actual fun openUrl(url: String) {
         runCatching {
             if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                Desktop.getDesktop().browse(URI(url))
+                val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url
+                Desktop.getDesktop().browse(URI(resolved))
             }
         }
     }
@@ -341,7 +342,8 @@ actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.Ima
 
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
-        val connection = java.net.URL(url).openConnection()
+        val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url
+        val connection = java.net.URL(resolved).openConnection()
         connection.connectTimeout = 8000
         connection.readTimeout = 8000
         connection.setRequestProperty("Accept", "image/*")

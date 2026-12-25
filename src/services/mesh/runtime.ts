@@ -1,6 +1,6 @@
 // Browser runtime that wires the platform-neutral mesh engines to the real backend and storage.
 // One instance lives for the lifetime of the tab (see ConnectionProvider).
-import { authStorage, getApiOrigin, getHomeServerId as readHomeServerId, setRuntimeApiOrigin, setRuntimeGatewayHomeId, setRuntimeHomeOrigin } from '../../utils/api';
+import { authStorage, getApiOrigin, getHomeServerId as readHomeServerId, setMeshFailureHandler, setRuntimeApiOrigin, setRuntimeGatewayHomeId, setRuntimeHomeOrigin } from '../../utils/api';
 import {
   HttpMeshTransport,
   InMemoryMeshPinnedServerStore,
@@ -217,6 +217,12 @@ export class MeshRuntime {
 
   start(): void {
     if (this.timer) return;
+    setMeshFailureHandler(async () => {
+      const before = this.manager.currentRecord?.serverId ?? null;
+      const snapshot = await this.failover();
+      const after = snapshot.gateway?.serverId ?? null;
+      return snapshot.connected && after != null && after !== before;
+    });
     void this.connect();
     this.timer = setInterval(() => {
       void this.connect();
@@ -226,6 +232,7 @@ export class MeshRuntime {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    setMeshFailureHandler(null);
   }
 
   snapshot(): MeshRuntimeSnapshot {
