@@ -83,9 +83,11 @@ PY"
 sleep 8
 $SSH "systemctl stop convert-${OLD} || true; echo ${NEXT} > /opt/convert-test/var/active_slot; chown convert:convert /opt/convert-test/var/active_slot; systemctl set-property convert-${NEXT} CPUWeight=300 2>/dev/null || true"
 
-# 5. Bring the now-idle old slot up on the same release too, so both slots provide redundancy.
-# Start it with low CPU priority; raise it only after it is healthy.
-$SSH "
+# 5. Optionally bring the now-idle old slot up on the same release as warm redundancy.
+# On small/IO-throttled nodes keeping a second JVM resident causes swapping and slow standby
+# recovery, so by default the old slot stays stopped and the next deploy simply starts it again.
+if [ "${KEEP_INACTIVE_SLOT:-0}" = "1" ]; then
+  $SSH "
 set -e
 rm -rf /opt/convert-test/release-${OLD}
 cp -a /opt/convert-test/release-${NEXT} /opt/convert-test/release-${OLD}
@@ -93,9 +95,9 @@ chmod -R a+rX /opt/convert-test/release-${OLD}
 systemctl set-property convert-${OLD} CPUWeight=10 2>/dev/null || true
 systemctl start convert-${OLD}
 "
-for i in $(seq 1 120); do
-  if $SSH "curl -sf --max-time 12 http://127.0.0.1:${OLD_PORT}/api/v1/health >/dev/null" 2>/dev/null; then
-    $SSH "systemctl set-property convert-${OLD} CPUWeight=100 2>/dev/null || true; systemctl set-property convert-${NEXT} CPUWeight=100 2>/dev/null || true; python3 - <<'PY' || true
+  for i in $(seq 1 120); do
+    if $SSH "curl -sf --max-time 12 http://127.0.0.1:${OLD_PORT}/api/v1/health >/dev/null" 2>/dev/null; then
+      $SSH "systemctl set-property convert-${OLD} CPUWeight=100 2>/dev/null || true; systemctl set-property convert-${NEXT} CPUWeight=100 2>/dev/null || true; python3 - <<'PY' || true
 import socket
 for name in ('slot-${OLD}', 'slot-${NEXT}'):
     try:
@@ -106,9 +108,12 @@ for name in ('slot-${OLD}', 'slot-${NEXT}'):
     except Exception as e:
         print('proxy ready skipped:', name, e)
 PY"
-    break
-  fi
-  sleep 5
-done
+      break
+    fi
+    sleep 5
+  done
+else
+  $SSH "rm -rf /opt/convert-test/release-${OLD}; cp -a /opt/convert-test/release-${NEXT} /opt/convert-test/release-${OLD}; chmod -R a+rX /opt/convert-test/release-${OLD}; systemctl set-property convert-${NEXT} CPUWeight=100 2>/dev/null || true; echo 'inactive slot kept stopped (KEEP_INACTIVE_SLOT=0)'"
+fi
 
 echo "[deploy] done: active slot=${NEXT}; verify: curl -s http://${HOST}:${PUBLIC_PORT}/api/v1/health"

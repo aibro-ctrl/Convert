@@ -20,6 +20,7 @@ class MeshFailoverResolver(
 ) {
     private data class Cached(val baseUrl: String, val atMs: Long)
 
+    private val cacheTtlMs = 45_000L
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Cached>()
     private fun cacheKey(home: ServerRecord): String = home.serverId + "|" + home.fingerprint.lowercase()
     private val log = org.slf4j.LoggerFactory.getLogger("MeshFailover")
@@ -30,7 +31,7 @@ class MeshFailoverResolver(
         val configured = configured(home.serverId) ?: return null
         val key = cacheKey(home)
         val cached = cache[key]
-        if (cached != null && cached.baseUrl == configured && System.currentTimeMillis() - cached.atMs < 10_000) return cached.baseUrl
+        if (cached != null && cached.baseUrl == configured && System.currentTimeMillis() - cached.atMs < cacheTtlMs) return cached.baseUrl
         return try {
             val response = client.get("$configured/api/v1/mesh/node")
             if (!response.status.isSuccess()) return null
@@ -55,6 +56,18 @@ class MeshFailoverResolver(
             log.debug("Standby target for {} is not reachable yet: {}", home.serverId, e.message)
             cache.remove(key)
             null
+        }
+    }
+
+    /**
+     * Proactively verifies configured standby targets so the first request after a home failure
+     * does not pay for the standby identity check while the user is waiting.
+     */
+    suspend fun warm(client: HttpClient) {
+        for (homeId in targets.keys) {
+            val record = mesh.store.get(homeId)?.record ?: continue
+            if (!record.verify() || !mesh.isTrusted(record)) continue
+            resolve(record, client)
         }
     }
 

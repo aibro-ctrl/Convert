@@ -6,11 +6,6 @@ import chat.convert.backend.db.Db
 import chat.convert.backend.db.queryOne
 import chat.convert.backend.realtime.RealtimeHub
 import chat.convert.backend.storage.FileStorage
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.get
-import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -207,19 +202,24 @@ class MeshHealthService(
 
         suspend fun defaultMediaProbe(livekitUrl: String, timeoutSeconds: Long): Boolean {
             if (livekitUrl.isBlank()) return false
-            val client = HttpClient(CIO) {
-                install(HttpTimeout) {
-                    requestTimeoutMillis = timeoutSeconds.coerceAtLeast(1) * 1000
-                    connectTimeoutMillis = timeoutSeconds.coerceAtLeast(1) * 1000
-                    socketTimeoutMillis = timeoutSeconds.coerceAtLeast(1) * 1000
+            // A tiny blocking probe on the IO dispatcher avoids creating a fresh Ktor/CIO thread
+            // pool on every mesh/node health evaluation (important on memory-constrained nodes).
+            val timeoutMs = (timeoutSeconds.coerceAtLeast(1) * 1000).toInt()
+            val connection = runCatching {
+                (java.net.URL(defaultMediaUrl(livekitUrl)).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
                 }
-            }
+            }.getOrNull() ?: return false
             return try {
-                client.get(defaultMediaUrl(livekitUrl)).status.isSuccess()
+                val code = connection.responseCode
+                code in 200..399
             } catch (e: Exception) {
                 false
             } finally {
-                client.close()
+                runCatching { connection.disconnect() }
             }
         }
     }
