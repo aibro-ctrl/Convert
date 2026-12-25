@@ -6,6 +6,8 @@
 #   scripts/hot-standby.sh promote <standby-host> <standby-pg-port=25433> [standby-app-port=28083] [ssh-user=root] [primary-host]
 #   scripts/hot-standby.sh fence <primary-host> [ssh-user=root]
 #   scripts/hot-standby.sh unfence <primary-host> [ssh-user=root]
+#   scripts/hot-standby.sh recover <fenced-primary> <promoted-standby> \
+#       [primary-pg-port=15432] [standby-pg-port=25433] [standby-app-port=28083] [ssh-user=root] [primary-public-port=18080]
 #   scripts/hot-standby.sh status <primary-host> <standby-host> <primary-pg-port=15432> <standby-pg-port=25433> [ssh-user=root]
 #
 # The standby gets a streaming PostgreSQL replica, the same node identity and release, uploads sync,
@@ -289,6 +291,187 @@ systemctl daemon-reload; systemctl enable convert-standby; systemctl restart con
   echo "Then restart the gateway slots. After a failover run 'unfence <old-primary>' and rebuild it as a standby."
 }
 
+
+# After an automatic failover the old primary is fenced and the standby is writable. `recover`
+# brings the old primary back as a streaming replica of the promoted node, waits until it has all
+# failover writes, switches writable leadership back to the old primary, and rebuilds the standby
+# as its replica. Planned switchover: brief downtime, no data loss (uploads are merged first).
+recover() {
+  local PRIMARY="${1:?fenced primary host}"; local STANDBY="${2:?promoted standby host}"
+  local PRIMARY_PG="${3:-15432}"; local STANDBY_PG="${4:-25433}"; local STANDBY_APP="${5:-28083}"
+  local USER="${6:-root}"; local PRIMARY_PORT="${7:-18080}"
+  local PSSH="ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY}"; local SSSH="ssh ${SSH_OPTS[*]} ${USER}@${STANDBY}"
+  local TS; TS=$(date +%Y%m%d%H%M%S)
+  local PGBIN_EXPR='PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin'
+
+  echo "[recover] quiescing promoted standby ${STANDBY} and fencing ${PRIMARY}..."
+  $SSSH "systemctl stop convert-hot-standby-autopromote.timer 2>/dev/null || true; systemctl stop convert-standby 2>/dev/null || true; rm -f /run/convert-hot-standby-primary-seen"
+  $PSSH "systemctl stop convert-hot-standby-guard.timer 2>/dev/null || true; date -Is > /opt/convert-test/var/hot-standby-fenced; systemctl stop convert-a convert-b convert-proxy 2>/dev/null || true; systemctl stop convert-pg 2>/dev/null || true"
+
+  echo "[recover] preparing reverse SSH tunnel ${PRIMARY} -> ${STANDBY}..."
+  local PUB; PUB=$($PSSH "mkdir -p /root/.ssh; chmod 700 /root/.ssh; [ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/id_ed25519 >/dev/null; cat /root/.ssh/id_ed25519.pub" | tr -d '\r' | tail -1)
+  [ -n "$PUB" ] || { echo "[recover] failed to read SSH public key from ${PRIMARY}" >&2; exit 1; }
+  $SSSH "mkdir -p /root/.ssh; chmod 700 /root/.ssh; touch /root/.ssh/authorized_keys; grep -qF '$PUB' /root/.ssh/authorized_keys || echo '$PUB' >> /root/.ssh/authorized_keys"
+  $PSSH "bash -s -- ${USER} ${STANDBY} ${STANDBY_PG}" <<'REMOTE'
+set -e
+USER="$1"; STANDBY="$2"; STANDBY_PG="$3"
+cat > /etc/systemd/system/convert-recover-tunnel.service <<UNIT
+[Unit]
+Description=Temporary reverse tunnel to promoted standby PostgreSQL
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -i /root/.ssh/id_ed25519 -L 127.0.0.1:25434:127.0.0.1:${STANDBY_PG} ${USER}@${STANDBY}
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now convert-recover-tunnel.service
+sleep 2
+systemctl is-active convert-recover-tunnel.service
+REMOTE
+
+  echo "[recover] basebackup of promoted standby into ${PRIMARY} (replica catch-up)..."
+  $PSSH "bash -s -- ${PRIMARY_PG} ${TS}" <<'REMOTE'
+set -e
+PRIMARY_PG="$1"; TS="$2"
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin
+rm -rf /tmp/convert-recover-base
+"$PGBIN/pg_basebackup" -h 127.0.0.1 -p 25434 -U postgres -D /tmp/convert-recover-base -Xs -c fast
+cat >> /tmp/convert-recover-base/postgresql.auto.conf <<CONF
+primary_conninfo = 'host=127.0.0.1 port=25434 user=postgres application_name=convert_failback'
+hot_standby = on
+CONF
+touch /tmp/convert-recover-base/standby.signal
+systemctl stop convert-pg 2>/dev/null || true
+rm -rf "/opt/convert-test/var/pg.pre-recover-${TS}"
+[ -d /opt/convert-test/var/pg ] && mv /opt/convert-test/var/pg "/opt/convert-test/var/pg.pre-recover-${TS}"
+cp -a /tmp/convert-recover-base /opt/convert-test/var/pg
+chown -R convert:convert /opt/convert-test/var/pg
+chmod 700 /opt/convert-test/var/pg
+rm -rf /tmp/convert-recover-base
+# Temporarily remove the fence marker/drop-ins so PostgreSQL can start as a replica.
+rm -f /opt/convert-test/var/hot-standby-fenced /run/convert-hot-standby-lost-since
+rm -f /etc/systemd/system/convert-pg.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-a.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-b.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-proxy.service.d/10-hot-standby-fence.conf
+systemctl daemon-reload
+systemctl start convert-pg
+R=""
+for i in $(seq 1 60); do R=$("$PGBIN/psql" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true); [ "$R" = t ] && break; sleep 1; done
+echo "recovery=$R"
+[ "$R" = t ]
+REMOTE
+
+  local TARGET_LSN
+  TARGET_LSN=$($SSSH "PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin; \"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_current_wal_lsn()'" | tr -d '[:space:]')
+  [ -n "$TARGET_LSN" ] || { echo "[recover] failed to read target LSN from ${STANDBY}" >&2; exit 1; }
+  echo "[recover] waiting for replay up to ${TARGET_LSN}..."
+  $PSSH "bash -s -- ${PRIMARY_PG} ${TARGET_LSN}" <<'REMOTE'
+set -e
+PRIMARY_PG="$1"; TARGET_LSN="$2"
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin
+OK=false
+for i in $(seq 1 60); do
+  OK=$("$PGBIN/psql" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -d postgres -Atc "select coalesce(pg_wal_lsn_diff(pg_last_wal_replay_lsn(), '$TARGET_LSN'::pg_lsn) >= 0, false)" 2>/dev/null || echo false)
+  [ "$OK" = t ] && break
+  sleep 1
+done
+echo "caught_up=$OK"
+[ "$OK" = t ]
+REMOTE
+
+  echo "[recover] promoting ${PRIMARY} and merging uploads from ${STANDBY}..."
+  $PSSH "bash -s -- ${PRIMARY_PG} ${STANDBY}" <<'REMOTE'
+set -e
+PRIMARY_PG="$1"; STANDBY="$2"
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin
+R=$("$PGBIN/psql" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -d postgres -Atc 'select pg_is_in_recovery()')
+if [ "$R" = t ]; then
+  runuser -u convert -- /opt/convert-test/pgbin/bin/pg_ctl -D /opt/convert-test/var/pg promote >/dev/null
+  for i in $(seq 1 30); do R=$("$PGBIN/psql" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true); [ "$R" = f ] && break; sleep 1; done
+fi
+echo "primary_recovery=$R"
+[ "$R" = f ]
+# New files uploaded while the standby was promoted must be merged into the primary before serving.
+rsync -a -e 'ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i /root/.ssh/id_ed25519' ${STANDBY}:/opt/convert-test/var/uploads/ /opt/convert-test/var/uploads/ >/dev/null 2>&1 || true
+chown -R convert:convert /opt/convert-test/var/uploads 2>/dev/null || true
+REMOTE
+
+  echo "[recover] stopping promoted PostgreSQL on ${STANDBY} and reversing standby services..."
+  $SSSH "bash -s" <<'REMOTE'
+set -e
+systemctl stop convert-standby 2>/dev/null || true
+systemctl stop convert-pg-standby
+rm -f /opt/convert-test/var/hot-standby-promoted /run/convert-hot-standby-primary-seen
+systemctl enable --now convert-standby-tunnel
+systemctl enable --now convert-uploads-sync.timer
+REMOTE
+
+  echo "[recover] removing temporary reverse tunnel and preparing empty replication slot..."
+  $PSSH "bash -s -- ${PRIMARY_PG}" <<'REMOTE'
+set -e
+PRIMARY_PG="$1"
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin
+systemctl disable --now convert-recover-tunnel.service 2>/dev/null || true
+rm -f /etc/systemd/system/convert-recover-tunnel.service
+systemctl daemon-reload
+"$PGBIN/psql" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -d postgres -Atc "select pg_drop_replication_slot('convert_standby') where exists (select 1 from pg_replication_slots where slot_name='convert_standby' and not active);" >/dev/null 2>&1 || true
+rm -rf /tmp/convert-standby-base
+"$PGBIN/pg_basebackup" -h 127.0.0.1 -p "$PRIMARY_PG" -U postgres -D /tmp/convert-standby-base -Xs -c fast -C -S convert_standby
+cat >> /tmp/convert-standby-base/postgresql.auto.conf <<CONF
+primary_conninfo = 'host=127.0.0.1 port=15433 user=postgres application_name=convert_standby'
+primary_slot_name = 'convert_standby'
+hot_standby = on
+CONF
+touch /tmp/convert-standby-base/standby.signal
+REMOTE
+
+  echo "[recover] re-seeding standby PostgreSQL from ${PRIMARY}..."
+  $PSSH "COPYFILE_DISABLE=1 tar --no-xattrs -czf - -C /tmp/convert-standby-base ." | $SSSH "set -e; rm -rf /opt/convert-test/var/pg-standby; mkdir -p /opt/convert-test/var/pg-standby; tar -xzf - -C /opt/convert-test/var/pg-standby; chown -R convert:convert /opt/convert-test/var/pg-standby; chmod 700 /opt/convert-test/var/pg-standby; systemctl start convert-pg-standby"
+  $PSSH "rm -rf /tmp/convert-standby-base"
+
+  $SSSH "bash -s -- ${STANDBY_PG}" <<'REMOTE'
+set -e
+STANDBY_PG="$1"
+PGBIN=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x "$PGBIN/psql" ] || PGBIN=/opt/convert-test/pgbin/bin
+R=""
+for i in $(seq 1 40); do R=$("$PGBIN/psql" -h 127.0.0.1 -p "$STANDBY_PG" -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true); [ "$R" = t ] && break; sleep 1; done
+echo "standby_recovery=$R"
+[ "$R" = t ]
+REMOTE
+
+  echo "[recover] arming synchronous replication and failover timers..."
+  arm "$PRIMARY" "$STANDBY" "$PRIMARY_PG" "$STANDBY_PG" "$STANDBY_APP" "$USER"
+
+  echo "[recover] starting backends..."
+  $PSSH "bash -s" <<'REMOTE'
+set -e
+systemctl reset-failed convert-a convert-b 2>/dev/null || true
+systemctl start convert-proxy 2>/dev/null || true
+SLOT=$(cat /opt/convert-test/var/active_slot 2>/dev/null || echo a)
+systemctl start convert-$SLOT 2>/dev/null || true
+echo "started convert-$SLOT"
+REMOTE
+  $SSSH "systemctl start convert-standby"
+
+  echo "[recover] waiting for primary API health..."
+  local OK=0
+  for i in $(seq 1 100); do
+    if curl -sf --max-time 8 "http://${PRIMARY}:${PRIMARY_PORT}/api/v1/health" >/dev/null 2>&1; then OK=1; break; fi
+    sleep 5
+  done
+  [ "$OK" = 1 ] || { echo "[recover] primary API did not become healthy" >&2; $PSSH "journalctl -u convert-a -n 40 --no-pager; journalctl -u convert-b -n 40 --no-pager"; exit 1; }
+  echo "[recover] waiting for standby API health..."
+  OK=0
+  for i in $(seq 1 100); do
+    if $SSSH "curl -sf --max-time 5 http://127.0.0.1:${STANDBY_APP}/api/v1/health >/dev/null" 2>/dev/null; then OK=1; break; fi
+    sleep 5
+  done
+  [ "$OK" = 1 ] || { echo "[recover] standby API did not become healthy" >&2; $SSSH "journalctl -u convert-standby -n 60 --no-pager"; exit 1; }
+  echo "[recover] done: ${PRIMARY} is primary again, ${STANDBY} is hot standby"
+}
+
 promote() {
   local STANDBY="${1:?standby host}"; local STANDBY_PG="${2:-25433}"; local STANDBY_APP="${3:-28083}"; local USER="${4:-root}"; local PRIMARY="${5:-}"
   local SSSH="ssh ${SSH_OPTS[*]} ${USER}@${STANDBY}"
@@ -317,6 +500,7 @@ unfence() {
 rm -f /opt/convert-test/var/hot-standby-fenced /run/convert-hot-standby-lost-since
 rm -f /etc/systemd/system/convert-pg.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-a.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-b.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-proxy.service.d/10-hot-standby-fence.conf
 systemctl daemon-reload
+systemctl reset-failed convert-a convert-b 2>/dev/null || true
 systemctl start convert-pg
 sleep 3
 systemctl start convert-proxy 2>/dev/null || true
@@ -341,6 +525,7 @@ case "$CMD" in
   promote) promote "$@" ;;
   fence) fence "$@" ;;
   unfence) unfence "$@" ;;
+  recover) recover "$@" ;;
   status) status "$@" ;;
   *) echo "unknown command: $CMD" >&2; exit 2 ;;
 esac

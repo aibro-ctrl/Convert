@@ -439,9 +439,13 @@ A home node can have a hot standby replica that serves the exact same node ident
   start until `scripts/hot-standby.sh unfence <primary-host>`. After promotion the standby backend
   detects `pg_is_in_recovery()=false` and enables realtime/mesh/federation in-place without a JVM
   restart, and serves writes immediately over the promoted database.
-- Manual/manual-style promotion (`scripts/hot-standby.sh promote <standby> ... [primary]`) is still
-  available; pass the primary host to fence it before promotion. Only one side may be writable at a
-  time. After a failover `unfence` the old primary and re-seed it as a standby from the promoted
-  node before returning to the normal topology. `scripts/hot-standby.sh setup ...` prepares
-  PostgreSQL streaming replication, uploads sync, identity/release copy, standby systemd services
-  and both failover timers.
+- Manual promotion (`scripts/hot-standby.sh promote <standby> ... [primary]`) is still available;
+  pass the primary host to fence it before promotion. After a failover,
+  `scripts/hot-standby.sh recover <fenced-primary> <promoted-standby>` automates a planned
+  switchover back to the original topology without losing writes made on the promoted node: it
+  replicates the promoted PostgreSQL into the old primary, waits until the promoted LSN is
+  replayed, merges uploads, promotes the old primary, re-seeds the standby as its replica, and
+  re-arms synchronous replication and failover timers. This is a brief planned downtime, not an
+  instant failback; without `recover` a fenced primary stays fenced. Only one side may be writable
+  at a time. `scripts/hot-standby.sh setup ...` prepares PostgreSQL streaming replication, uploads
+  sync, identity/release copy, standby systemd services and both failover timers.
