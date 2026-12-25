@@ -19,13 +19,14 @@ import { useAchievements } from '../../contexts/AchievementsContext';
 
 type Section =
   | 'profile' | 'account' | 'privacy' | 'security' | 'notifications'
-  | 'chats' | 'appearance' | 'achievements' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about' | 'meshadmin' | 'usersadmin';
+  | 'chats' | 'appearance' | 'achievements' | 'tamagotchi' | 'language' | 'devices' | 'calls' | 'network' | 'storage' | 'about' | 'meshadmin' | 'usersadmin';
 
 const NAV: { group: string; items: { key: Section; label: string; icon: React.ReactNode }[] }[] = [
   {
     group: 'Аккаунт',
     items: [
       { key: 'achievements', label: 'Достижения', icon: <IconStar /> },
+      { key: 'tamagotchi', label: 'Тамагочи', icon: <span aria-hidden="true">🐾</span> },
       { key: 'account', label: 'Аккаунт', icon: <Mail /> },
       { key: 'privacy', label: 'Конфиденциальность', icon: <IconShield /> },
       { key: 'security', label: 'Безопасность', icon: <IconKey /> },
@@ -147,6 +148,7 @@ export function SettingsPanel({ initialSection = 'profile', onClose }: { initial
         <div className="cv-settings__inner">
           {section === 'profile' && <ProfileSection />}
           {section === 'achievements' && <AchievementsSection />}
+          {section === 'tamagotchi' && <TamagotchiSection />}
           {section === 'account' && <AccountSection />}
           {section === 'privacy' && <PrivacySection />}
           {section === 'security' && <SecuritySection />}
@@ -189,6 +191,186 @@ function AchievementsSection() {
   );
 }
 
+// ---------- Tamagotchi ----------
+const PET_ACTIONS: Array<[string, string]> = [
+  ['feed', '🍖 Кормить'], ['play', '🎾 Играть'], ['walk', '🚶 Гулять'], ['clean', '🧹 Убрать'],
+  ['heal', '💊 Лечить'], ['sleep', '💤 Спать'], ['vacation', '🏖 Отпуск'],
+];
+
+function PetStatBar({ label, value }: { label: string; value: number }) {
+  const color = value >= 70 ? '#22c55e' : value >= 35 ? '#f59e0b' : '#ef4444';
+  return (
+    <div style={{ display: 'grid', gap: 4 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
+        <span>{label}</span><span style={{ color: 'var(--cv-text-2)' }}>{Math.round(value)}%</span>
+      </div>
+      <div style={{ height: 7, borderRadius: 99, background: 'var(--cv-surface-2, rgba(127,127,127,.18))', overflow: 'hidden' }}>
+        <div style={{ width: `${Math.max(0, Math.min(100, value))}%`, height: '100%', borderRadius: 99, background: color }} />
+      </div>
+    </div>
+  );
+}
+
+function TamagotchiSection() {
+  const { user } = useAuth();
+  const [pet, setPet] = useState<any>(null);
+  const [species, setSpecies] = useState('cat');
+  const [name, setName] = useState('');
+  const [rename, setRename] = useState('');
+  const [target, setTarget] = useState('');
+  const [board, setBoard] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const load = async () => {
+    try {
+      const data = await botAPI.pet();
+      setPet(data?.name ? data : null);
+      if (data?.dailyBonus) setNotice(data.dailyBonus);
+    } catch (e: any) { toast.error(e?.message || 'Не удалось загрузить питомца'); }
+  };
+  const loadBoard = async () => {
+    try { setBoard(await botAPI.petLeaderboard()); } catch { /* ignore */ }
+  };
+  useEffect(() => { if (user?.id) { void load(); void loadBoard(); } }, [user?.id]);
+
+  const run = async (fn: () => Promise<any>, ok?: string) => {
+    setBusy(true);
+    try {
+      const res = await fn();
+      if (res?.name) setPet(res);
+      if (res?.dailyBonus) setNotice(res.dailyBonus);
+      if (res?.battleText) setNotice(res.battleText);
+      else if (res?.message) setNotice(res.message);
+      if (ok) toast.success(ok);
+      void loadBoard();
+      return res;
+    } catch (e: any) {
+      toast.error(e?.message || 'Не удалось выполнить действие');
+      return null;
+    } finally { setBusy(false); }
+  };
+
+  const actions = PET_ACTIONS;
+  const alive = pet?.alive !== false;
+
+  return (
+    <>
+      <Heading title="Тамагочи" desc="Питомец живёт отдельно от профиля: здесь уход, прокачка, бои и рейтинг. В профиле другие видят только карточку питомца." />
+      {notice && (
+        <div className="cv-card"><div className="cv-card__pad" style={{ whiteSpace: 'pre-wrap', fontSize: 13 }}>{notice}</div></div>
+      )}
+      {!pet ? (
+        <div className="cv-card">
+          <div className="cv-card__header">Завести питомца</div>
+          <div className="cv-card__pad" style={{ display: 'grid', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(115px, 1fr))', gap: 6 }}>
+              {[
+                ['cat', 'Котик', '🐱'], ['dog', 'Собачка', '🐶'], ['fox', 'Лисёнок', '🦊'],
+                ['panda', 'Панда', '🐼'], ['dragon', 'Дракончик', '🐉'], ['rabbit', 'Зайчик', '🐰'],
+                ['penguin', 'Пингвин', '🐧'], ['turtle', 'Черепашка', '🐢'], ['parrot', 'Попугай', '🦜'], ['snake', 'Змейка', '🐍'],
+              ].map(([id, label, emoji]) => (
+                <button key={id} type="button" className={`cv-btn cv-btn--sm ${species === id ? 'cv-btn--primary' : 'cv-btn--soft'}`} aria-pressed={species === id} onClick={() => setSpecies(id)}>
+                  {emoji} {label}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input className="cv-input" style={{ maxWidth: 240 }} value={name} onChange={(e) => setName(e.target.value)} placeholder="Имя питомца (2–24 символа)" maxLength={24} />
+              <button type="button" className="cv-btn cv-btn--primary" disabled={busy} onClick={() => void run(() => botAPI.adoptPet(species, name), 'Питомец заведён!')}>Завести питомца</button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="cv-card">
+            <div className="cv-card__hoverless cv-card__pad" style={{ display: 'grid', gap: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <div style={{ width: 68, height: 68, borderRadius: 20, display: 'grid', placeItems: 'center', fontSize: 36, background: 'color-mix(in srgb, var(--cv-accent) 14%, var(--cv-surface-2, transparent))', border: '1px solid var(--cv-border)' }}>{pet.emoji || '🐾'}</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 18 }}>{pet.name}</strong>
+                    <span className="cv-role-pill">{pet.speciesName || pet.species} · ур. {pet.level} ({pet.stage})</span>
+                  </div>
+                  <div style={{ fontSize: 13, color: 'var(--cv-text-2)', marginTop: 4 }}>
+                    {pet.mood} · {pet.healthStatus} {pet.sick ? `(${pet.sick})` : ''}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: 'var(--cv-text-3)', marginTop: 2 }}>
+                    ⭐ Опыт {pet.xp}/{pet.nextLevelXp} · ⚔️ Бои {pet.wins}/{pet.losses} · 🍀 Рейтинг {pet.rating} · 🪙 {pet.coins}
+                  </div>
+                </div>
+              </div>
+              {alive ? (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10 }}>
+                    <PetStatBar label="🍖 Сытость" value={pet.food ?? pet.hunger ?? 0} />
+                    <PetStatBar label="🎾 Настроение" value={pet.fun ?? pet.happiness ?? 0} />
+                    <PetStatBar label="🧼 Чистота" value={pet.clean ?? 0} />
+                    <PetStatBar label="⚡ Силы" value={pet.energy ?? 0} />
+                    <PetStatBar label="❤️ Здоровье" value={pet.health ?? 0} />
+                  </div>
+                  {(pet.vacationLeft ?? 0) > 0 && (
+                    <div style={{ fontSize: 13 }}>🏖 На передержке ещё {Math.ceil(pet.vacationLeft / 3600)} ч — статы не убывают.</div>
+                  )}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {actions.map(([action, label]) => (
+                      <button key={action} type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={busy || (pet.cooldowns?.[action] ?? 0) > 0}
+                        onClick={() => void run(() => botAPI.petAction(action))}>
+                        {label}{(pet.cooldowns?.[action] ?? 0) > 0 ? ` · ${Math.ceil(pet.cooldowns[action] / 60)} мин` : ''}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div style={{ fontSize: 13, color: 'var(--cv-text-2)' }}>Питомец ушёл. Можно завести нового — кнопка ниже заменит запись.</div>
+              )}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <input className="cv-input" style={{ maxWidth: 220 }} value={rename} onChange={(e) => setRename(e.target.value)} placeholder="Новое имя" maxLength={24} />
+                <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={busy || rename.trim().length < 2} onClick={() => void run(() => botAPI.renamePet(rename.trim()), 'Имя изменено').then((r) => { if (r) setRename(''); })}>Переименовать</button>
+                {!alive && (
+                  <>
+                    <select className="cv-input" style={{ maxWidth: 160 }} value={species} onChange={(e) => setSpecies(e.target.value)}>
+                      {[['cat', '🐱 Котик'], ['dog', '🐶 Собачка'], ['fox', '🦊 Лисёнок'], ['panda', '🐼 Панда'], ['dragon', '🐉 Дракончик'], ['rabbit', '🐰 Зайчик'], ['penguin', '🐧 Пингвин'], ['turtle', '🐢 Черепашка'], ['parrot', '🦜 Попугай'], ['snake', '🐍 Змейка']].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                    </select>
+                    <input className="cv-input" style={{ maxWidth: 180 }} value={name} onChange={(e) => setName(e.target.value)} placeholder="Имя нового питомца" maxLength={24} />
+                    <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={busy} onClick={() => void run(() => botAPI.adoptPet(species, name), 'Новый питомец заведён')}>Завести нового</button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {alive && (
+            <div className="cv-card">
+              <div className="cv-card__header">Бои и рейтинг</div>
+              <div className="cv-card__pad" style={{ display: 'grid', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={busy} onClick={() => void run(() => botAPI.rankedPetBattle(), 'Бой завершён')}>⚔️ Рейтинговый бой</button>
+                  <input className="cv-input" style={{ maxWidth: 200 }} value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Ник соперника (@username)" />
+                  <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={busy || !target.trim()} onClick={() => void run(() => botAPI.battlePet(target.trim()), 'Бой завершён')}>Вызвать на бой</button>
+                </div>
+                {board?.entries?.length > 0 && (
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>🏆 Рейтинг питомцев</div>
+                    {board.entries.map((row: any, index: number) => (
+                      <div key={row.userId} style={{ display: 'flex', gap: 8, fontSize: 12.5, padding: '4px 0', borderBottom: '1px solid var(--cv-border)' }}>
+                        <span style={{ width: 22, color: 'var(--cv-text-3)' }}>{index + 1}.</span>
+                        <span>{row.emoji} {row.name}</span>
+                        <span style={{ color: 'var(--cv-text-3)' }}>· {row.owner} · ур. {row.level} · бои {row.wins}/{row.losses}</span>
+                        <span style={{ marginLeft: 'auto', fontWeight: 600 }}>{row.rating}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
 // ---------- Profile ----------
 function ProfileSection() {
   const { user, refreshUser } = useAuth();
@@ -198,10 +380,7 @@ function ProfileSection() {
   const [uploading, setUploading] = useState(false);
   const [appearanceSaving, setAppearanceSaving] = useState(false);
   const [birthday, setBirthday] = useState('');
-  const [pet, setPet] = useState<any>(null);
-  const [petName, setPetName] = useState('');
-  const [petSpecies, setPetSpecies] = useState('cat');
-  const [petBusy, setPetBusy] = useState(false);
+  const [profilePet, setProfilePet] = useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const appearance = parseProfileAppearance(user?.settings || {});
   const nicknameColor = appearance.nicknameColor;
@@ -231,14 +410,13 @@ function ProfileSection() {
   useEffect(() => {
     if (!user?.id) return;
     let cancelled = false;
-    botAPI.profile().then(async (p: any) => {
+    botAPI.profile().then((p: any) => {
       if (cancelled) return;
       setBirthday(p?.birthday || '');
-      try {
-        const petData = await botAPI.pet();
-        if (!cancelled) setPet(petData?.name ? petData : null);
-      } catch { /* ignore */ }
     }).catch(() => undefined);
+    botAPI.userPet(user.id).then((p: any) => {
+      if (!cancelled) setProfilePet(p?.name ? p : null);
+    }).catch(() => { if (!cancelled) setProfilePet(null); });
     return () => { cancelled = true; };
   }, [user?.id]);
 
@@ -249,20 +427,6 @@ function ProfileSection() {
       toast.success('День рождения сохранён');
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось сохранить день рождения');
-    }
-  };
-
-  const petAction = async (action: string, species?: string, name?: string) => {
-    setPetBusy(true);
-    try {
-      const res = action === 'adopt' ? await botAPI.adoptPet(species || 'cat', name || '') : await botAPI.petAction(action);
-      setPet(res?.name ? res : null);
-      if (action === 'adopt') setPetName('');
-      toast.success(res?.message || (action === 'adopt' ? 'Питомец заведён!' : 'Готово'));
-    } catch (err: any) {
-      toast.error(err?.message || 'Не удалось выполнить действие');
-    } finally {
-      setPetBusy(false);
     }
   };
 
@@ -369,8 +533,33 @@ function ProfileSection() {
           </div>
         </div>
       </div>
+      {profilePet?.name && (
+        <div className="cv-card">
+          <div className="cv-card__header">Питомец</div>
+          <div className="cv-card__pad">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <div style={{ width: 58, height: 58, borderRadius: 18, display: 'grid', placeItems: 'center', fontSize: 30, flexShrink: 0, background: 'color-mix(in srgb, var(--cv-accent) 14%, var(--cv-surface-2, transparent))', border: '1px solid var(--cv-border)' }}>{profilePet.emoji || '🐾'}</div>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 16 }}>{profilePet.name}</strong>
+                  <span className="cv-role-pill">{profilePet.speciesName || profilePet.species} · ур. {profilePet.level ?? 1}</span>
+                  {profilePet.stage && <span style={{ fontSize: 12, color: 'var(--cv-text-3)' }}>{profilePet.stage}</span>}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 6, fontSize: 12.5, color: 'var(--cv-text-2)' }}>
+                  <span>{profilePet.healthStatus || profilePet.mood || 'Состояние неизвестно'}</span>
+                  <span>🍀 Рейтинг: <b style={{ color: 'var(--cv-text)' }}>{profilePet.rating ?? 0}</b></span>
+                  <span>⚔️ Бои: {profilePet.wins ?? 0} / {profilePet.losses ?? 0}</span>
+                </div>
+              </div>
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <button type="button" className="cv-btn cv-btn--soft cv-btn--sm" onClick={() => window.dispatchEvent(new CustomEvent('convert:settings-section', { detail: 'tamagotchi' }))}>Открыть тамагочи</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="cv-card">
-        <div className="cv-card__header">День рождения и тамагочи</div>
+        <div className="cv-card__header">День рождения</div>
         <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="st-birthday">День рождения</label>
@@ -388,46 +577,6 @@ function ProfileSection() {
               </button>
             </div>
             <span className="cv-field__hint">Нужен для поздравлений в чатах. Настройка поздравлений — в разделе «Конфиденциальность».</span>
-          </div>
-          <div className="cv-row" style={{ alignItems: 'flex-start' }}>
-            <div className="cv-row__main" style={{ width: '100%' }}>
-              <div className="cv-row__title">Тамагочи</div>
-              <div className="cv-row__desc">
-                {pet?.name ? `${pet.name} · уровень ${pet.level} · настроение: ${pet.mood} · 🍖 ${pet.hunger}% · 🎾 ${pet.happiness}% · ⚡ ${pet.energy}% · ❤️ ${pet.health}%` : 'Выберите питомца из списка и дайте ему имя.'}
-              </div>
-              {pet?.name ? (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                  {[['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']].map(([action, label]) => (
-                    <button key={action} type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={petBusy} onClick={() => void petAction(action)}>{label}</button>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 6 }}>
-                    {[
-                      ['cat', 'Котик', '🐱'], ['dog', 'Собачка', '🐶'], ['fox', 'Лисёнок', '🦊'],
-                      ['panda', 'Панда', '🐼'], ['dragon', 'Дракончик', '🐲'], ['rabbit', 'Зайчик', '🐰'],
-                      ['penguin', 'Пингвин', '🐧'], ['turtle', 'Черепашка', '🐢'], ['parrot', 'Попугай', '🦜'],
-                      ['snake', 'Змейка', '🐍'],
-                    ].map(([id, label, emoji]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        className={`cv-btn cv-btn--sm ${petSpecies === id ? 'cv-btn--primary' : 'cv-btn--soft'}`}
-                        aria-pressed={petSpecies === id}
-                        onClick={() => setPetSpecies(id)}
-                      >
-                        {emoji} {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <input className="cv-input" style={{ maxWidth: 220 }} value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" />
-                    <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={petBusy} onClick={() => void petAction('adopt', petSpecies, petName)}>Завести питомца</button>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
         </div>
       </div>

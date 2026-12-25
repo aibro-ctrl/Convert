@@ -239,6 +239,7 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
   }
 
   const modules: Array<[keyof RoomFeatures, string, string, string]> = [
+    ['assistant', '🤖', 'Помощник комнаты', 'Полное отключение всех функций помощника в этом чате'],
     ['games', '🎮', 'Игры', 'Анаграммы, викторина и «Крокодил» прямо в чате'],
     ['pets', '🐾', 'Тамагочи', 'Питомец в профиле'],
     ['birthdays', '🎂', 'Дни рождения', 'Поздравления участников в день рождения'],
@@ -307,7 +308,7 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
                   {modules.map(([key, icon, label, hint]) => (
                     <div key={key} className="cv-row" style={{ paddingTop: 11, paddingBottom: 11 }}>
                       <div style={{ width: 38, height: 38, borderRadius: 12, background: 'var(--cv-surface-2, var(--cv-hover))', display: 'grid', placeItems: 'center', fontSize: 18, flexShrink: 0 }}>{icon}</div>
-                      <div className="cv-row__main" style={{ marginLeft: 12 }}>
+                      <div className="cv-row__main" style={{ marginLeft: 12, opacity: key !== 'assistant' && !features.assistant ? 0.45 : 1 }}>
                         <div className="cv-row__title">{label}</div>
                         <div className="cv-row__desc">{hint}</div>
                       </div>
@@ -317,7 +318,7 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
                           role="switch"
                           aria-label={label}
                           aria-checked={features[key]}
-                          disabled={!canConfigure}
+                          disabled={!canConfigure || (key !== 'assistant' && !features.assistant)}
                           onClick={() => void toggleFeature(key)}
                           className="cv-switch"
                           title={features[key] ? 'Включено' : 'Выключено'}

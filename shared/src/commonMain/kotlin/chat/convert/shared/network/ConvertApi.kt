@@ -66,6 +66,7 @@ import kotlinx.serialization.json.put
 @Serializable private data class CreateConversationBody(val type: String, val name: String? = null, val description: String? = null, val memberId: String? = null, val memberIds: List<String> = emptyList())
 @Serializable private data class UpdateConversationBody(val name: String? = null, val description: String? = null, val avatarUrl: String? = null)
 @Serializable private data class UpdateRoomFeaturesBody(
+    val assistant: Boolean? = null,
     val games: Boolean? = null,
     val pets: Boolean? = null,
     val birthdays: Boolean? = null,
@@ -76,6 +77,8 @@ import kotlinx.serialization.json.put
 @Serializable private data class BotProfileBody(val birthday: String? = null, val birthdayGreetings: Boolean? = null)
 @Serializable private data class PetAdoptBody(val species: String, val name: String)
 @Serializable private data class PetActionBody(val action: String)
+@Serializable private data class PetRenameBody(val name: String)
+@Serializable private data class PetBattleBody(val target: String)
 @Serializable private data class GameStartBody(val kind: String, val difficulty: String? = null)
 @Serializable private data class GameActionBody(val action: String, val text: String = "")
 @Serializable private data class SantaActionBody(val action: String, val wish: String? = null)
@@ -453,6 +456,7 @@ class ConvertApi(
     suspend fun changeMemberRole(id: String, userId: String, role: String): SimpleResponse = send(HttpMethod.Patch, "/conversations/$id/members/$userId", MemberRoleBody(role))
     suspend fun updateRoomFeatures(
         id: String,
+        assistant: Boolean? = null,
         games: Boolean? = null,
         pets: Boolean? = null,
         birthdays: Boolean? = null,
@@ -460,11 +464,19 @@ class ConvertApi(
         horoscope: Boolean? = null,
         secretSanta: Boolean? = null,
     ): Conversation {
-        val obj: JsonObject = send(HttpMethod.Patch, "/conversations/$id/features", UpdateRoomFeaturesBody(games, pets, birthdays, captcha, horoscope, secretSanta))
+        val obj: JsonObject = send(HttpMethod.Patch, "/conversations/$id/features", UpdateRoomFeaturesBody(assistant, games, pets, birthdays, captcha, horoscope, secretSanta))
         return convertJson.decodeFromJsonElement(Conversation.serializer(), obj["conversation"]!!)
     }
 
     // ---- native room helper / bot features ----
+    suspend fun appUpdates(): AppUpdatesResponse = get("/app/updates")
+    suspend fun userPet(userId: String): JsonObject = get("/users/$userId/pet")
+    suspend fun renamePet(name: String): JsonObject = send(HttpMethod.Post, "/bot/pet/rename", PetRenameBody(name))
+    suspend fun rankedPetBattle(): JsonObject = post("/bot/pet/ranked")
+    suspend fun battlePet(target: String): JsonObject = send(HttpMethod.Post, "/bot/pet/battle", PetBattleBody(target))
+    suspend fun petLeaderboard(): JsonObject = get("/bot/pet/leaderboard")
+    suspend fun postRoomPet(id: String): JsonObject = post("/conversations/$id/bot/pet")
+    suspend fun postRoomPetRating(id: String): JsonObject = post("/conversations/$id/bot/pet/rating")
     suspend fun botProfile(): BotProfile = get("/bot/profile")
     suspend fun updateBotProfile(birthday: String? = null, birthdayGreetings: Boolean? = null): BotProfile =
         send(HttpMethod.Patch, "/bot/profile", BotProfileBody(birthday, birthdayGreetings))

@@ -140,6 +140,7 @@ export function MessageBubble({
   }, [replyToMessage?.id, replyToMessage?.content, sessionCrypto, e2eeReady]);
   
   const isOwnMessage = message.sender_id === user?.id;
+  const isBotMessage = (message as any).sender_username === 'convert_bot' || (message as any).sender_id === '00000000-0000-4000-8000-0000000000b1';
   const canModerate = user && ['admin', 'moderator'].includes(user.role);
   const canPin = allowPin && user && ['admin', 'moderator', 'vip'].includes(user.role);
   const isMentioned = message.mentions?.includes(user?.id || '');
@@ -659,7 +660,7 @@ export function MessageBubble({
         </span>
       )}
       <div 
-        className={`flex gap-2 max-w-[75%] ${isOwnMessage ? 'flex-row-reverse' : 'flex-row'} relative`}
+        className={`flex gap-2 ${isBotMessage ? 'max-w-[94%] w-full' : 'max-w-[75%]'} ${isOwnMessage ? 'flex-row-reverse' : 'flex-row'} relative`}
       >
         {/* Avatar - показываем для всех сообщений */}
         <Avatar 
@@ -721,7 +722,7 @@ export function MessageBubble({
                       ? ''
                       : isOwnMessage
                         ? 'cv-bubble cv-bubble--own'
-                        : 'cv-bubble cv-bubble--in'
+                        : `cv-bubble cv-bubble--in${isBotMessage ? ' cv-bubble--bot' : ''}`
                   } ${isPinned ? 'ring-2 ring-yellow-500' : ''} ${selected ? 'ring-2 ring-primary' : ''} ${
                     isMentioned && !isOwnMessage ? 'ring-2 ring-yellow-300 dark:ring-yellow-700' : ''
                   } transition-transform duration-200 ease-out group-hover:-translate-y-0.5`

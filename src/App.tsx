@@ -23,6 +23,7 @@ import { ContactsPanel } from './components/Shell/ContactsPanel';
 import { NotificationsList } from './components/Shell/NotificationsList';
 import { CallsPanel } from './components/Shell/CallsPanel';
 import { SettingsPanel } from './components/Shell/SettingsPanel';
+import { UpdateBanner } from './components/Shell/UpdateBanner';
 import { InfoPanel } from './components/Shell/InfoPanel';
 import { ConvertLogoMark } from './components/Shell/Brand';
 import {
@@ -483,6 +484,8 @@ function MainApp() {
           )}
         </main>
       )}
+
+      <UpdateBanner />
 
       <NotificationToast
         onOpenChat={(room) => { setSection('chats'); selectRoom(room, room.last_message?.id ?? null); }}

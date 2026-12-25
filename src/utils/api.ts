@@ -150,6 +150,7 @@ export interface User {
 }
 
 export interface RoomFeatures {
+  assistant: boolean;
   games: boolean;
   pets: boolean;
   birthdays: boolean;
@@ -159,6 +160,7 @@ export interface RoomFeatures {
 }
 
 export const DEFAULT_ROOM_FEATURES: RoomFeatures = {
+  assistant: true,
   games: true,
   pets: false,
   birthdays: true,
@@ -1301,6 +1303,20 @@ export const botAPI = {
     request('/bot/pet/adopt', { method: 'POST', body: JSON.stringify({ species, name }) }),
   petAction: (action: string) =>
     request('/bot/pet/action', { method: 'POST', body: JSON.stringify({ action }) }),
+  renamePet: (name: string) =>
+    request('/bot/pet/rename', { method: 'POST', body: JSON.stringify({ name }) }),
+  userPet: (userId: string) => request(`/users/${encodeURIComponent(userId)}/pet`),
+  battlePet: (target: string) =>
+    request('/bot/pet/battle', { method: 'POST', body: JSON.stringify({ target }) }),
+  rankedPetBattle: () =>
+    request('/bot/pet/ranked', { method: 'POST' }),
+  petLeaderboard: () => request('/bot/pet/leaderboard'),
+  postPet: (roomId: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/pet`, { method: 'POST' }),
+  postPetRating: (roomId: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/pet/rating`, { method: 'POST' }),
+  petRoomBattle: (roomId: string, target = '') =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/pet/battle`, { method: 'POST', body: JSON.stringify({ target }) }),
   captchaStatus: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/captcha`),
   solveCaptcha: (roomId: string, answer: string) =>
     request(`/conversations/${encodeURIComponent(roomId)}/captcha`, { method: 'POST', body: JSON.stringify({ answer }) }),

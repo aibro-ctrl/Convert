@@ -295,6 +295,7 @@ class ConversationsRepository(
             runCatching { appJson.decodeFromString(RoomFeatures.serializer(), rs.getString("features") ?: "{}") }.getOrNull() ?: RoomFeatures()
         } ?: RoomFeatures()
         val merged = current.copy(
+            assistant = request.assistant ?: current.assistant,
             games = request.games ?: current.games,
             pets = request.pets ?: current.pets,
             birthdays = request.birthdays ?: current.birthdays,

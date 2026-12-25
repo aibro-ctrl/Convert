@@ -137,6 +137,18 @@ fun App() {
 @Composable
 private fun AppContent(controller: AppController) {
     val auth by controller.auth.collectAsState()
+    var appUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(controller) {
+        while (true) {
+            val info = runCatching { controller.api.appUpdates() }.getOrNull()
+            val candidate = if (PlatformInfo.platform == "android") info?.android else info?.desktop
+            if (candidate != null && candidate.url.isNotBlank() && isNewerVersion(candidate.version, PlatformInfo.version)) {
+                appUpdate = candidate
+            }
+            delay(6 * 60 * 60 * 1000L)
+        }
+    }
     Box(
         Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -159,7 +171,40 @@ private fun AppContent(controller: AppController) {
                 }
             }
         }
+        val update = appUpdate
+        if (update != null && !updateDismissed) {
+            AlertDialog(
+                onDismissRequest = { updateDismissed = true },
+                title = { Text("Доступно обновление ${update.version}") },
+                text = {
+                    Text(
+                        "Текущая версия: ${PlatformInfo.version}. " +
+                            (update.notes.ifBlank { "Установите новую версию приложения, чтобы получить все изменения." })
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        runCatching { PlatformBridge.openUrl(update.url) }
+                        updateDismissed = true
+                    }) { Text("Скачать обновление") }
+                },
+                dismissButton = { TextButton(onClick = { updateDismissed = true }) { Text("Позже") } },
+            )
+        }
     }
+}
+
+private fun isNewerVersion(candidate: String, current: String): Boolean {
+    fun parts(v: String) = v.trim().removePrefix("v").split('.', '-', ' ').mapNotNull { it.toIntOrNull() }
+    val a = parts(candidate)
+    val b = parts(current)
+    if (a.isEmpty()) return false
+    for (i in 0 until maxOf(a.size, b.size)) {
+        val x = a.getOrElse(i) { 0 }
+        val y = b.getOrElse(i) { 0 }
+        if (x != y) return x > y
+    }
+    return false
 }
 
 private enum class AuthMode { Login, Register, Recover, Reset }
@@ -3073,6 +3118,7 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val featureRows = listOf(
+                        Triple("assistant", "Помощник комнаты", "Полное отключение всех функций помощника"),
                         Triple("games", "Игры", "Анаграммы, викторина и «Крокодил»"),
                         Triple("pets", "Тамагочи", "Питомец в профиле"),
                         Triple("birthdays", "Дни рождения", "Поздравления в день рождения"),
@@ -3082,6 +3128,7 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                     )
                     featureRows.forEach { (key, title, hint) ->
                         val checked = when (key) {
+                            "assistant" -> features.assistant
                             "games" -> features.games; "pets" -> features.pets; "birthdays" -> features.birthdays
                             "captcha" -> features.captcha; "horoscope" -> features.horoscope; else -> features.secretSanta
                         }
@@ -3095,6 +3142,7 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                                 enabled = canConfigure,
                                 onCheckedChange = { value ->
                                     val next = when (key) {
+                                        "assistant" -> features.copy(assistant = value)
                                         "games" -> features.copy(games = value); "pets" -> features.copy(pets = value)
                                         "birthdays" -> features.copy(birthdays = value); "captcha" -> features.copy(captcha = value)
                                         "horoscope" -> features.copy(horoscope = value); else -> features.copy(secretSanta = value)
@@ -3975,23 +4023,17 @@ private fun BotProfileCard(controller: AppController) {
     var notice by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<BotProfile?>(null) }
     var birthday by remember { mutableStateOf("") }
-    var horoscope by remember { mutableStateOf<JsonObject?>(null) }
-    var pet by remember { mutableStateOf<JsonObject?>(null) }
-    var petName by remember { mutableStateOf("") }
-    var petSpecies by remember { mutableStateOf("cat") }
     var busy by remember { mutableStateOf(false) }
     suspend fun reload() {
         val p = controller.api.botProfile()
         profile = p
         birthday = p.birthday ?: ""
-        horoscope = runCatching { controller.api.botHoroscope(p.zodiac) }.getOrNull()
-        pet = runCatching { controller.api.botPet() }.getOrNull()
     }
     LaunchedEffect(Unit) { runCatching { reload() } }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Помощник Конверта", fontWeight = FontWeight.SemiBold)
-            Text("День рождения, гороскоп и тамагочи без команд", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            Text("День рождения для гороскопа и поздравлений. Настройка поздравлений — в конфиденциальности, тамагочи — в отдельном разделе настроек.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
             notice?.let { Text(it, color = colors.accent, style = MaterialTheme.typography.bodySmall) }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(birthday, { birthday = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) }, label = { Text("День рождения (ДД.ММ)") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -4003,67 +4045,6 @@ private fun BotProfileCard(controller: AppController) {
                         finally { busy = false }
                     }
                 }) { Text("Сохранить") }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Поздравлять с днём рождения", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    Text("В групповых чатах, где включены дни рождения", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-                }
-                Switch(
-                    checked = profile?.birthdayGreetings ?: true,
-                    onCheckedChange = { value ->
-                        profile = profile?.copy(birthdayGreetings = value)
-                        scope.launch {
-                            try { profile = controller.api.updateBotProfile(birthdayGreetings = value) }
-                            catch (e: Exception) { profile = profile?.copy(birthdayGreetings = !value); notice = e.message ?: "Не удалось сохранить настройку" }
-                        }
-                    },
-                )
-            }
-            Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Гороскоп" + (profile?.zodiac?.let { " · $it" } ?: ""), fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    Text(
-                        horoscope?.get("text")?.jsonPrimitive?.contentOrNull ?: "Укажите день рождения, чтобы видеть свой гороскоп",
-                        color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-            Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val petNameValue = pet?.get("name")?.jsonPrimitive?.contentOrNull
-                    Text("Тамагочи", fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                    if (!petNameValue.isNullOrBlank()) {
-                        Text(
-                            "$petNameValue · уровень ${pet?.get("level")?.jsonPrimitive?.contentOrNull ?: "1"} · настроение: ${pet?.get("mood")?.jsonPrimitive?.contentOrNull ?: "отлично"}",
-                            color = colors.textPrimary, fontSize = 14.sp,
-                        )
-                        Text(
-                            "🍖 ${pet?.get("hunger")?.jsonPrimitive?.contentOrNull ?: "0"}% · 🎾 ${pet?.get("happiness")?.jsonPrimitive?.contentOrNull ?: "0"}% · ⚡ ${pet?.get("energy")?.jsonPrimitive?.contentOrNull ?: "0"}% · ❤️ ${pet?.get("health")?.jsonPrimitive?.contentOrNull ?: "0"}%",
-                            color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("feed" to "Покормить", "play" to "Поиграть", "walk" to "Погулять", "sleep" to "Спать").forEach { (action, label) ->
-                                TextButton(enabled = !busy, onClick = {
-                                    busy = true
-                                    scope.launch {
-                                        try { pet = controller.api.petAction(action) } catch (e: Exception) { notice = e.message ?: "Не удалось" } finally { busy = false }
-                                    }
-                                }) { Text(label, fontSize = 12.sp) }
-                            }
-                        }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(petName, { petName = it.take(40) }, label = { Text("Имя питомца") }, singleLine = true, modifier = Modifier.weight(1f))
-                            Button(enabled = !busy, onClick = {
-                                busy = true
-                                scope.launch {
-                                    try { pet = controller.api.adoptPet(petSpecies, petName); petName = "" } catch (e: Exception) { notice = e.message ?: "Не удалось завести питомца" } finally { busy = false }
-                                }
-                            }) { Text("Завести") }
-                        }
-                    }
-                }
             }
         }
     }

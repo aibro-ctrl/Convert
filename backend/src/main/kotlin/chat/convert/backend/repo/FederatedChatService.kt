@@ -361,6 +361,7 @@ class FederatedChatService(
         if (actor.role !in setOf("owner", "admin")) throw ServiceException(403, "Только создатель или помощник может менять опции комнаты")
         val current = runCatching { appJson.decodeFromString(RoomFeatures.serializer(), row.featuresJson) }.getOrNull() ?: RoomFeatures()
         val merged = current.copy(
+            assistant = req.assistant ?: current.assistant,
             games = req.games ?: current.games,
             pets = req.pets ?: current.pets,
             birthdays = req.birthdays ?: current.birthdays,

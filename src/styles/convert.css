@@ -3017,3 +3017,52 @@ html:not([data-backdrop="none"]) .cv-settings__inner {
 .cv-call__secure-link { color: #fff; font-weight: 700; text-decoration: none; padding: 5px 10px; border-radius: 9px; background: rgba(255,255,255,0.18); white-space: nowrap; }
 .cv-call__secure-link:hover { background: rgba(255,255,255,0.28); }
 .cv-forward-dialog > button.absolute.top-4.right-4 { display: none; }
+
+/* Room helper messages: wider and denser so leaderboards stay compact vertically */
+.cv-bubble--bot {
+  width: 100%;
+  max-width: 760px;
+  padding: 7px 12px 6px !important;
+  font-size: 13px !important;
+  line-height: 1.32 !important;
+}
+.cv-bubble--bot .cv-bubble__meta { margin-top: 1px; }
+
+/* App update banner (web) */
+.cv-update-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border-radius: 14px;
+  background: var(--cv-surface);
+  color: var(--cv-text);
+  border: 1px solid var(--cv-border);
+  box-shadow: var(--cv-shadow-2);
+  font-size: 13px;
+  max-width: calc(100vw - 24px);
+}
+.cv-update-banner__btn {
+  border: 0;
+  border-radius: 9px;
+  padding: 6px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  color: #fff;
+  background: linear-gradient(135deg, #7a45ff 0%, #2e6ef0 100%);
+}
+.cv-update-banner__close {
+  border: 0;
+  background: transparent;
+  color: var(--cv-text-3);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}

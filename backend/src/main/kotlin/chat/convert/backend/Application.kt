@@ -391,6 +391,7 @@ fun Application.module(app: ConvertApp) {
         }
         get("/assets/{path...}") { call.serveWebAsset(app, call.parameters.getAll("path")?.joinToString("/").orEmpty()) }
         get("/favicon.svg") { if (!call.serveWebFile(app, "favicon.svg")) throw ServiceException(404, "Не найдено", "NOT_FOUND") }
+        get("/version.json") { if (!call.serveWebFile(app, "version.json")) throw ServiceException(404, "Не найдено", "NOT_FOUND") }
         get("/{path...}") {
             val path = call.request.path()
             if (path.startsWith("/api/") || path == "/health" || path == "/call" || path.startsWith("/call/")) {
@@ -622,6 +623,7 @@ fun Application.module(app: ConvertApp) {
                 delete("/users/friends/{id}") { call.handleRemoveFriend(app) }
                 route("/users/me/avatar") { post { call.handleAvatarUpload(app) } }
                 get("/users/{id}") { call.handleGetUser(app) }
+                get("/users/{id}/pet") { call.handleGetUserPet(app) }
                 post("/users/{id}/block") { call.handleBlock(app, true) }
                 delete("/users/{id}/block") { call.handleBlock(app, false) }
 
@@ -685,6 +687,9 @@ fun Application.module(app: ConvertApp) {
                 get("/conversations/{id}/captcha") { call.handleCaptchaStatus(app) }
                 post("/conversations/{id}/captcha") { call.handleCaptchaSolve(app) }
                 post("/conversations/{id}/bot/horoscope") { call.handleBotHoroscopePost(app) }
+                post("/conversations/{id}/bot/pet") { call.handleBotPetPost(app) }
+                post("/conversations/{id}/bot/pet/rating") { call.handleBotPetRatingPost(app) }
+                post("/conversations/{id}/bot/pet/battle") { call.handleBotPetRoomBattle(app) }
                 get("/conversations/{id}/bot/game") { call.handleGameState(app) }
                 post("/conversations/{id}/bot/game/start") { call.handleGameStart(app) }
                 post("/conversations/{id}/bot/game/action") { call.handleGameAction(app) }
@@ -696,6 +701,11 @@ fun Application.module(app: ConvertApp) {
                 get("/bot/pet") { call.handleBotPet(app) }
                 post("/bot/pet/adopt") { call.handleBotPetAdopt(app) }
                 post("/bot/pet/action") { call.handleBotPetAction(app) }
+                post("/bot/pet/rename") { call.handleBotPetRename(app) }
+                post("/bot/pet/battle") { call.handleBotPetBattle(app) }
+                post("/bot/pet/ranked") { call.handleBotPetRanked(app) }
+                get("/bot/pet/leaderboard") { call.handleBotPetLeaderboard(app) }
+                get("/app/updates") { call.handleAppUpdates(app) }
 
                 // ---- achievements ----
                 get("/achievements/me") { call.handleAchievements(app) }
@@ -802,7 +812,8 @@ private suspend fun ApplicationCall.serveWebFile(app: ConvertApp, relative: Stri
     if (!target.startsWith(base) || !java.nio.file.Files.isRegularFile(target)) return false
     var bytes = java.nio.file.Files.readAllBytes(target)
     val isIndex = target.fileName.toString() == "index.html"
-    if (isIndex) {
+    val isVersion = target.fileName.toString() == "version.json"
+    if (isIndex || isVersion) {
         response.header(HttpHeaders.CacheControl, "no-store, max-age=0")
         response.header(
             "Content-Security-Policy",
@@ -2481,4 +2492,82 @@ private suspend fun ApplicationCall.handleBotPetAction(app: ConvertApp) {
     val p = auth(app)
     val req = receive<PetActionRequest>()
     respond(app.botFeatures.petAction(p.id, req.action))
+}
+
+private suspend fun ApplicationCall.handleGetUserPet(app: ConvertApp) {
+    auth(app)
+    val id = parameters["id"]?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        ?: throw ServiceException(400, "Некорректный идентификатор")
+    respond(app.botFeatures.getPublicPet(id))
+}
+
+private suspend fun ApplicationCall.handleBotPetRename(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<PetRenameRequest>()
+    respond(app.botFeatures.renamePet(p.id, req.name))
+}
+
+private suspend fun ApplicationCall.handleBotPetBattle(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<PetBattleRequest>()
+    val raw = req.targetUserId.ifBlank { req.target }
+    val target = runCatching { UUID.fromString(raw) }.getOrNull()
+        ?: app.db.readOnly { c -> c.queryOne("select id from profiles where lower(username) = lower(?) and deleted_at is null", raw.removePrefix("@")) { it.uuid("id") } }
+        ?: throw ServiceException(404, "Соперник с таким ником не найден")
+    respond(app.botFeatures.battlePet(p.id, target))
+}
+
+private suspend fun ApplicationCall.handleBotPetRanked(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.botFeatures.rankedPetBattle(p.id))
+}
+
+private suspend fun ApplicationCall.handleBotPetLeaderboard(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.botFeatures.petLeaderboard(p.id))
+}
+
+private suspend fun ApplicationCall.handleBotPetPost(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val msg = app.botFeatures.postPetToRoom(id, p.id)
+    emitBotMessage(app, id, msg)
+    respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
+}
+
+private suspend fun ApplicationCall.handleBotPetRoomBattle(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = runCatching { receive<PetBattleRequest>() }.getOrElse { PetBattleRequest() }
+    val msg = app.botFeatures.battlePetInRoom(id, p.id, req.target.ifBlank { req.targetUserId })
+    emitBotMessage(app, id, msg)
+    respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
+}
+
+private suspend fun ApplicationCall.handleBotPetRatingPost(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val msg = app.botFeatures.postPetLeaderboardToRoom(id, p.id)
+    emitBotMessage(app, id, msg)
+    respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
+}
+
+private suspend fun ApplicationCall.handleAppUpdates(app: ConvertApp) {
+    val current = "2.0.0"
+    fun env(name: String, fallback: String): String = System.getenv(name)?.takeIf { it.isNotBlank() } ?: fallback
+    respond(buildJsonObject {
+        put("desktop", buildJsonObject {
+            put("version", env("APP_UPDATE_DESKTOP_VERSION", current))
+            put("url", env("APP_UPDATE_DESKTOP_URL", ""))
+            put("notes", env("APP_UPDATE_DESKTOP_NOTES", "Автоматическая проверка обновлений при запуске"))
+        })
+        put("android", buildJsonObject {
+            put("version", env("APP_UPDATE_ANDROID_VERSION", current))
+            put("url", env("APP_UPDATE_ANDROID_URL", ""))
+            put("notes", env("APP_UPDATE_ANDROID_NOTES", "Автоматическая проверка обновлений при запуске"))
+        })
+        put("web", buildJsonObject {
+            put("version", env("APP_UPDATE_WEB_VERSION", current))
+        })
+    })
 }

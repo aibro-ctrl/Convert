@@ -45,8 +45,8 @@ echo \"standby replication sync_state=\$S\"
 set -u
 MARKER=/opt/convert-test/var/hot-standby-fenced
 STATE=/run/convert-hot-standby-lost-since
-STALE_AFTER=\${STALE_AFTER:-12}
-LOST_AFTER=\${LOST_AFTER:-8}
+STALE_AFTER=\${STALE_AFTER:-30}
+LOST_AFTER=\${LOST_AFTER:-15}
 PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
 [ -f \"\$MARKER\" ] && exit 0
 active=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -Atc \"select count(*) from pg_stat_replication where application_name='convert_standby' and state='streaming' and reply_time is not null and now() - reply_time < interval '\${STALE_AFTER} seconds'\" 2>/dev/null || echo 0)
@@ -96,8 +96,8 @@ systemctl enable --now convert-hot-standby-guard.timer"
 set -u
 MARKER=/opt/convert-test/var/hot-standby-promoted
 STATE=/run/convert-hot-standby-primary-seen
-STALE_AFTER=\${STALE_AFTER:-12}
-LOST_AFTER=\${LOST_AFTER:-6}
+STALE_AFTER=\${STALE_AFTER:-30}
+LOST_AFTER=\${LOST_AFTER:-15}
 PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
 [ -f \"\$MARKER\" ] && exit 0
 R=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true)

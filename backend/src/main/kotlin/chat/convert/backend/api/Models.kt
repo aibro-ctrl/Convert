@@ -127,6 +127,7 @@ data class MessageDto(
 
 @Serializable
 data class RoomFeatures(
+    val assistant: Boolean = true,
     val games: Boolean = true,
     val pets: Boolean = false,
     val birthdays: Boolean = true,
@@ -137,6 +138,7 @@ data class RoomFeatures(
 
 @Serializable
 data class RoomFeaturesRequest(
+    val assistant: Boolean? = null,
     val games: Boolean? = null,
     val pets: Boolean? = null,
     val birthdays: Boolean? = null,
@@ -390,6 +392,8 @@ data class AdminMeshResponse(
 @Serializable data class BotProfileRequest(val birthday: String? = null, val birthdayGreetings: Boolean? = null)
 @Serializable data class PetAdoptRequest(val species: String? = null, val name: String? = null)
 @Serializable data class PetActionRequest(val action: String)
+@Serializable data class PetRenameRequest(val name: String = "")
+@Serializable data class PetBattleRequest(val targetUserId: String = "", val target: String = "")
 @Serializable data class GameStartRequest(val kind: String, val difficulty: String? = null)
 @Serializable data class GameActionRequest(val action: String, val text: String = "")
 @Serializable data class SantaActionRequest(val action: String, val wish: String? = null)

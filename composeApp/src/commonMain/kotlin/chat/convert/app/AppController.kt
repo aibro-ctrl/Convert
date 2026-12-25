@@ -1360,6 +1360,7 @@ class AppController(
             try {
                 val updated = api.updateRoomFeatures(
                     conversation.id,
+                    assistant = patch.assistant,
                     games = patch.games, pets = patch.pets, birthdays = patch.birthdays,
                     captcha = patch.captcha, horoscope = patch.horoscope, secretSanta = patch.secretSanta,
                 )

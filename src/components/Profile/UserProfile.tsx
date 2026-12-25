@@ -69,8 +69,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const [birthdayInput, setBirthdayInput] = useState('');
   const [horoscope, setHoroscope] = useState<any>(null);
   const [pet, setPet] = useState<any>(null);
-  const [petName, setPetName] = useState('');
-  const [petSpecies, setPetSpecies] = useState('cat');
+  const [viewedPet, setViewedPet] = useState<any>(null);
 
   const isViewingOtherUser = !!userId && userId !== user?.id;
   const isAdmin = user?.role === 'admin';
@@ -83,7 +82,12 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
       setBirthdayInput(p?.birthday || '');
       return botAPI.horoscope(p?.zodiac || undefined);
     }).then((h) => setHoroscope(h)).catch(() => undefined);
-    botAPI.pet().then((p) => setPet(p || null)).catch(() => undefined);
+    botAPI.userPet(user.id).then((p) => setPet(p?.name ? p : null)).catch(() => setPet(null));
+  }, [userId, user?.id]);
+
+  useEffect(() => {
+    if (!userId || userId === user?.id) { setViewedPet(null); return; }
+    botAPI.userPet(userId).then((p) => setViewedPet(p?.name ? p : null)).catch(() => setViewedPet(null));
   }, [userId, user?.id]);
 
   useEffect(() => {
@@ -773,6 +777,12 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                 </div>
               </div>
 
+              {viewedPet?.name && (
+                <div className="cv-profile-card">
+                  <div className="cv-profile-card__title">Питомец</div>
+                  <PetProfileCard pet={viewedPet} />
+                </div>
+              )}
             </div>
 
             <div className="cv-profile-card" style={{ gridColumn: '1 / -1' }}>
@@ -1420,79 +1430,17 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
               </CardHeader>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Тамагочи</CardTitle>
-                <CardDescription>Питомец в вашем профиле</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="rounded-lg border p-3 space-y-2">
-                  <p className="font-medium">Тамагочи</p>
-                  {pet?.name ? (
-                    <>
-                      <p className="text-sm">
-                        {pet.name} · уровень {pet.level} · настроение: {pet.mood}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        🍖 {pet.hunger}% · 🎾 {pet.happiness}% · ⚡ {pet.energy}% · ❤️ {pet.health}% · 🪙 {pet.coins}
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {([['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']] as Array<[string, string]>).map(([action, label]) => (
-                          <Button
-                            key={action}
-                            size="sm"
-                            variant="outline"
-                            onClick={async () => {
-                              try {
-                                const res = await botAPI.petAction(action);
-                                setPet(res);
-                                toast.success(res?.message || 'Готово');
-                              } catch (e: any) {
-                                toast.error(e?.message || 'Не удалось выполнить действие');
-                              }
-                            }}
-                          >
-                            {label}
-                          </Button>
-                        ))}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                        {([
-                          ['cat', 'Котик', '🐱'], ['dog', 'Собачка', '🐶'], ['fox', 'Лисёнок', '🦊'],
-                          ['panda', 'Панда', '🐼'], ['dragon', 'Дракончик', '🐲'], ['rabbit', 'Зайчик', '🐰'],
-                          ['penguin', 'Пингвин', '🐧'], ['turtle', 'Черепашка', '🐢'], ['parrot', 'Попугай', '🦜'], ['snake', 'Змейка', '🐍'],
-                        ] as Array<[string, string, string]>).map(([id, label, emoji]) => (
-                          <Button key={id} type="button" size="sm" variant={petSpecies === id ? 'default' : 'outline'} onClick={() => setPetSpecies(id)}>
-                            {emoji} {label}
-                          </Button>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap gap-2 items-center">
-                      <Input value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" className="max-w-[180px]" />
-                      <Button
-                        size="sm"
-                        onClick={async () => {
-                          try {
-                            const res = await botAPI.adoptPet(petSpecies, petName);
-                            setPet(res);
-                            setPetName('');
-                            toast.success('Питомец заведён!');
-                          } catch (e: any) {
-                            toast.error(e?.message || 'Не удалось завести питомца');
-                          }
-                        }}
-                      >
-                        Завести питомца
-                      </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
+            {pet?.name && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Питомец</CardTitle>
+                  <CardDescription>Вид, имя, уровень, здоровье и рейтинг питомца</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <PetProfileCard pet={pet} />
+                </CardContent>
+              </Card>
+            )}
 
             {/* Дополнительная информация */}
             {((user as any)?.gender || (user as any)?.age || (user as any)?.interests) && (
@@ -1581,6 +1529,38 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
           </DialogContent>
         </Dialog>
       )}
+    </div>
+  );
+}
+
+
+function PetProfileCard({ pet }: { pet: any }) {
+  const rating = pet?.rating ?? 0;
+  const healthTone = pet?.alive === false ? 'var(--cv-text-3)' : (pet?.health ?? 100) >= 70 ? '#22c55e' : (pet?.health ?? 100) >= 30 ? '#f59e0b' : '#ef4444';
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '10px 2px' }}>
+      <div style={{
+        width: 58, height: 58, borderRadius: 18, display: 'grid', placeItems: 'center', fontSize: 30, flexShrink: 0,
+        background: 'color-mix(in srgb, var(--cv-accent) 14%, var(--cv-surface-2, transparent))',
+        border: '1px solid var(--cv-border)',
+      }}>
+        {pet?.emoji || '🐾'}
+      </div>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: 16 }}>{pet?.name || 'Питомец'}</strong>
+          <span className="cv-role-pill">{pet?.speciesName || pet?.species || 'Питомец'} · ур. {pet?.level ?? 1}</span>
+          {pet?.stage && <span style={{ fontSize: 12, color: 'var(--cv-text-3)' }}>{pet.stage}</span>}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 6, fontSize: 12.5, color: 'var(--cv-text-2)' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <span style={{ width: 8, height: 8, borderRadius: 99, background: healthTone }} />
+            {pet?.healthStatus || pet?.mood || 'Состояние неизвестно'}
+          </span>
+          <span>🍀 Рейтинг: <b style={{ color: 'var(--cv-text)' }}>{rating}</b></span>
+          <span>⚔️ Бои: {pet?.wins ?? 0} / {pet?.losses ?? 0}</span>
+        </div>
+      </div>
     </div>
   );
 }

@@ -38,6 +38,7 @@ class BotFeaturesService(
     private val messages: MessagesRepository,
 ) {
     private val horoscopeProvider = HoroscopeProvider(db)
+    private val tamagotchi = TamagotchiService(db)
 
     companion object {
         val BOT_ID: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000b1")
@@ -154,64 +155,40 @@ class BotFeaturesService(
         }
     }
 
-    // ---- tamagotchi ----
-    private fun decayedPet(c: Connection, userId: UUID): JsonObject? {
-        val row = c.queryOne("select species, name, hunger, happiness, energy, health, level, xp, coins, last_action_at from user_pets where user_id = ?", userId) { rs ->
-            val last = rs.instant("last_action_at")
-            val hours = java.time.Duration.between(last, Instant.now()).seconds.coerceAtLeast(0) / 3600.0
-            listOf(rs.getString("species"), rs.getString("name"), rs.getInt("hunger"), rs.getInt("happiness"), rs.getInt("energy"), rs.getInt("health"), rs.getInt("level"), rs.getInt("xp"), rs.getInt("coins"), hours)
-        } ?: return null
-        val hours = row[9] as Double
-        val hunger = ((row[2] as Int) - (hours * 3).toInt()).coerceIn(0, 100)
-        val happiness = ((row[3] as Int) - (hours * 2).toInt()).coerceIn(0, 100)
-        val energy = ((row[4] as Int) - (hours * 2).toInt()).coerceIn(0, 100)
-        val health = ((row[5] as Int) - if (hunger < 20 || happiness < 20) (hours * 2).toInt() else 0).coerceIn(0, 100)
-        return buildJsonObject {
-            put("species", row[0] as String); put("name", row[1] as String)
-            put("hunger", hunger); put("happiness", happiness); put("energy", energy); put("health", health)
-            put("level", row[6] as Int); put("xp", row[7] as Int); put("coins", row[8] as Int)
-            put("mood", when { health <= 10 -> "очень плохо"; hunger < 25 -> "голодный"; happiness < 25 -> "грустный"; energy < 25 -> "сонный"; else -> "отлично" })
-        }
+    // ---- tamagotchi (requirements ported from /bot/pets.py) ----
+    fun getPet(userId: UUID): JsonObject = tamagotchi.getPet(userId)
+    fun getPublicPet(userId: UUID): JsonObject = tamagotchi.getPublicPet(userId)
+    fun adoptPet(userId: UUID, speciesRaw: String?, nameRaw: String?): JsonObject = tamagotchi.adopt(userId, speciesRaw, nameRaw)
+    fun petAction(userId: UUID, action: String): JsonObject = tamagotchi.action(userId, action)
+    fun renamePet(userId: UUID, name: String?): JsonObject = tamagotchi.rename(userId, name)
+    fun battlePet(userId: UUID, targetUserId: UUID): JsonObject = tamagotchi.battle(userId, targetUserId)
+    fun rankedPetBattle(userId: UUID): JsonObject = tamagotchi.rankedBattle(userId)
+    fun petLeaderboard(userId: UUID): JsonObject = tamagotchi.leaderboard(userId)
+
+    fun postPetToRoom(conversationId: UUID, userId: UUID): MessageDto = db.tx { c ->
+        requireFeature(c, conversationId, userId, "pets")
+        postBotMessageInTx(c, conversationId, tamagotchi.petChatMessage(userId, detailed = false).text)
     }
 
-    fun getPet(userId: UUID): JsonObject = db.readOnly { c -> decayedPet(c, userId) ?: buildJsonObject { } }
 
-    fun adoptPet(userId: UUID, speciesRaw: String?, nameRaw: String?): JsonObject = db.tx { c ->
-        val existing = decayedPet(c, userId)
-        if (existing != null) return@tx existing
-        val species = speciesRaw?.trim()?.lowercase()?.takeIf { it in setOf("cat", "dog", "fox", "panda", "dragon", "rabbit", "penguin", "turtle", "parrot", "snake") } ?: "cat"
-        val name = nameRaw?.trim()?.take(40)?.takeIf { it.isNotEmpty() } ?: when (species) {
-            "dog" -> "Шарик"; "fox" -> "Рыжик"; "panda" -> "Бамбук"; "dragon" -> "Спарк"; else -> "Мурзик"
+    fun battlePetInRoom(conversationId: UUID, userId: UUID, targetRaw: String?): MessageDto {
+        db.tx { c -> requireFeature(c, conversationId, userId, "pets") }
+        val target = targetRaw?.trim().orEmpty()
+        val result = if (target.isBlank()) {
+            tamagotchi.rankedBattle(userId)
+        } else {
+            val targetId = runCatching { UUID.fromString(target) }.getOrNull() ?: db.readOnly { c ->
+                c.queryOne("select id from profiles where lower(username) = lower(?) and deleted_at is null", target.removePrefix("@")) { it.uuid("id") }
+            } ?: throw ServiceException(404, "Соперник с таким ником не найден")
+            tamagotchi.battle(userId, targetId)
         }
-        c.exec("insert into user_pets (user_id, species, name) values (?, ?, ?) on conflict (user_id) do nothing", userId, species, name)
-        decayedPet(c, userId)!!
+        val text = result["battleText"]?.jsonPrimitive?.contentOrNull ?: result["message"]?.jsonPrimitive?.contentOrNull ?: "Бой завершён"
+        return db.tx { c -> postBotMessageInTx(c, conversationId, text) }
     }
 
-    fun petAction(userId: UUID, action: String): JsonObject = db.tx { c ->
-        val pet = decayedPet(c, userId) ?: throw ServiceException(404, "Питомец ещё не заведён")
-        val cooldownKey = "petAction:${action.lowercase()}"
-        // Persist decay first, then apply action with a short in-memory-ish cooldown stored in settings? Keep simple: 5s DB check not needed.
-        fun v(k: String) = pet[k]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
-        var hunger = v("hunger"); var happiness = v("happiness"); var energy = v("energy"); var health = v("health"); var xp = v("xp"); var level = v("level"); var coins = v("coins")
-        var message: String
-        when (action.lowercase()) {
-            "feed" -> { hunger = (hunger + 25).coerceAtMost(100); happiness = (happiness + 3).coerceAtMost(100); message = "Питомец с аппетитом поел 🍖" }
-            "play" -> { happiness = (happiness + 25).coerceAtMost(100); energy = (energy - 10).coerceAtLeast(0); xp += 15; message = "Питомец весело поиграл 🎾" }
-            "walk" -> { happiness = (happiness + 15).coerceAtMost(100); energy = (energy - 12).coerceAtLeast(0); hunger = (hunger - 8).coerceAtLeast(0); xp += 20; message = "Питомец отлично погулял 🚶" }
-            "sleep" -> { energy = (energy + 30).coerceAtMost(100); message = "Питомец сладко поспал 💤" }
-            "clean" -> { happiness = (happiness + 10).coerceAtMost(100); health = (health + 10).coerceAtMost(100); message = "Питомец теперь чистый 🧹" }
-            "heal" -> { health = (health + 30).coerceAtMost(100); coins = (coins - 5).coerceAtLeast(0); message = "Питомец подлечился 💊" }
-            else -> throw ServiceException(400, "Неизвестное действие")
-        }
-        while (xp >= level * 100) { xp -= level * 100; level += 1; coins += 10 }
-        coins += 2
-        c.exec("update user_pets set hunger = ?, happiness = ?, energy = ?, health = ?, level = ?, xp = ?, coins = ?, last_action_at = now() where user_id = ?",
-            hunger, happiness, energy, health, level, xp, coins, userId)
-        val updated = decayedPet(c, userId)!!
-        buildJsonObject {
-            updated.forEach { (k, valJson) -> put(k, valJson) }
-            put("message", message)
-        }
+    fun postPetLeaderboardToRoom(conversationId: UUID, userId: UUID): MessageDto = db.tx { c ->
+        requireFeature(c, conversationId, userId, "pets")
+        postBotMessageInTx(c, conversationId, tamagotchi.petLeaderboardChat())
     }
 
     // ---- room games (rules ported from /bot/games.py: difficulty, rounds, hints, leaderboard) ----
@@ -702,7 +679,7 @@ class BotFeaturesService(
         val access = requireMember(c, conversationId, userId)
         val features = featuresOf(c, conversationId)
         val exempt = access.role in setOf("owner", "admin")
-        if (!features.captcha || exempt) return@tx buildJsonObject { put("required", false); put("enabled", features.captcha) }
+        if (!features.assistant || !features.captcha || exempt) return@tx buildJsonObject { put("required", false); put("enabled", features.assistant && features.captcha) }
         val row = c.queryOne("select challenge, solved_at from room_captcha where conversation_id = ? and user_id = ?", conversationId, userId) { it.getString("challenge") to it.instantOrNull("solved_at") }
         if (row != null && row.second != null) return@tx buildJsonObject { put("required", false); put("enabled", true); put("solved", true) }
         val challenge = row?.first ?: run {
@@ -728,7 +705,7 @@ class BotFeaturesService(
         db.readOnly { c ->
             val access = membership(c, conversationId, userId) ?: return@readOnly
             val features = featuresOf(c, conversationId)
-            if (!features.captcha || access.role in setOf("owner", "admin")) return@readOnly
+            if (!features.assistant || !features.captcha || access.role in setOf("owner", "admin")) return@readOnly
             val solved = c.queryOne("select solved_at from room_captcha where conversation_id = ? and user_id = ?", conversationId, userId) { it.instantOrNull("solved_at") }
             if (solved == null) throw ServiceException(403, "Подтвердите, что вы не робот, чтобы писать в этот чат", "CAPTCHA_REQUIRED")
         }
@@ -751,6 +728,7 @@ class BotFeaturesService(
                     """select c.id from conversations c join conversation_members cm on cm.conversation_id = c.id
                        where cm.user_id = ? and cm.left_at is null and c.deleted_at is null
                        and c.type in ('group', 'private') and coalesce(c.is_favorites, false) = false
+                       and coalesce((c.features->>'assistant')::boolean, true) = true
                        and coalesce((c.features->>'birthdays')::boolean, true) = true""", uid,
                 ) { it.uuid("id") }
                 for (roomId in rooms) {
@@ -864,6 +842,7 @@ class BotFeaturesService(
     private fun requireFeature(c: Connection, conversationId: UUID, userId: UUID, feature: String): Access {
         val access = requireMember(c, conversationId, userId)
         val f = featuresOf(c, conversationId)
+        if (!f.assistant) throw ServiceException(403, "Помощник комнаты выключен в настройках комнаты", "ASSISTANT_DISABLED")
         val enabled = when (feature) {
             "games" -> f.games; "pets" -> f.pets; "birthdays" -> f.birthdays; "captcha" -> f.captcha; "horoscope" -> f.horoscope; "secretSanta" -> f.secretSanta; else -> false
         }

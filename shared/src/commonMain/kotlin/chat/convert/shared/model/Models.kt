@@ -110,6 +110,7 @@ data class Message(
 
 @Serializable
 data class RoomFeatures(
+    val assistant: Boolean = true,
     val games: Boolean = true,
     val pets: Boolean = false,
     val birthdays: Boolean = true,
@@ -295,3 +296,18 @@ data class HealthResponse(val status: String = "ok", val version: String = "2.0.
 )
 
 @Serializable data class DevicesResponse(val devices: List<DeviceInfo> = emptyList())
+
+
+@Serializable
+data class AppUpdateInfo(
+    val version: String = "",
+    val url: String = "",
+    val notes: String = "",
+)
+
+@Serializable
+data class AppUpdatesResponse(
+    val desktop: AppUpdateInfo = AppUpdateInfo(),
+    val android: AppUpdateInfo = AppUpdateInfo(),
+    val web: AppUpdateInfo = AppUpdateInfo(),
+)

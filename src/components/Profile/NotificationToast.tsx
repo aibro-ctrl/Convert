@@ -28,7 +28,7 @@ export function NotificationToast({ onOpenChat, onOpenDM, onOpenFriendRequests, 
   const addNotification = (notification: Omit<ToastNotification, 'id' | 'timestamp'>) => {
     const newNotification: ToastNotification = {
       ...notification,
-      id: crypto.randomUUID(),
+      id: (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `n-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       timestamp: Date.now(),
     };
     

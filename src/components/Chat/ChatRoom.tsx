@@ -546,7 +546,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       const sent = await messagesAPI.send(room.id, encryptedContent, type, replyTo);
       setMessages((prev) => prev.map((m) => (m.id === tempId ? sent.message : m)));
       setReplyingTo(null);
-      if (type === 'text' && currentRoom.features?.games && currentRoom.type !== 'dm' && !currentRoom.is_favorites) {
+      if (type === 'text' && currentRoom.features?.assistant !== false && currentRoom.features?.games && currentRoom.type !== 'dm' && !currentRoom.is_favorites) {
         void botAPI.gameAction(room.id, 'guess', content).catch(() => undefined);
       }
       
@@ -843,7 +843,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const canLeaveRoom = !(isAzkaban && isBanned); // Нельзя покинуть Азкабан, если забанен
   const myRoomRole = currentRoom.member_roles?.[user?.id || ''] || currentRoom.members_info?.find((m: any) => m.user_id === user?.id)?.role;
   const canManageRoom = (canModerate || isCreator || myRoomRole === 'owner' || myRoomRole === 'admin' || myRoomRole === 'moderator') && !isAzkaban;
-  const roomHelperVisible = currentRoom.type !== 'dm' && !currentRoom.is_favorites;
+  const roomHelperVisible = currentRoom.type !== 'dm' && !currentRoom.is_favorites && currentRoom.features?.assistant !== false;
 
   // Показываем компонент управления комнатой, если он открыт
   if (showRoomManagement) {
@@ -1397,7 +1397,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           <DialogHeader>
             <DialogTitle>Помощник комнаты</DialogTitle>
           </DialogHeader>
-          <BotRoomPanel room={currentRoom} onLaunched={() => setShowBotPanel(false)} />
+          <BotRoomPanel room={currentRoom} hideTitle onLaunched={() => setShowBotPanel(false)} />
         </DialogContent>
       </Dialog>
 
