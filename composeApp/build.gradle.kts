@@ -51,7 +51,7 @@ kotlin {
                 implementation("androidx.core:core-ktx:1.15.0")
                 implementation("androidx.webkit:webkit:1.12.1")
                 implementation("androidx.security:security-crypto:1.1.0-alpha06")
-                implementation(files("../backend/libs/zxing-core-3.5.3.jar"))
+                implementation("com.google.zxing:core:3.5.3")
                 implementation("io.ktor:ktor-client-okhttp:3.3.0")
                 implementation("app.cash.sqldelight:android-driver:2.1.0")
                 implementation("com.google.firebase:firebase-messaging:24.1.0")

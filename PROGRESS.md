@@ -713,3 +713,4 @@
 - Android debug APK пересобран из текущего `main` и установлен поверх на `RRGL108F97K` (`adb install -r`), данные и сессия сохранены; приложение запущено, список чатов открывается, крашей в logcat нет.
 - Добавлен workflow `.github/workflows/prerelease.yml`: по тегу `test-*` (или вручную) собирает Android APK, Windows MSI/EXE/portable, macOS `.app` ZIP и Web-архив и публикует их как GitHub pre-release с `SHA256SUMS.txt` (существующие release/Windows workflows остаются ручными/по тегам `v*`).
 - Тестовый тег `test-20261225-1` отправлен в GitHub для запуска pre-release сборки.
+- CI-долг: `zxing-core-3.5.3.jar` лежал в игнорируемом `backend/libs/` и отсутствовал в git, из-за чего Android/backend сборки в CI падали; зависимость переведена на Maven `com.google.zxing:core:3.5.3`, добавлен fallback `mavenCentral()` и исправлено условие release-signing (`secrets` в `if`).
