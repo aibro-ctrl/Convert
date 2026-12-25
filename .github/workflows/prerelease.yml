@@ -1,0 +1,155 @@
+name: Test pre-release
+
+# Publishes installable test builds (Android APK, Windows MSI/EXE/portable, macOS app, Web bundle)
+# as a GitHub pre-release. Existing release/windows workflows stay manual; this one runs for test-* tags
+# or can be started manually.
+on:
+  push:
+    tags: ['test-*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: test-prerelease-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  android:
+    name: Android test APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - name: Build test APK
+        env:
+          CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
+        run: ./gradlew :composeApp:assembleDebug --console=plain
+      - name: Collect APK
+        run: |
+          mkdir -p dist-android
+          cp composeApp/build/outputs/apk/debug/composeApp-debug.apk dist-android/Convert-2.0.0-android-test.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-test-build
+          path: dist-android/*
+
+  windows:
+    name: Windows test installers
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build MSI, EXE and portable app
+        shell: pwsh
+        env:
+          CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
+        run: .\gradlew.bat :composeApp:packageMsi :composeApp:packageExe :composeApp:createDistributable --console=plain
+      - name: Collect Windows builds
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          $files = Get-ChildItem -Path composeApp\build\compose\binaries -Recurse -Include *.msi,*.exe
+          if (-not $files) { throw 'No Windows installers were produced' }
+          foreach ($file in $files) { Copy-Item $file.FullName -Destination dist-windows -Force }
+          $portable = 'composeApp\build\compose\binaries\main\app\Convert'
+          if (Test-Path $portable) {
+            Compress-Archive -Path $portable -DestinationPath 'dist-windows\Convert-2.0.0-windows-portable-test.zip' -Force
+          }
+          Get-ChildItem dist-windows | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-build
+          path: dist-windows/*
+
+  macos:
+    name: macOS test app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x gradlew
+      - name: Build macOS app
+        run: ./gradlew :composeApp:createDistributable --console=plain
+      - name: Package macOS app
+        run: |
+          mkdir -p dist-macos
+          APP="$(find composeApp/build/compose/binaries/main -maxdepth 4 -name '*.app' -type d | head -1)"
+          if [ -z "$APP" ]; then echo "macOS app not found"; exit 1; fi
+          ditto -c -k --sequesterRsrc --keepParent "$APP" dist-macos/Convert-2.0.0-macos-test.zip
+          ls -lh dist-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-test-build
+          path: dist-macos/*
+
+  web:
+    name: Web test bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck && npm test && npx vite build
+      - run: |
+          mkdir -p dist-web
+          tar -czf dist-web/Convert-2.0.0-web-test.tar.gz -C build .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-test-build
+          path: dist-web/*
+
+  release:
+    needs: [android, windows, macos, web]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare files and checksums
+        run: |
+          mkdir -p release-files
+          find artifacts -type f -exec cp -f {} release-files/ \;
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+      - name: Publish GitHub pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('test-build-{0}', github.run_number) }}
+          name: Конверт — тестовая сборка ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Тестовая (pre-release) сборка из коммита `${{ github.sha }}`.
+
+            В релизе:
+            - Android APK для установки на телефон (`Convert-2.0.0-android-test.apk`, debug-подпись);
+            - Windows MSI/EXE и портативная сборка;
+            - macOS `.app` в ZIP;
+            - Web-сборка (`Convert-2.0.0-web-test.tar.gz`);
+            - `SHA256SUMS.txt`.
+
+            Установщики не подписаны сертификатами — Windows SmartScreen и macOS Gatekeeper могут показать предупреждение. Это сборка для тестирования, не стабильный релиз.
+          files: release-files/*

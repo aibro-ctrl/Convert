@@ -706,3 +706,10 @@
 - **E2EE QR**: в карточке «Безопасность переписки» рядом с 60-значным кодом теперь показывается QR, сгенерированный полностью в браузере (`qrcode-generator`, `src/utils/qr.ts`) — сервер не участвует в кодировании. Добавлены Vitest-тесты `qr.test.ts`; LIM-07 остаётся частично открытым только из-за key transparency.
 - **Compose Desktop (BUG-32 частично)**: `VoiceRecorder` на Desktop реализован через `javax.sound.sampled` (WAV 16 кГц mono, запись в фоновом потоке, отмена/остановка с закрытием линии), `AudioPlayer` проигрывает WAV через `Clip` (включая локальные file:// и удалённые URL). Кружки на Desktop по-прежнему отправляются готовым файлом; текст настроек обновлён.
 - **Проверки**: `npm test` — 80/80, `npm run typecheck`, `npm run build`, `:composeApp:compileKotlinDesktop` — PASS; Web выложен атомарно на VPS1 и VPS2.
+
+
+## Stage 48: обновление Android на телефоне и тестовый pre-release
+
+- Android debug APK пересобран из текущего `main` и установлен поверх на `RRGL108F97K` (`adb install -r`), данные и сессия сохранены; приложение запущено, список чатов открывается, крашей в logcat нет.
+- Добавлен workflow `.github/workflows/prerelease.yml`: по тегу `test-*` (или вручную) собирает Android APK, Windows MSI/EXE/portable, macOS `.app` ZIP и Web-архив и публикует их как GitHub pre-release с `SHA256SUMS.txt` (существующие release/Windows workflows остаются ручными/по тегам `v*`).
+- Тестовый тег `test-20261225-1` отправлен в GitHub для запуска pre-release сборки.
