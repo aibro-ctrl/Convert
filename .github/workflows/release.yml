@@ -17,8 +17,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0" >/dev/null
+      - name: Prepare Android SDK
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then SDKMANAGER="$(find "$SDK" -name sdkmanager -type f 2>/dev/null | head -1)"; fi
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0" >/dev/null
+          fi
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
       - name: Build APK/AAB
@@ -26,13 +35,13 @@ jobs:
           CONVERT_API_URL: ${{ vars.CONVERT_API_URL || 'https://chat.example.com' }}
         run: ./gradlew :composeApp:assembleDebug :composeApp:bundleRelease --console=plain
       - name: Optional release signing
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then echo "Keystore secret not supplied; keeping debug-signed APK"; exit 0; fi
           echo "Keystore supplied. Configure signingConfigs in composeApp/build.gradle.kts or use apksigner:"
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.keystore
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)"
