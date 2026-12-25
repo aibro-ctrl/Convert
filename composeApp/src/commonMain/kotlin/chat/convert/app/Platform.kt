@@ -72,6 +72,9 @@ expect suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.Im
 /** Decodes PNG/JPEG bytes (for example a TOTP or QR-login code) into a Compose bitmap. */
 expect fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap?
 
+/** Encodes a QR code fully on the client (keys/safety numbers never leave the device). */
+expect fun encodeQrBitmap(text: String, size: Int = 420): androidx.compose.ui.graphics.ImageBitmap?
+
 /** Platform audio recorder used for voice messages. Returns false from [start] when recording is unavailable. */
 expect class VoiceRecorder() {
     val isRecording: Boolean

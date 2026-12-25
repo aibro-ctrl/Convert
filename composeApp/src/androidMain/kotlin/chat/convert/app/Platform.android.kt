@@ -703,6 +703,21 @@ internal fun decodeOrientedBitmap(bytes: ByteArray): Bitmap? = runCatching {
 actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
     decodeOrientedBitmap(bytes)?.asImageBitmap()
 
+actual fun encodeQrBitmap(text: String, size: Int): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+    val hints = mapOf(
+        com.google.zxing.EncodeHintType.MARGIN to 1,
+        com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+    )
+    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size, hints)
+    val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+    for (y in 0 until matrix.height) {
+        for (x in 0 until matrix.width) {
+            bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        }
+    }
+    bitmap.asImageBitmap()
+}.getOrNull()
+
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
         val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url
@@ -1196,30 +1211,34 @@ private fun cropAvatarBitmap(bitmap: Bitmap, offset: Offset, zoom: Float, viewpo
 @Composable
 actual fun PlatformVideoNote(url: String, modifier: Modifier) {
     val context = LocalContext.current
-    var playing by remember(url) { mutableStateOf(false) }
-    var player by remember(url) { mutableStateOf<ExoPlayer?>(null) }
-    LaunchedEffect(playing, url) {
-        if (playing && url.isNotBlank()) {
-            val exo = ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(url))
-                repeatMode = Player.REPEAT_MODE_ONE
-                addListener(object : Player.Listener {
-                    override fun onPlayerError(error: PlaybackException) {
+    val playUrl = remember(url) { chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url }
+    var playing by remember(playUrl) { mutableStateOf(false) }
+    var failed by remember(playUrl) { mutableStateOf(false) }
+    var player by remember(playUrl) { mutableStateOf<ExoPlayer?>(null) }
+    DisposableEffect(playUrl) {
+        val exo = if (playUrl.isNotBlank()) ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(playUrl))
+            repeatMode = Player.REPEAT_MODE_ONE
+            volume = 0f
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    playing = false
+                    failed = true
+                }
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED) {
                         playing = false
+                        seekTo(0)
                     }
-                })
-                prepare()
-                playWhenReady = true
-            }
-            player = exo
-        } else {
-            player?.release()
-            player = null
-        }
-    }
-    DisposableEffect(url) {
+                }
+            })
+            // Prepared but paused: the first decoded frame is the preview (no black shutter/play tile).
+            prepare()
+            playWhenReady = false
+        } else null
+        player = exo
         onDispose {
-            player?.release()
+            exo?.release()
             player = null
         }
     }
@@ -1229,20 +1248,30 @@ actual fun PlatformVideoNote(url: String, modifier: Modifier) {
                 PlayerView(ctx).apply {
                     useController = false
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    setKeepContentOnPlayerReset(true)
                 }
             },
             update = { view -> view.player = player },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().clickable(enabled = playUrl.isNotBlank() && !failed) {
+                val exo = player ?: return@clickable
+                if (exo.isPlaying) {
+                    exo.pause()
+                    playing = false
+                } else {
+                    if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0)
+                    exo.play()
+                    playing = true
+                }
+            },
         )
-        if (!playing) {
+        if (!playing && !failed) {
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.10f)).clickable(enabled = url.isNotBlank()) { playing = true },
+                Modifier.size(42.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color.Black.copy(alpha = 0.38f)),
                 contentAlignment = Alignment.Center,
-            ) { Text("▶", color = Color.White, fontSize = 34.sp) }
-        } else {
-            Box(Modifier.fillMaxSize().clickable { playing = false })
+            ) { Text("▶", color = Color.White, fontSize = 20.sp) }
         }
+        if (failed) Text("Не удалось воспроизвести", color = Color.White, fontSize = 12.sp)
     }
 }
 

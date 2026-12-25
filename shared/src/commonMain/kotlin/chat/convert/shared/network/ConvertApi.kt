@@ -477,6 +477,10 @@ class ConvertApi(
     suspend fun petLeaderboard(): JsonObject = get("/bot/pet/leaderboard")
     suspend fun postRoomPet(id: String): JsonObject = post("/conversations/$id/bot/pet")
     suspend fun postRoomPetRating(id: String): JsonObject = post("/conversations/$id/bot/pet/rating")
+    suspend fun postRoomPetBattle(id: String, target: String = ""): JsonObject =
+        send(HttpMethod.Post, "/conversations/$id/bot/pet/battle", PetBattleBody(target))
+    suspend fun roomGameState(id: String): JsonObject = get("/conversations/$id/bot/game")
+    suspend fun santaState(id: String): JsonObject = get("/conversations/$id/bot/santa")
     suspend fun botProfile(): BotProfile = get("/bot/profile")
     suspend fun updateBotProfile(birthday: String? = null, birthdayGreetings: Boolean? = null): BotProfile =
         send(HttpMethod.Patch, "/bot/profile", BotProfileBody(birthday, birthdayGreetings))

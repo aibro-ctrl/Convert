@@ -1996,6 +1996,8 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
     var selectionMode by remember(conv.id) { mutableStateOf(false) }
     var selectedMessageIds by remember(conv.id) { mutableStateOf<Set<String>>(emptySet()) }
     var showManage by remember { mutableStateOf(false) }
+    var showAssistant by remember(conv.id) { mutableStateOf(false) }
+    var peerProfile by remember { mutableStateOf<User?>(null) }
     var showSearch by remember(conv.id) { mutableStateOf(false) }
     var searchQuery by remember(conv.id) { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -2162,6 +2164,13 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                                     }
                                 },
                                 leadingIcon = { Icon(if (friendStatus == "incoming") Icons.Default.Check else Icons.Default.PersonAdd, null) },
+                            )
+                        }
+                        if (conv.isDirect && conv.otherUser != null) {
+                            DropdownMenuItem(
+                                text = { Text("Профиль и безопасность") },
+                                onClick = { menu = false; peerProfile = conv.otherUser },
+                                leadingIcon = { Icon(Icons.Default.Person, null) },
                             )
                         }
                         DropdownMenuItem(
@@ -2382,6 +2391,11 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
                         }
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
+                        if (conv.type != "direct" && !conv.isFavorites && conv.features.assistant) {
+                            IconButton(onClick = { showAssistant = true }, enabled = !recording, modifier = Modifier.size(46.dp)) {
+                                Icon(Icons.Default.SmartToy, "Помощник комнаты", tint = colors.accent)
+                            }
+                        }
                         Box {
                             IconButton(onClick = { attachOpen = true }, enabled = !recording, modifier = Modifier.size(46.dp)) { Icon(Icons.Default.AttachFile, "Прикрепить", tint = colors.textSecondary) }
                             DropdownMenu(expanded = attachOpen, onDismissRequest = { attachOpen = false }) {
@@ -2527,6 +2541,8 @@ private fun ChatPane(controller: AppController, conv: Conversation, me: User) {
         }
     }
     if (showManage) MembersDialog(controller, conv, me) { showManage = false }
+    if (showAssistant) RoomAssistantDialog(controller, conv) { showAssistant = false }
+    peerProfile?.let { target -> PeerProfileDialog(controller, target, me) { peerProfile = null } }
     if (forwardTargets.isNotEmpty()) {
         ForwardMessageDialog(controller, forwardTargets) {
             forwardTargets = emptyList()
@@ -2816,7 +2832,7 @@ private fun MessageRow(
                     when {
                         message.type == "voice" || message.type == "audio" -> VoiceBubble(mine = mine, playing = playing, hasUrl = firstUrl.isNotBlank(), onPlay = onPlayVoice)
                         message.type == "video_note" -> {
-                            Box(Modifier.size(188.dp).clip(CircleShape).background(Color(0xFF0C0D14))) {
+                            Box(Modifier.size(188.dp).clip(CircleShape)) {
                                 PlatformVideoNote(firstUrl, Modifier.fillMaxSize())
                             }
                         }
@@ -2850,6 +2866,8 @@ private fun MessageRow(
                                 val isPlainUrl = message.content.trim().startsWith("http://") || message.content.trim().startsWith("https://")
                                 if (isPlainUrl) {
                                     MediaCard(title = "Вложение", subtitle = "Нажмите, чтобы открыть", icon = Icons.Default.InsertDriveFile, mine = mine, onClick = { PlatformBridge.openUrl(message.content.trim()) })
+                                } else if (message.content.startsWith("🏆 Таблица лидеров") || message.content.startsWith("🏆 Рейтинг питомцев")) {
+                                    LeaderboardContent(message.content)
                                 } else {
                                     Text(message.content, style = MaterialTheme.typography.bodyMedium, fontSize = contentSizeSp.sp, lineHeight = (contentSizeSp * 1.4f).sp)
                                 }
@@ -3915,6 +3933,7 @@ private fun ProfilePane(controller: AppController, user: User) {
             }
         }
         BotProfileCard(controller)
+        OwnPetCard(controller, user.id)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Личные данные", fontWeight = FontWeight.SemiBold)
@@ -4147,6 +4166,17 @@ private val ACHIEVEMENT_CATALOG = listOf(
     Ach("perfect_taste", "Безупречный вкус", "Установить кастомную тему для чата", "🎨", 1),
     Ach("striker", "Стрикер", "Не терять ежедневную активность 30 дней подряд", "🔥", 30),
     Ach("new_year_miracle", "Новогоднее чудо", "Написать сообщение 1 января в 00:01", "🎄", 1),
+    Ach("first_game_point", "Первый балл", "Заработать первое очко в игре помощника комнаты", "🎯", 1),
+    Ach("word_wizard", "Мастер анаграмм", "Набрать 10 очков в «Анаграммах»", "🔤", 10),
+    Ach("quiz_erudite", "Эрудит", "Набрать 25 очков в «Викторине»", "🧠", 25),
+    Ach("crocodile_actor", "Мастер пантомимы", "Набрать 10 очков в «Крокодиле»", "🐊", 10),
+    Ach("game_champion", "Чемпион игр", "Набрать 50 очков во всех играх вместе", "🏆", 50),
+    Ach("pet_owner", "Заботливый хозяин", "Завести питомца в разделе «Тамагочи»", "🐾", 1),
+    Ach("pet_caretaker", "Лучший друг", "Выполнить 10 действий ухода за питомцем", "🍖", 10),
+    Ach("pet_growth", "Взросление", "Поднять питомца до 5 уровня", "⭐", 5),
+    Ach("pet_fighter", "Боевой питомец", "Выиграть 5 боёв питомцев", "⚔️", 5),
+    Ach("pet_arena_legend", "Легенда арены", "Достичь рейтинга питомца 100", "🍀", 100),
+    Ach("pet_streak", "Неразлучные", "Заходить к питомцу 7 дней подряд", "🔥", 7),
 )
 
 @Composable
@@ -4505,6 +4535,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
         add(Triple("chats", "Чаты", Icons.Default.Chat))
         add(Triple("notifications", "Уведомления", Icons.Default.Notifications))
         add(Triple("achievements", "Достижения", Icons.Default.Star))
+        add(Triple("tamagotchi", "Тамагочи", Icons.Default.Pets))
         add(Triple("devices", "Устройства", Icons.Default.Devices))
         add(Triple("server", "Сервер и сеть", Icons.Default.Public))
         if (user.role == "admin") add(Triple("users", "Пользователи", Icons.Default.Group))
@@ -4657,6 +4688,7 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         }
                     }
                     "achievements" -> AchievementsSection(controller)
+                    "tamagotchi" -> TamagotchiSection(controller)
                     "devices" -> {
                         SettingsSection("Устройства", "Активные сессии вашего аккаунта. Удалённое устройство потребует повторный вход.") {
                             if (devicesLoading) {
@@ -4829,5 +4861,435 @@ private fun IncomingCallDialog(controller: AppController, call: Call) {
 private fun ActiveCallOverlay(controller: AppController, state: ActiveCallState) {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         PlatformCallScreen(url = controller.platformCallUrl(state), onEnded = { controller.finishCall() })
+    }
+}
+
+private fun JsonObject.jStr(key: String): String = this[key]?.jsonPrimitive?.contentOrNull.orEmpty()
+private fun JsonObject.jInt(key: String): Int = this[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+private fun JsonObject.jBool(key: String): Boolean = this[key]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+
+private val PET_SPECIES = listOf(
+    "cat" to "🐱 Кот", "dog" to "🐶 Пёс", "dragon" to "🐉 Дракончик", "fox" to "🦊 Лис", "panda" to "🐼 Панда",
+    "turtle" to "🐢 Черепаха", "parrot" to "🦜 Попугай", "snake" to "🐍 Змей", "rabbit" to "🐰 Кролик", "penguin" to "🐧 Пингвин",
+)
+
+private val PET_ACTIONS = listOf(
+    "feed" to "🍖 Кормить", "play" to "🎾 Играть", "walk" to "🚶 Гулять", "clean" to "🧹 Убрать",
+    "heal" to "💊 Лечить", "sleep" to "💤 Спать", "vacation" to "🏖 Отпуск",
+)
+
+@Composable
+private fun PetProfileCard(pet: JsonObject, detailed: Boolean = true) {
+    val colors = convertColors
+    val name = pet.jStr("name")
+    if (name.isBlank()) return
+    Surface(
+        shape = RoundedCornerShape(18.dp), color = colors.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(pet.jStr("emoji").ifBlank { "🐾" }, fontSize = 34.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(name, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        listOfNotNull(
+                            pet.jStr("speciesName").takeIf { it.isNotBlank() },
+                            "ур. ${pet.jInt("level")}",
+                            pet.jStr("stage").takeIf { it.isNotBlank() },
+                        ).joinToString(" · "),
+                        color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("★ ${pet.jInt("rating")}", color = colors.accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text("${pet.jInt("wins")}П / ${pet.jInt("losses")}П", color = colors.textTertiary, fontSize = 11.sp)
+                }
+            }
+            val alive = pet["alive"]?.let { it.jsonPrimitive.contentOrNull != "false" } ?: true
+            if (!alive) Text("Питомец больше не с вами", color = colors.danger, fontSize = 12.sp)
+            val status = listOfNotNull(
+                pet.jStr("healthStatus").takeIf { it.isNotBlank() },
+                pet.jStr("sick").takeIf { it.isNotBlank() }?.let { "болеет: $it" },
+                pet.jStr("mood").takeIf { it.isNotBlank() },
+            )
+            if (status.isNotEmpty()) Text(status.joinToString(" · "), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            if (detailed && alive) {
+                listOf(
+                    "🍖 Еда" to pet.jInt("food"),
+                    "🎾 Радость" to pet.jInt("fun"),
+                    "🧹 Чистота" to pet.jInt("clean"),
+                    "⚡ Энергия" to pet.jInt("energy"),
+                    "❤️ Здоровье" to pet.jInt("health"),
+                ).forEach { (label, value) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text(label, color = colors.textSecondary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                            Text("$value%", color = colors.textTertiary, fontSize = 11.5.sp)
+                        }
+                        LinearProgressIndicator(
+                            progress = { (value.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (value < 30) colors.danger else colors.accent,
+                            trackColor = colors.surfaceHigh,
+                        )
+                    }
+                }
+                Text(
+                    "Монеты: ${pet.jInt("coins")} · Серия дней: ${pet.jInt("dailyStreak")}",
+                    color = colors.textTertiary, style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OwnPetCard(controller: AppController, userId: String) {
+    var pet by remember(userId) { mutableStateOf<JsonObject?>(null) }
+    LaunchedEffect(userId) {
+        pet = runCatching { controller.api.userPet(userId) }.getOrNull()?.takeIf { it.jStr("name").isNotBlank() }
+    }
+    val loaded = pet ?: return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Питомец", fontWeight = FontWeight.SemiBold)
+            PetProfileCard(loaded, detailed = false)
+            Text("Уход и прокачка — в «Настройки → Тамагочи».", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun TamagotchiSection(controller: AppController) {
+    val colors = convertColors
+    val scope = rememberCoroutineScope()
+    var pet by remember { mutableStateOf<JsonObject?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var species by remember { mutableStateOf("cat") }
+    var nameInput by remember { mutableStateOf("") }
+    var renameInput by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("") }
+
+    suspend fun refresh() {
+        val loaded = runCatching { controller.api.botPet() }.getOrNull()
+        pet = loaded?.takeIf { it.jStr("name").isNotBlank() }
+        pet?.let { if (renameInput.isBlank()) renameInput = it.jStr("name") }
+    }
+    LaunchedEffect(Unit) { refresh(); loading = false }
+
+    fun runAction(block: suspend () -> JsonObject, closeAfter: Boolean = false) {
+        scope.launch {
+            busy = true; error = null
+            try {
+                val result = block()
+                info = listOf(result.jStr("message"), result.jStr("battleText")).firstOrNull { it.isNotBlank() }
+                refresh()
+                controller.refreshAchievements()
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось выполнить действие"
+            } finally { busy = false }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (loading) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else if (pet == null) {
+            SettingsSection("Завести питомца", "Выберите вид и имя. Питомец появится в вашем профиле, а уход и бои доступны здесь.") {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PET_SPECIES.forEach { (id, label) ->
+                        val active = id == species
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) colors.accentSoft else colors.surface,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (active) colors.accent else colors.border),
+                            modifier = Modifier.clickable { species = id },
+                        ) { Text(label, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), color = if (active) colors.accent else colors.textPrimary, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium) }
+                    }
+                }
+                OutlinedTextField(nameInput, { nameInput = it.take(24) }, label = { Text("Кличка (необязательно)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                GradientButton(
+                    text = if (busy) "Заводим…" else "Завести питомца",
+                    onClick = { runAction({ controller.api.adoptPet(species, nameInput.trim()) }) },
+                    enabled = !busy,
+                    loading = busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            val current = pet!!
+            SettingsSection("Мой питомец", "Карточка питомца видна в профиле. Уход, игры и бои повышают уровень и рейтинг.") {
+                PetProfileCard(current)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(renameInput, { renameInput = it.take(24) }, label = { Text("Кличка") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { runAction({ controller.api.renamePet(renameInput.trim()) }) }, enabled = !busy && renameInput.trim().length >= 2) { Text("Переименовать") }
+                }
+                Text("Действия", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PET_ACTIONS.forEach { (action, label) ->
+                        OutlinedButton(onClick = { runAction({ controller.api.petAction(action) }) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text(label, fontSize = 12.5.sp)
+                        }
+                    }
+                }
+                Text("Бои", color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(target, { target = it }, label = { Text("Соперник (@username)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { runAction({ controller.api.battlePet(target.trim().removePrefix("@")) }) }, enabled = !busy && target.isNotBlank()) { Text("Вызвать") }
+                }
+                OutlinedButton(onClick = { runAction({ controller.api.rankedPetBattle() }) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("⚔️ Рейтинговый бой") }
+            }
+        }
+        info?.let { Text(it, color = colors.success, style = MaterialTheme.typography.bodySmall) }
+        error?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun SafetyCard(controller: AppController, peerUserId: String) {
+    val colors = convertColors
+    var safety by remember(peerUserId) { mutableStateOf<SafetyInfo?>(null) }
+    var loading by remember(peerUserId) { mutableStateOf(true) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(peerUserId) {
+        loading = true
+        safety = controller.safetyInfo(peerUserId)
+        loading = false
+    }
+    val code = safety?.code.orEmpty()
+    val qr = remember(code) { if (code.isNotBlank()) encodeQrBitmap(code, 420) else null }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Безопасность переписки", fontWeight = FontWeight.SemiBold)
+            when {
+                loading -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                    Text("Вычисляем код…", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                safety == null -> Text("Не удалось получить код безопасности", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                code.isBlank() -> Text("У собеседника пока нет зарегистрированных E2EE-устройств", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                else -> {
+                    Text("Сверьте код с собеседником по другому каналу. Если коды совпадают, ключи устройств не подменены.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            code,
+                            Modifier.padding(12.dp),
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
+                    }
+                    if (qr != null) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(210.dp).clip(RoundedCornerShape(16.dp)).background(Color.White), contentAlignment = Alignment.Center) {
+                                Image(bitmap = qr, contentDescription = "QR-код для сверки кода безопасности", modifier = Modifier.fillMaxSize().padding(8.dp))
+                            }
+                        }
+                    }
+                    Text("Активных E2EE-устройств: ${safety?.devices ?: 0}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    Text("Если ключ устройства собеседника менялся, код изменится — сверьте его перед отправкой чувствительных данных.", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            controller.copyMessageText(code)
+                            copied = true
+                        }) { Text(if (copied) "Код скопирован" else "Скопировать код") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeerProfileDialog(controller: AppController, target: User, me: User, onDismiss: () -> Unit) {
+    val colors = convertColors
+    var pet by remember(target.id) { mutableStateOf<JsonObject?>(null) }
+    LaunchedEffect(target.id) {
+        pet = runCatching { controller.api.userPet(target.id) }.getOrNull()?.takeIf { it.jStr("name").isNotBlank() }
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 720.dp)) {
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Avatar(target.displayNameOrUsername, 56, target.avatarUrl, frame = target.avatarFrame)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            target.displayNameOrUsername,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = parseHexColor(target.nicknameColorHex) ?: colors.textPrimary,
+                        )
+                        Text("@${target.username}${if (target.id == me.id) " · это вы" else ""}", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                        if (target.isBot) Text("Бот", color = colors.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                if (!target.statusText.isNullOrBlank()) Text(target.statusText!!, color = colors.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    when {
+                        target.isBanned -> "Заблокирован"
+                        target.isMuted -> "Отправка сообщений ограничена"
+                        target.isOnline -> "В сети"
+                        else -> "Не в сети"
+                    },
+                    color = if (target.isBanned || target.isMuted) colors.danger else colors.textSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                pet?.let { PetProfileCard(it, detailed = false) }
+                if (target.id != me.id) SafetyCard(controller, target.id)
+                GradientButton("Закрыть", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun RoomAssistantDialog(controller: AppController, conv: Conversation, onDismiss: () -> Unit) {
+    val colors = convertColors
+    val scope = rememberCoroutineScope()
+    val features = conv.features
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var info by remember { mutableStateOf<String?>(null) }
+    var difficulty by remember { mutableStateOf("средне") }
+    var battleTarget by remember { mutableStateOf("") }
+    var santa by remember { mutableStateOf<JsonObject?>(null) }
+    var wish by remember { mutableStateOf("") }
+
+    suspend fun loadSanta() {
+        if (!features.assistant || !features.secretSanta) return
+        runCatching { controller.api.santaState(conv.id) }.onSuccess {
+            santa = it
+            if (wish.isBlank()) wish = it.jStr("myWish")
+        }
+    }
+    LaunchedEffect(conv.id, features.secretSanta) { loadSanta() }
+
+    fun run(block: suspend () -> JsonObject?, ok: String? = null, closeAfter: Boolean = false) {
+        scope.launch {
+            busy = true; error = null
+            try {
+                val res = block()
+                if (res != null && res["state"] is JsonObject && features.secretSanta) {
+                    santa = res["state"] as JsonObject
+                }
+                if (ok != null) info = ok
+                loadSanta()
+                controller.refreshAchievements()
+                if (closeAfter) onDismiss()
+            } catch (e: Exception) {
+                error = e.message ?: "Не удалось выполнить действие"
+            } finally { busy = false }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(Modifier.widthIn(max = 540.dp).fillMaxWidth().heightIn(max = 700.dp)) {
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.SmartToy, null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Помощник комнаты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Закрыть", tint = colors.textSecondary) }
+                }
+                val nothing = !features.games && !features.horoscope && !features.secretSanta && !features.pets && !features.captcha && !features.birthdays
+                if (nothing) {
+                    Text("Все функции помощника сейчас выключены. Создатель комнаты или назначенный помощник может включить их в разделе «Управление чатом».", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (features.games) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("🎮 Игры", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Выберите сложность и запустите игру. Все раунды, подсказки и ответы приходят в чат. В чате можно написать ответ, «лидеры» или «стоп».", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("легко" to "Легко", "средне" to "Средне", "сложно" to "Сложно").forEach { (key, label) ->
+                                    val active = difficulty == key
+                                    if (active) Button(onClick = { difficulty = key }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(label, fontSize = 12.5.sp) }
+                                    else OutlinedButton(onClick = { difficulty = key }, enabled = !busy, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(label, fontSize = 12.5.sp) }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("anagram" to "Анаграммы", "quiz" to "Викторина", "crocodile" to "Крокодил").forEach { (kind, label) ->
+                                    OutlinedButton(onClick = { run({ controller.api.startRoomGame(conv.id, kind, difficulty) }, "$label запущены — играйте в чате", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                                        Text(label, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { run({ controller.api.roomGameAction(conv.id, "guess", "лидеры") }, "Рейтинг отправлен в чат", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("🏆 Рейтинг в чат", fontSize = 12.5.sp) }
+                                OutlinedButton(onClick = { run({ controller.api.roomGameAction(conv.id, "stop") }, "Игра остановлена", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("⏹ Стоп", fontSize = 12.5.sp) }
+                            }
+                        }
+                    }
+                }
+                if (features.horoscope) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("🔮 Гороскоп", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            OutlinedButton(onClick = { run({ controller.api.postRoomHoroscope(conv.id) }, "Гороскоп отправлен в чат", true) }, enabled = !busy) { Text("Отправить гороскоп в чат") }
+                        }
+                    }
+                }
+                if (features.pets) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("🐾 Тамагочи", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text("Уход и прокачка — в «Настройки → Тамагочи». В чат можно отправить карточку питомца, рейтинг или вызвать соперника на бой.", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { run({ controller.api.postRoomPet(conv.id) }, "Карточка питомца отправлена", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("Показать питомца", fontSize = 12.5.sp) }
+                                OutlinedButton(onClick = { run({ controller.api.postRoomPetRating(conv.id) }, "Рейтинг питомцев отправлен", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("🏆 Рейтинг питомцев", fontSize = 12.5.sp) }
+                                OutlinedButton(onClick = { run({ controller.api.postRoomPetBattle(conv.id) }, "Рейтинговый бой проведён", true) }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("⚔️ Рейтинговый бой", fontSize = 12.5.sp) }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(battleTarget, { battleTarget = it }, label = { Text("Ник соперника") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedButton(onClick = { run({ controller.api.postRoomPetBattle(conv.id, battleTarget.trim()) }, "Бой проведён", true) }, enabled = !busy && battleTarget.isNotBlank()) { Text("Вызвать") }
+                            }
+                        }
+                    }
+                }
+                if (features.secretSanta && santa != null) {
+                    val state = santa!!
+                    val joined = state.jBool("joined")
+                    val drawn = state.jBool("drawn")
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("🎅 Тайный Санта", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            OutlinedTextField(wish, { wish = it }, label = { Text("Пожелание (что хотите получить)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(onClick = { run({ controller.api.santaAction(conv.id, "join", wish) }, if (joined) "Пожелание обновлено" else "Вы записаны в Тайного Санту") }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text(if (joined) "Обновить пожелание" else "Участвовать", fontSize = 12.5.sp) }
+                                if (joined && !drawn) OutlinedButton(onClick = { run({ controller.api.santaAction(conv.id, "leave") }, "Вы вышли из Тайного Санты") }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("Выйти", fontSize = 12.5.sp) }
+                                if (!drawn) OutlinedButton(onClick = { run({ controller.api.santaAction(conv.id, "draw") }, "Жеребьёвка проведена") }, enabled = !busy, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) { Text("Жеребьёвка", fontSize = 12.5.sp) }
+                            }
+                            val recipient = state["recipient"] as? JsonObject
+                            if (recipient != null) {
+                                Text(
+                                    "Ваш подопечный: ${recipient.jStr("name")} (@${recipient.jStr("username")})" +
+                                        if (recipient.jStr("wish").isNotBlank()) "\nПожелание: ${recipient.jStr("wish")}" else "",
+                                    color = colors.textPrimary, style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (features.captcha || features.birthdays) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (features.birthdays) Text("🎂 Поздравления с днём рождения включены", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                        if (features.captcha) Text("🛡 Капча для новых участников включена", color = colors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                info?.let { Text(it, color = colors.success, style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
     }
 }

@@ -350,6 +350,23 @@ actual object PlatformBridge {
 actual fun decodeImageBitmap(bytes: ByteArray): androidx.compose.ui.graphics.ImageBitmap? =
     runCatching { org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
 
+actual fun encodeQrBitmap(text: String, size: Int): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+    val hints = mapOf(
+        com.google.zxing.EncodeHintType.MARGIN to 1,
+        com.google.zxing.EncodeHintType.CHARACTER_SET to "UTF-8",
+    )
+    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, size, size, hints)
+    val image = BufferedImage(matrix.width, matrix.height, BufferedImage.TYPE_INT_RGB)
+    for (y in 0 until matrix.height) {
+        for (x in 0 until matrix.width) {
+            image.setRGB(x, y, if (matrix[x, y]) 0x000000 else 0xFFFFFF)
+        }
+    }
+    org.jetbrains.skia.Image.makeFromEncoded(
+        ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
+    ).toComposeImageBitmap()
+}.getOrNull()
+
 actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     runCatching {
         val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(url) ?: url

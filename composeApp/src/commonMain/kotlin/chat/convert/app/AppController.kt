@@ -115,6 +115,12 @@ data class QrLoginState(
     val approved: Boolean = false,
 )
 
+/** 60-digit safety code shown in user profiles; computed on-device from identity keys. */
+data class SafetyInfo(
+    val code: String,
+    val devices: Int,
+)
+
 data class MeshUiState(
     val status: String = "IDLE",
     val ready: Boolean = false,
@@ -939,6 +945,20 @@ class AppController(
         _typing.value = emptyMap()
     }
 
+    /** Media links stored in old history may still point to HTTPS/another port of the same test node. */
+    private fun resolveAttachmentUrl(raw: String): String {
+        val resolved = chat.convert.shared.network.MediaUrlResolver.resolve(raw) ?: raw
+        if (resolved != raw) return resolved
+        val base = api.baseUrl.trimEnd('/')
+        val target = runCatching { io.ktor.http.Url(raw) }.getOrNull() ?: return raw
+        val current = runCatching { io.ktor.http.Url(base) }.getOrNull() ?: return raw
+        if (target.host.equals(current.host, ignoreCase = true) && target.protocol.name != current.protocol.name) {
+            val query = if (target.encodedQuery.isNotEmpty()) "?" + target.encodedQuery else ""
+            return base + target.encodedPath + query
+        }
+        return raw
+    }
+
     private suspend fun decryptMessageLocal(message: Message): Message {
         val decrypted = runCatching { e2ee.decryptEnvelope(message.content) }.getOrNull()
         if (decrypted == null) {
@@ -951,7 +971,7 @@ class AppController(
             if (ref == null) att else {
                 val localUrl = runCatching {
                     val url = att.url ?: return@runCatching null
-                    val cipher = http.get(url).body<ByteArray>()
+                    val cipher = http.get(resolveAttachmentUrl(url)).body<ByteArray>()
                     val plain = e2ee.decryptAttachment(ref, cipher)
                     PlatformBridge.cacheDecryptedFile(ref.fileName ?: att.fileName, plain)
                 }.getOrNull()
@@ -1036,6 +1056,13 @@ class AppController(
                 if (editingId == null) upsertMessage(local) else replaceMessage(local)
                 upsertConversation(conv.copy(lastMessage = local, lastMessageAt = local.createdAt))
                 if (editingId == null) reportClientAchievements(trimmed, type)
+                // Room games listen to chat messages: a plain answer triggers guess logic on the server.
+                // The message itself stays an E2EE envelope in the chat history.
+                if (editingId == null && type == "text" && attachmentIds.isEmpty() && trimmed.isNotEmpty() &&
+                    conv.type != "direct" && !conv.isFavorites && conv.features.assistant && conv.features.games
+                ) {
+                    runCatching { api.roomGameAction(conv.id, "guess", trimmed) }
+                }
                 refreshAchievements()
                 onDone()
             } catch (e: Exception) {
@@ -1466,6 +1493,28 @@ class AppController(
             runCatching { api.achievements() }.onSuccess { _achievements.value = it.achievements }
         }
     }
+
+    /** Computes the deterministic 60-digit safety code shared with [peerUserId]. */
+    suspend fun safetyInfo(peerUserId: String): SafetyInfo? = runCatching {
+        val ownKey = e2ee.ensureRegistered().identityPublic.trim()
+        val peerKeys = api.e2eeBundles(peerUserId).bundles
+            .map { it.identityKey.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+        if (peerKeys.isEmpty()) return@runCatching SafetyInfo("", 0)
+        val material = "convert-safety-v1:$ownKey|${peerKeys.joinToString("|")}"
+        val digest = E2eeCrypto.sha256(material.encodeToByteArray()) + E2eeCrypto.sha256("$material:2".encodeToByteArray())
+        val groups = (0 until 12).map { i ->
+            val o = i * 4
+            val value = ((digest[o].toLong() and 0xFF) shl 24) or
+                ((digest[o + 1].toLong() and 0xFF) shl 16) or
+                ((digest[o + 2].toLong() and 0xFF) shl 8) or
+                (digest[o + 3].toLong() and 0xFF)
+            (value % 100000L).toString().padStart(5, '0')
+        }
+        SafetyInfo(groups.joinToString(" "), peerKeys.size)
+    }.getOrNull()
 
     fun refreshNotifications() {
         scope.launch {

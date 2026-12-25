@@ -63,6 +63,7 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation("io.github.kevinnzou:compose-webview-multiplatform:2.0.3")
                 implementation("io.ktor:ktor-client-java:3.3.0")
+                implementation("com.google.zxing:core:3.5.3")
                 implementation("app.cash.sqldelight:sqlite-driver:2.1.0")
                 implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
             }
