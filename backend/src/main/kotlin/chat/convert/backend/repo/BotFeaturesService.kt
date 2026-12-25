@@ -380,26 +380,23 @@ class BotFeaturesService(
         val medals = listOf("🥇", "🥈", "🥉", "4️⃣", "5️⃣")
         val blocks = ArrayList<String>()
         blocks += "🏆 Таблица лидеров"
-        var hasScores = false
         for (kind in listOf("anagram", "quiz", "crocodile")) {
             val lines = ArrayList<String>()
             for (diff in listOf("легко", "средне", "сложно")) {
                 val top = rows.filter { it[0] == kind && it[1] == diff }.take(5)
-                if (top.isEmpty()) continue
-                hasScores = true
-                val entries = top.mapIndexed { i, r -> "${medals.getOrElse(i) { "${i + 1}." }} ${r[3]} — ${r[4]} очк." }.joinToString(" · ")
+                val entries = if (top.isEmpty()) "Пока нет игроков 🎯"
+                else top.mapIndexed { i, r -> "${medals.getOrElse(i) { "${i + 1}." }} ${r[3]} — ${r[4]} очк." }.joinToString(" · ")
                 lines += "${difficultyTitle(diff)}: $entries"
             }
-            if (lines.isNotEmpty()) blocks += "🎮 ${gameTitle(kind)}\n" + lines.joinToString("\n")
+            blocks += "🎮 ${gameTitle(kind)}\n" + lines.joinToString("\n")
         }
-        if (!hasScores) blocks += "Пока нет игроков — сыграйте первую игру в меню помощника."
         val combined = c.query(
             """select p.username, coalesce(p.display_name, p.username) as name, sum(s.points) as total
                from room_game_scores s join profiles p on p.id = s.user_id
                where s.conversation_id = ? group by p.username, p.display_name order by total desc, p.username limit 5""",
             conversationId,
         ) { Triple(it.getString("username"), it.getString("name"), it.getInt("total")) }
-        val totalLines = if (combined.isEmpty()) "Пока нет игроков."
+        val totalLines = if (combined.isEmpty()) "Пока нет игроков 🎯"
         else combined.mapIndexed { i, (_, name, total) -> "${medals.getOrElse(i) { "${i + 1}." }} $name — $total очк." }.joinToString("\n")
         blocks += "📊 Общий рейтинг\n$totalLines"
         return postBotMessageInTx(c, conversationId, blocks.joinToString("\n\n"))

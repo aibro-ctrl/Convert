@@ -543,7 +543,7 @@ class TamagotchiService(private val db: Db) {
 
     fun leaderboardText(c: Connection): String {
         val rows = leaderboardRows(c)
-        if (rows.isEmpty()) return "🏆 Рейтинг питомцев\n\nПока ни у кого нет питомцев — заведите первого в настройках «Тамагочи»."
+        if (rows.isEmpty()) return "🏆 Рейтинг питомцев\n\nПока нет питомцев — заведите первого в настройках «Тамагочи»."
         val medals = listOf("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
         val lines = rows.mapIndexed { i, row ->
             val emoji = row["emoji"]?.jsonPrimitive?.contentOrNull ?: "🐾"

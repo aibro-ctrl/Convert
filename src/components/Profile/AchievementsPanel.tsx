@@ -75,8 +75,6 @@ export function AchievementsPanel({ userId }: AchievementsPanelProps) {
           .filter(([_, a]: [string, any]) => a && a.isUnlocked === true)
           .map(([id, _]) => id);
         
-        console.log('AchievementsPanel: Unlocked achievements:', unlocked);
-        console.log('AchievementsPanel: All achievements data:', Object.keys(data.achievements || {}));
         
         setAchievementData(data);
       } else {

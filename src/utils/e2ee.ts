@@ -675,19 +675,19 @@ export async function canEncryptConversation(memberIds: string[]): Promise<boole
  * message envelope, so the server never sees the key. Falls back to a plain upload when any
  * participant lacks E2EE keys.
  */
-export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null, allowPlaintext: boolean = false, onProgress?: (percent: number) => void): Promise<{ url: string; encrypted: boolean }> {
+export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null, allowPlaintext: boolean = false, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<{ url: string; encrypted: boolean }> {
   const { storageAPI } = await import('./api');
   if (memberIds && memberIds.length > 0) {
     await ensureE2eeRegistered();
     const plain = new Uint8Array(await file.arrayBuffer());
     const encResult = await encryptAttachmentBytes(plain);
     const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
-    const uploaded = await storageAPI.uploadFile(encryptedFile, onProgress);
+    const uploaded = await storageAPI.uploadFile(encryptedFile, onProgress, signal);
     const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
     return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
   }
   if (!allowPlaintext) throw new Error('Не удалось определить участников чата для шифрования вложения.');
-  const uploaded = await storageAPI.uploadFile(file, onProgress);
+  const uploaded = await storageAPI.uploadFile(file, onProgress, signal);
   return { url: uploaded.url, encrypted: false };
 }
 
@@ -727,10 +727,10 @@ export async function encryptForConversation(roomId: string, payload: E2eePayloa
   return encryptForMembers(members, payload);
 }
 
-export async function uploadForConversation(file: File, roomId?: string | null, allowPlaintext: boolean = false, onProgress?: (percent: number) => void): Promise<{ url: string; encrypted: boolean }> {
+export async function uploadForConversation(file: File, roomId?: string | null, allowPlaintext: boolean = false, onProgress?: (percent: number) => void, signal?: AbortSignal): Promise<{ url: string; encrypted: boolean }> {
   const members = roomId ? await getConversationMemberIds(roomId) : null;
   if (!roomId) throw new Error('Не удалось определить чат для шифрования вложения.');
-  return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null, allowPlaintext, onProgress);
+  return uploadFileMaybeEncrypted(file, members && members.length > 0 ? members : null, allowPlaintext, onProgress, signal);
 }
 
 /** Low-level crypto helpers exposed only for cross-implementation interoperability tests. */

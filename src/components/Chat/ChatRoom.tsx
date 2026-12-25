@@ -539,7 +539,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       } else {
         // Шифруем сообщение перед отправкой в базу
         encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, room.type === 'public');
-        console.log('SessionCrypto: Message encrypted for database');
       }
       
       // Отправляем сообщение (зашифрованное или опрос)

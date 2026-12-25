@@ -1336,21 +1336,32 @@ export const storageAPI = {
   uploadFile: async (
     file: File,
     onProgress?: (percent: number) => void,
+    signal?: AbortSignal,
   ): Promise<{ url: string; path: string; id?: string; attachmentId?: string }> => {
     const formData = new FormData();
     formData.append('file', file);
     const uploadOnce = (): Promise<any> => new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const cancelled: any = new Error('Загрузка отменена');
+        cancelled.name = 'AbortError';
+        reject(cancelled);
+        return;
+      }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${apiBase()}/files`);
       xhr.timeout = 120_000;
       const token = authStorage.get('access_token');
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      const onAbort = () => xhr.abort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const cleanup = () => signal?.removeEventListener('abort', onAbort);
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && event.total > 0) {
           onProgress?.(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))));
         }
       };
       xhr.onload = () => {
+        cleanup();
         let payload: any = null;
         try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* ignore */ }
         if (xhr.status >= 200 && xhr.status < 300) {
@@ -1369,9 +1380,14 @@ export const storageAPI = {
           reject(err);
         }
       };
-      xhr.onerror = () => reject(new Error('Сервер недоступен. Проверьте подключение к интернету и повторите попытку.'));
-      xhr.ontimeout = () => reject(new Error('Загрузка заняла слишком много времени. Попробуйте ещё раз.'));
-      xhr.onabort = () => reject(new Error('Загрузка отменена'));
+      xhr.onerror = () => { cleanup(); reject(new Error('Сервер недоступен. Проверьте подключение к интернету и повторите попытку.')); };
+      xhr.ontimeout = () => { cleanup(); reject(new Error('Загрузка заняла слишком много времени. Попробуйте ещё раз.')); };
+      xhr.onabort = () => {
+        cleanup();
+        const cancelled: any = new Error('Загрузка отменена');
+        cancelled.name = 'AbortError';
+        reject(cancelled);
+      };
       xhr.send(formData);
     });
 
@@ -1379,6 +1395,7 @@ export const storageAPI = {
     try {
       data = await uploadOnce();
     } catch (error: any) {
+      if (error?.name === 'AbortError' || signal?.aborted) throw error;
       if (error?.status === 401 && await refreshAccessToken()) {
         data = await uploadOnce();
       } else if (error?.status && error.status >= 500 && await requestMeshFailover()) {

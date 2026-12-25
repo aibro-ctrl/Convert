@@ -173,6 +173,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const isVideoCancelledRef = useRef<boolean>(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   // Обновляем превью видео когда диалог открывается и поток готов
   useEffect(() => {
@@ -425,7 +426,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         } catch (error: any) {
           console.error('Error uploading pasted image:', error);
           setUploadProgress({ show: false, message: '' });
-          toast.error(error.message || 'Ошибка загрузки изображения');
+          if (!isUploadAborted(error)) toast.error(error.message || 'Ошибка загрузки изображения');
         }
         
         return; // Обрабатываем только первое изображение
@@ -436,11 +437,32 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   };
 
   const uploadWithProgress = async (file: File, label: string) => {
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setUploadProgress({ show: true, message: `Загрузка: ${label}`, percent: 0 });
-    return uploadForConversation(file, roomId, allowPlaintext, (percent) => {
-      setUploadProgress({ show: true, message: `Загрузка: ${label} — ${percent}%`, percent });
-    });
+    try {
+      return await uploadForConversation(
+        file,
+        roomId,
+        allowPlaintext,
+        (percent) => {
+          if (!controller.signal.aborted) setUploadProgress({ show: true, message: `Загрузка: ${label} — ${percent}%`, percent });
+        },
+        controller.signal,
+      );
+    } finally {
+      if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
+    }
   };
+
+  const cancelUpload = () => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setUploadProgress({ show: false, message: '' });
+  };
+
+  const isUploadAborted = (error: any) => error?.name === 'AbortError';
 
   const formatPollText = (question: string, options: string[], isAnonymous: boolean) => {
     const anonymousTag = isAnonymous ? ' 🔒 [Анонимный]' : '';
@@ -521,7 +543,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         } catch (error: any) {
           console.error('Error uploading audio:', error);
           setUploadProgress({ show: false, message: '' });
-          toast.error(error.message || 'Ошибка загрузки аудио');
+          if (!isUploadAborted(error)) toast.error(error.message || 'Ошибка загрузки аудио');
         } finally {
           // Останавливаем все треки
           if (audioStreamRef.current) {
@@ -717,7 +739,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         } catch (error: any) {
           console.error('Error uploading video:', error);
           setUploadProgress({ show: false, message: '' });
-          toast.error(error.message || 'Ошибка загрузки видео');
+          if (!isUploadAborted(error)) toast.error(error.message || 'Ошибка загрузки видео');
         }
       };
 
@@ -1111,7 +1133,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     } catch (error: any) {
       console.error('Error uploading file:', error);
       setUploadProgress({ show: false, message: '' });
-      toast.error(error.message || 'Ошибка загрузки файла');
+      if (!isUploadAborted(error)) toast.error(error.message || 'Ошибка загрузки файла');
     }
   };
 
@@ -1128,6 +1150,9 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span className="cv-upload__spinner" />
             <span className="cv-upload__text" style={{ flex: 1 }}>{uploadProgress.message}</span>
+            {uploadProgress.percent !== undefined && (
+              <button type="button" className="cv-upload__cancel" onClick={cancelUpload}>Отмена</button>
+            )}
           </div>
           <span className="cv-upload__bar" aria-hidden="true">
             <i style={{ width: `${Math.max(4, Math.min(100, uploadProgress.percent ?? 8))}%` }} />

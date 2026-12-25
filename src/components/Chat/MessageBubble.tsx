@@ -23,36 +23,20 @@ import { FileText, Download, Play as PlayIcon } from 'lucide-react';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { normalizeAvatarFrame, safeNicknameColor } from '../../utils/profileAppearance';
 import { copyText } from '../../utils/clipboard';
+import { LEADERBOARD_DIFFICULTIES, parseLeaderboard } from '../../utils/leaderboard';
 
-/** Round video message ("кружок"): shows a real first-frame preview and plays with sound on click. */
+/** Round video message ("кружок"): clean inline circle player with a small play button. */
 function CircleVideoMessage({ src }: { src: string }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [playing, setPlaying] = useState(false);
-  const [hasPoster, setHasPoster] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     setPlaying(false);
-    setHasPoster(false);
     setFailed(false);
-    setProgress(0);
+    setLoaded(false);
   }, [src]);
-
-  const capturePoster = () => {
-    const v = ref.current;
-    const canvas = canvasRef.current;
-    if (!v || !canvas || !v.videoWidth || !v.videoHeight) return;
-    try {
-      canvas.width = v.videoWidth;
-      canvas.height = v.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-      setHasPoster(true);
-    } catch { /* tainted or unsupported frame — video element itself remains as fallback */ }
-  };
 
   const toggle = () => {
     const v = ref.current;
@@ -66,73 +50,95 @@ function CircleVideoMessage({ src }: { src: string }) {
   };
 
   return (
-    <div className="cv-vnote-msg-wrap">
+    <div className={`cv-circle${playing ? ' is-playing' : ''}${failed ? ' is-failed' : ''}`}>
       <video
         ref={ref}
         src={src}
         playsInline
         preload="auto"
-        onLoadedData={() => {
-          const v = ref.current;
-          if (!v) return;
-          if (v.currentTime === 0) {
-            try { v.currentTime = Math.min(0.05, (v.duration || 1) / 10); } catch { capturePoster(); }
-          } else {
-            capturePoster();
-          }
-        }}
-        onSeeked={capturePoster}
+        onLoadedData={() => setLoaded(true)}
         onPlay={() => { setPlaying(true); setFailed(false); }}
         onPause={() => setPlaying(false)}
-        onEnded={() => { setPlaying(false); setProgress(0); if (ref.current) ref.current.currentTime = 0; }}
-        onTimeUpdate={() => {
-          const v = ref.current;
-          if (v && Number.isFinite(v.duration) && v.duration > 0) setProgress(Math.max(0, Math.min(1, v.currentTime / v.duration)));
-        }}
-        onError={() => setFailed(true)}
+        onEnded={() => { setPlaying(false); if (ref.current) ref.current.currentTime = 0; }}
+        onError={() => { setFailed(true); setLoaded(true); }}
         onClick={toggle}
       />
-      <canvas ref={canvasRef} className={`cv-vnote-msg__poster${hasPoster && !playing ? ' is-visible' : ''}`} aria-hidden="true" />
-      {!playing && (
-        <button
-          type="button"
-          className="cv-vnote-msg__play"
-          onClick={toggle}
-          aria-label="Воспроизвести видеосообщение"
-          style={{ background: failed ? 'rgba(160, 24, 48, 0.42)' : undefined }}
-        >
+      {!loaded && !failed && <span className="cv-circle__loading" aria-hidden="true" />}
+      {!playing && !failed && (
+        <button type="button" className="cv-circle__play" onClick={toggle} aria-label="Воспроизвести видеосообщение">
           <PlayIcon />
         </button>
       )}
-      {failed && !playing && <span className="cv-vnote-msg__error">Не удалось воспроизвести</span>}
-      <span className="cv-vnote-msg__ring" style={playing || progress > 0 ? { background: `conic-gradient(#fff ${progress * 360}deg, rgba(255,255,255,.22) 0)` } : undefined} aria-hidden="true" />
+      {failed && <span className="cv-circle__error">Не удалось воспроизвести</span>}
     </div>
   );
 }
 
 function LeaderboardContent({ text }: { text: string }) {
-  const blocks = text.split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
-  if (blocks.length === 0) return null;
-  const firstLines = blocks[0].split('\n');
-  const title = firstLines[0];
-  const extraBlocks = firstLines.slice(1).join('\n').trim() ? [firstLines.slice(1).join('\n')] : [];
-  const rest = [...extraBlocks, ...blocks.slice(1)];
-  return (
-    <div className="cv-leaderboard">
-      <div className="cv-leaderboard__title">{title}</div>
-      {rest.length === 0 && <div className="cv-leaderboard__empty">Пока нет данных</div>}
-      {rest.map((block, index) => {
-        const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
-        if (lines.length === 1) {
-          return <div key={index} className="cv-leaderboard__block"><span className="cv-leaderboard__line">{lines[0]}</span></div>;
-        }
-        return (
-          <div key={index} className="cv-leaderboard__block">
-            <div className="cv-leaderboard__heading">{lines[0]}</div>
-            {lines.slice(1).map((line, lineIndex) => <span key={lineIndex} className="cv-leaderboard__line">{line}</span>)}
+  const parsed = parseLeaderboard(text);
+  if (parsed.kind === 'pets') {
+    return (
+      <div className="cv-lb cv-lb--pets">
+        <div className="cv-lb__title">{parsed.title}</div>
+        {parsed.petEntries.length === 0 ? (
+          <div className="cv-lb__empty">Пока нет питомцев — заведите первого в настройках «Тамагочи».</div>
+        ) : (
+          <div className="cv-pet-rank-list">
+            {parsed.petEntries.map((entry, index) => {
+              const [main, ...meta] = entry.split(/\s+·\s+/);
+              return (
+                <div key={index} className="cv-pet-rank">
+                  <span className="cv-pet-rank__main">{main}</span>
+                  {meta.length > 0 && <span className="cv-pet-rank__meta">{meta.join(' · ')}</span>}
+                </div>
+              );
+            })}
           </div>
-        );
-      })}
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="cv-lb">
+      <div className="cv-lb__title">{parsed.title}</div>
+      {parsed.games.length === 0 ? (
+        <div className="cv-lb__empty">Пока нет игроков — сыграйте первую игру в меню помощника.</div>
+      ) : (
+        <div className="cv-lb__table" role="table" aria-label="Таблица лидеров по играм">
+          <div className="cv-lb__head cv-lb__head--game" role="columnheader">Игра</div>
+          {LEADERBOARD_DIFFICULTIES.map((difficulty) => (
+            <div key={difficulty} className="cv-lb__head" role="columnheader">{difficulty}</div>
+          ))}
+          {parsed.games.map((game) => (
+            <React.Fragment key={game.name}>
+              <div className="cv-lb__game" role="rowheader">🎮 {game.name}</div>
+              {LEADERBOARD_DIFFICULTIES.map((difficulty) => {
+                const entries = game.difficulties[difficulty] || [];
+                return (
+                  <div key={difficulty} className="cv-lb__cell" role="cell">
+                    {entries.length === 0 ? (
+                      <span className="cv-lb__empty-inline">Пока нет игроков 🎯</span>
+                    ) : (
+                      entries.map((entry, index) => <span key={index} className="cv-lb__entry">{entry}</span>)
+                    )}
+                  </div>
+                );
+              })}
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+      <div className="cv-lb__overall">
+        <div className="cv-lb__overall-title">{parsed.overallTitle}</div>
+        {parsed.overall.length === 0 ? (
+          <span className="cv-lb__empty-inline">Пока нет игроков 🎯</span>
+        ) : (
+          <div className="cv-lb__overall-list">
+            {parsed.overall.map((entry, index) => <span key={index} className="cv-lb__entry">{entry}</span>)}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -874,7 +880,7 @@ export function MessageBubble({
                   <SimpleAudioPlayer src={fixMediaUrl(decryptedContent || message.content || message.attachments?.[0]?.url || '')} />
                 ) : (message.type as string) === 'video_note' ? (
                   !allowMedia ? mediaPlaceholder('Видеосообщение') : decryptedContent.includes('convert.e2ee.v1') || decryptedContent.includes('#e2ee=') ? (
-                    <div className="cv-vnote-msg-wrap cv-vnote-msg-loading"><span className="cv-upload__spinner" /></div>
+                    <div className="cv-circle cv-circle--loading"><span className="cv-upload__spinner" /></div>
                   ) : (
                     <CircleVideoMessage src={fixMediaUrl(decryptedContent || message.content || message.attachments?.[0]?.url || '')} />
                   )

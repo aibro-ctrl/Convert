@@ -28,7 +28,7 @@
 
 ### Web — `npm test`, `npm run typecheck`, `npm run build`
 
-`npm test` (Vitest, 71 тест в 12 файлах): адаптер API (пользователи, комнаты/DM, сообщения с `clientId`, опросы, профиль, восстановление пароля, звонки, ошибки), E2EE-fallback, mesh connection/httpTransport/conformance/runtime, urlFix (включая gateway-медиа), preview, presence, unread, keyboard layout, legacy-миграция.
+`npm test` (Vitest, 75 тестов в 13 файлах): адаптер API (пользователи, комнаты/DM, сообщения с `clientId`, опросы, профиль, восстановление пароля, звонки, ошибки), E2EE-fallback, mesh connection/httpTransport/conformance/runtime, urlFix (включая gateway-медиа), leaderboard (новый табличный формат, legacy-сообщения и рейтинг питомцев), preview, presence, unread, keyboard layout, legacy-миграция.
 
 `npm run typecheck` — `tsc --noEmit` по всему Web-исходнику (кроме исторического Deno-кода и мёртвого крипто-модуля, исключённых в `tsconfig.json`).
 
@@ -51,7 +51,7 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 | `./gradlew :backend:test` | PASS (интеграционные сценарии API/RLS, звонки, достижения, bot features, mesh/federation на трёх узлах, gateway, hot-standby identity, realtime bus, TOTP, registration guard) |
 | `./gradlew :shared:desktopTest` | PASS |
 | `npm run typecheck` | PASS |
-| `npm test` (Vitest) | 71/71 PASS (12 файлов; см. выше) |
+| `npm test` (Vitest) | 75/75 PASS (13 файлов; см. выше) |
 | `npm run build` (Vite) | PASS |
 | `./gradlew :composeApp:assembleDebug` | PASS, APK ~22 МБ |
 | `./gradlew :composeApp:compileKotlinDesktop` | PASS |
