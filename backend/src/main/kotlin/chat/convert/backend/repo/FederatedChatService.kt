@@ -6,10 +6,13 @@ import chat.convert.backend.api.ConversationDto
 import chat.convert.backend.api.MemberDto
 import chat.convert.backend.api.MessageDto
 import chat.convert.backend.api.MessagesPageDto
+import chat.convert.backend.api.RoomFeatures
+import chat.convert.backend.api.RoomFeaturesRequest
 import chat.convert.backend.api.SendMessageRequest
 import chat.convert.backend.api.UpdateConversationRequest
 import chat.convert.backend.api.UserDto
 import chat.convert.backend.db.Db
+import chat.convert.backend.db.appJson
 import chat.convert.backend.db.exec
 import chat.convert.backend.db.instant
 import chat.convert.backend.db.instantOrNull
@@ -115,6 +118,7 @@ data class FederatedConversationRow(
     val groupOwnerAddress: String? = null,
     val groupVersion: Int = 1,
     val membersJson: String = "[]",
+    val featuresJson: String = "{}",
 )
 
 class FederatedChatService(
@@ -348,6 +352,51 @@ class FederatedChatService(
                 if (ownerId !in localIds) c.exec("update federated_conversations set deleted_at = now() where id = ?", id)
             }
         }
+    }
+
+    fun updateFeatures(conversationId: UUID, actorId: UUID, req: RoomFeaturesRequest): ConversationDto = db.tx { c ->
+        val row = rowById(c, conversationId, actorId) ?: throw ServiceException(404, "Федеративный чат не найден")
+        if (row.conversationType != "group") throw ServiceException(400, "Для личного чата опции помощника недоступны")
+        val actor = groupMembers(row).firstOrNull { it.userId == actorId.toString() } ?: throw ServiceException(403, "Вы не участник этого чата")
+        if (actor.role !in setOf("owner", "admin")) throw ServiceException(403, "Только создатель или помощник может менять опции комнаты")
+        val current = runCatching { appJson.decodeFromString(RoomFeatures.serializer(), row.featuresJson) }.getOrNull() ?: RoomFeatures()
+        val merged = current.copy(
+            games = req.games ?: current.games,
+            pets = req.pets ?: current.pets,
+            birthdays = req.birthdays ?: current.birthdays,
+            captcha = req.captcha ?: current.captcha,
+            horoscope = req.horoscope ?: current.horoscope,
+            secretSanta = req.secretSanta ?: current.secretSanta,
+        )
+        c.exec(
+            "update federated_conversations set features = ?::jsonb, updated_at = now() where thread_id = ?",
+            appJson.encodeToString(RoomFeatures.serializer(), merged), row.threadId,
+        )
+        toConversation(c, rowById(c, conversationId, actorId) ?: row.copy(featuresJson = appJson.encodeToString(RoomFeatures.serializer(), merged)))
+    }
+
+    suspend fun changeMemberRole(actor: UserDto, conversationId: UUID, targetUserId: String, role: String): ConversationDto {
+        if (role !in setOf("admin", "moderator", "member")) throw ServiceException(400, "Недопустимая роль участника")
+        val actorId = UUID.fromString(actor.id)
+        val row = db.readOnly { c -> rowById(c, conversationId, actorId) } ?: throw ServiceException(404, "Федеративный чат не найден")
+        if (row.conversationType != "group") throw ServiceException(400, "Это не федеративная группа")
+        val members = groupMembers(row)
+        val actorMember = members.firstOrNull { it.userId == actor.id } ?: throw ServiceException(403, "Вы не участник этого чата")
+        if (actorMember.role !in setOf("owner", "admin")) throw ServiceException(403, "Недостаточно прав")
+        val target = members.firstOrNull { it.userId == targetUserId || it.username.equals(targetUserId, true) } ?: throw ServiceException(404, "Участник не найден")
+        if (target.role == "owner") throw ServiceException(403, "Нельзя изменить роль владельца")
+        val updatedMembers = members.map { if (it.userId == target.userId) it.copy(role = role) else it }
+        val payload = GroupSyncPayload(
+            threadId = row.threadId.toString(), name = row.groupName ?: row.peerUsername, description = row.groupDescription,
+            avatarUrl = row.groupAvatarUrl, ownerId = row.groupOwnerId ?: actor.id,
+            ownerAddress = row.groupOwnerAddress ?: "${actor.username}@$localServerId", members = updatedMembers,
+            createdAt = row.createdAt.toString(), version = row.groupVersion + 1,
+        )
+        applyGroupUpdateLocally(row.threadId, payload)
+        for (dest in remoteGroupsDestinations(updatedMembers)) federation.enqueue(dest, "group.update", meshJson.encodeToJsonElement(payload).let { it as JsonObject })
+        onOutboxSuggested?.invoke()
+        notifyGroupProjections(row.threadId, payload, excludeOwner = actorId)
+        return db.readOnly { c -> rowById(c, conversationId, actorId)?.let { toConversation(c, it) } } ?: throw ServiceException(500, "Не удалось обновить роль")
     }
 
     suspend fun updateGroup(actor: UserDto, conversationId: UUID, req: UpdateConversationRequest): ConversationDto {
@@ -1017,13 +1066,14 @@ class FederatedChatService(
                     role = m.role, joinedAt = row.createdAt.toString(), isOnline = false,
                 )
             }
+            val features = runCatching { appJson.decodeFromString(RoomFeatures.serializer(), row.featuresJson) }.getOrNull() ?: RoomFeatures()
             return ConversationDto(
                 id = row.id.toString(), type = "group", name = row.groupName ?: row.peerUsername,
                 description = row.groupDescription, avatarUrl = row.groupAvatarUrl, createdBy = row.groupOwnerId,
                 createdAt = row.createdAt.toString(), updatedAt = row.updatedAt.toString(),
                 lastMessageAt = row.lastMessageAt.toString(), lastMessage = last, unreadCount = unread,
                 members = memberDtos, memberIds = memberDtos.map { it.userId },
-                lastReadAt = row.lastReadAt?.toString(), joined = true, federated = true,
+                lastReadAt = row.lastReadAt?.toString(), joined = true, federated = true, features = features,
             )
         }
         val peerId = row.peerUserId ?: "${row.peerUsername}@${row.peerServerId}"
@@ -1050,6 +1100,7 @@ class FederatedChatService(
         groupAvatarUrl = strOrNull("group_avatar_url"), groupOwnerId = strOrNull("group_owner_id"),
         groupOwnerAddress = strOrNull("group_owner_address"), groupVersion = getInt("group_version"),
         membersJson = strOrNull("members_json") ?: "[]",
+        featuresJson = strOrNull("features") ?: "{}",
     )
 
     private fun ResultSet.toMessage(conversationId: UUID): MessageDto {

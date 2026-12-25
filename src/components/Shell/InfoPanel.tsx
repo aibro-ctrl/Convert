@@ -246,22 +246,43 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
 
         {isDirect && directUserId && (
           <div className="cv-info__section">
-            <div className="cv-info__section-title">Достижения</div>
             {(() => {
               const unlocked = ACHIEVEMENTS.filter((a) => directAchievements[a.id]?.isUnlocked);
-              return unlocked.length === 0 ? (
-                <div className="cv-empty-inline" style={{ padding: '8px 0' }}>Пока нет открытых достижений</div>
-              ) : (
-                <div style={{ display: 'grid', gap: 6 }}>
-                  <div className="cv-info__status" style={{ marginBottom: 2 }}>Открыто {unlocked.length} из {ACHIEVEMENTS.length}</div>
-                  {unlocked.slice(0, 6).map((a) => (
-                    <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-                      <span>{a.icon}</span>
-                      <span>{a.name}</span>
+              const rarityColor: Record<string, string> = {
+                common: '#4f8ff7', rare: '#9b6cf6', epic: '#f0a92e', legendary: '#f05a7a',
+              };
+              return (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <div className="cv-info__section-title" style={{ marginBottom: 0 }}>Достижения</div>
+                    <span className="cv-role-pill">{unlocked.length} / {ACHIEVEMENTS.length}</span>
+                  </div>
+                  {unlocked.length === 0 ? (
+                    <div className="cv-empty-inline" style={{ padding: '8px 0' }}>Пока нет открытых достижений</div>
+                  ) : (
+                    <div style={{ display: 'grid', gap: 6 }}>
+                      {unlocked.slice(0, 6).map((a) => {
+                        const color = rarityColor[a.rarity] || rarityColor.common;
+                        return (
+                          <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 9px', borderRadius: 13, background: 'var(--cv-surface-2, var(--cv-hover))', border: '1px solid var(--cv-border)' }}>
+                            <div style={{ width: 36, height: 36, borderRadius: 11, display: 'grid', placeItems: 'center', fontSize: 18, flexShrink: 0, background: `color-mix(in srgb, ${color} 18%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 32%, transparent)` }}>
+                              {a.icon}
+                            </div>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div style={{ fontSize: 13.5, fontWeight: 650, color: 'var(--cv-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.name}</div>
+                              <div style={{ fontSize: 11.5, color: 'var(--cv-text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.description}</div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {unlocked.length > 6 && (
+                        <button type="button" className="cv-profile-link" style={{ alignSelf: 'flex-start', marginTop: 2 }} onClick={() => onOpenUser?.(directUserId)}>
+                          Ещё {unlocked.length - 6} достижений — открыть профиль
+                        </button>
+                      )}
                     </div>
-                  ))}
-                  {unlocked.length > 6 && <div className="cv-info__status">И ещё {unlocked.length - 6}…</div>}
-                </div>
+                  )}
+                </>
               );
             })()}
           </div>

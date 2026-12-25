@@ -777,6 +777,34 @@ class BotFeaturesService(
     private fun postBotMessageInTx(c: Connection, conversationId: UUID, content: String): MessageDto {
         ensureBotProfile(c)
         val metadata = buildJsonObject { put("bot", true) }
+        val fedThread = c.queryOne(
+            "select thread_id from federated_conversations where id = ? and deleted_at is null",
+            conversationId,
+        ) { it.uuid("thread_id") }
+        if (fedThread != null) {
+            val now = Instant.now()
+            val projections = c.query(
+                "select id from federated_conversations where thread_id = ? and conversation_type = 'group' and deleted_at is null",
+                fedThread,
+            ) { it.uuid("id") }
+            var selectedId: UUID? = null
+            for (projectionId in projections) {
+                val id = UUID.randomUUID()
+                c.exec(
+                    """insert into federated_messages
+                       (id, thread_id, owner_user_id, client_id, sender_id, sender_username, sender_display_name, sender_avatar_url, content, type, metadata, attachments, created_at)
+                       values (?, ?, (select owner_user_id from federated_conversations where id = ?), null, ?, ?, ?, null, ?, 'text', ?::jsonb, '[]'::jsonb, ?)""",
+                    id, fedThread, projectionId, BOT_ID.toString(), BOT_USERNAME, BOT_NAME, content, metadata.toString(), now,
+                )
+                c.exec("update federated_conversations set last_message_at = ?, updated_at = ? where id = ?", now, now, projectionId)
+                if (projectionId == conversationId) selectedId = id
+            }
+            val myId = selectedId ?: UUID.randomUUID()
+            return MessageDto(
+                id = myId.toString(), conversationId = conversationId.toString(), senderId = BOT_ID.toString(),
+                senderUsername = BOT_USERNAME, senderDisplayName = BOT_NAME, content = content, type = "text", createdAt = now.toString(),
+            )
+        }
         val id = c.queryOne(
             "insert into messages (conversation_id, sender_id, content, type, metadata) values (?, ?, ?, 'text', ?::jsonb) returning id",
             conversationId, BOT_ID, content, metadata.toString(),
@@ -795,18 +823,34 @@ class BotFeaturesService(
     }
 
     // ---- helpers ----
-    private fun featuresOf(c: Connection, conversationId: UUID): RoomFeatures =
-        c.queryOne("select features::text as features from conversations where id = ?", conversationId) { rs ->
+    private fun featuresOf(c: Connection, conversationId: UUID): RoomFeatures {
+        val local = c.queryOne("select features::text as features from conversations where id = ?", conversationId) { rs ->
+            runCatching { appJson.decodeFromString(RoomFeatures.serializer(), rs.getString("features") ?: "{}") }.getOrNull() ?: RoomFeatures()
+        }
+        if (local != null) return local
+        return c.queryOne("select features::text as features from federated_conversations where id = ? and deleted_at is null", conversationId) { rs ->
             runCatching { appJson.decodeFromString(RoomFeatures.serializer(), rs.getString("features") ?: "{}") }.getOrNull() ?: RoomFeatures()
         } ?: RoomFeatures()
+    }
 
-    private fun membership(c: Connection, conversationId: UUID, userId: UUID): Access? =
-        c.queryOne(
+    private fun membership(c: Connection, conversationId: UUID, userId: UUID): Access? {
+        val local = c.queryOne(
             """select cm.role, cm.muted, cm.last_read_at, cm.is_favorites, cm.last_read_message_id, c.type from conversation_members cm
                join conversations c on c.id = cm.conversation_id
                where cm.conversation_id = ? and cm.user_id = ? and cm.left_at is null and c.deleted_at is null""",
             conversationId, userId,
         ) { Access(conversationId, it.getString("type"), it.getString("role"), it.getBoolean("muted"), it.instantOrNull("last_read_at"), it.getBoolean("is_favorites"), it.uuidOrNull("last_read_message_id")) }
+        if (local != null) return local
+        // Federated group projections live in federated_conversations; membership and role come from members_json.
+        val membersJson = c.queryOne(
+            "select members_json::text as members from federated_conversations where id = ? and owner_user_id = ? and deleted_at is null",
+            conversationId, userId,
+        ) { it.getString("members") } ?: return null
+        val members = runCatching { appJson.parseToJsonElement(membersJson) as? JsonArray }.getOrNull() ?: return null
+        val member = members.firstOrNull { (it as? JsonObject)?.get("userId")?.jsonPrimitive?.contentOrNull == userId.toString() } as? JsonObject ?: return null
+        val role = member["role"]?.jsonPrimitive?.contentOrNull ?: "member"
+        return Access(conversationId, "group", role, false, null, false, null)
+    }
 
     private fun requireMember(c: Connection, conversationId: UUID, userId: UUID): Access =
         membership(c, conversationId, userId) ?: throw ServiceException(403, "Вы не участник этого чата")

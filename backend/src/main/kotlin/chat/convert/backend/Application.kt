@@ -376,8 +376,7 @@ fun Application.module(app: ConvertApp) {
                     if (event.directUserId != null) {
                         app.emitToUser(event.directUserId, "message.created", jsonPayload(event.message), event.conversationId.toString())
                     } else {
-                        val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, event.conversationId) }
-                        app.emitToUsers(members, "message.created", jsonPayload(event.message), event.conversationId.toString())
+                        emitBotMessage(app, event.conversationId, event.message)
                     }
                 }
             }.onFailure { backendLog.warn("Game tick failed: {}", it.message) }
@@ -1539,8 +1538,15 @@ private suspend fun ApplicationCall.handleRemoveMember(app: ConvertApp) {
 private suspend fun ApplicationCall.handleChangeMemberRole(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
-    val target = UUID.fromString(parameters["userId"] ?: throw ServiceException(400, "Не указан участник"))
+    val rawTarget = parameters["userId"] ?: throw ServiceException(400, "Не указан участник")
     val req = receive<UpdateMemberRequest>()
+    if (app.federatedChat?.get(id, p.id) != null) {
+        val updated = app.federatedChat!!.changeMemberRole(p.user, id, rawTarget, req.role)
+        app.emitToUser(p.id, "conversation.updated", jsonPayload(updated), updated.id)
+        respond(OkResponse())
+        return
+    }
+    val target = UUID.fromString(rawTarget)
     app.conversations.changeMemberRole(id, p.id, target, req.role)
     app.emitToUsers(app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }, "conversation.updated", buildJsonObject { put("conversationId", id.toString()) }, id.toString())
     respond(OkResponse())
@@ -2342,10 +2348,23 @@ private fun parseRangeHeader(header: String?, total: Long): Pair<Long, Long>? {
 private val EMPTY_RANGE = 1L to 0L
 
 
+private suspend fun botAudience(app: ConvertApp, conversationId: UUID): List<UUID> {
+    val local = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }
+    if (local.isNotEmpty()) return local
+    val federatedOwner = app.db.readOnly { c ->
+        c.queryOne("select owner_user_id from federated_conversations where id = ? and deleted_at is null", conversationId) { it.uuid("owner_user_id") }
+    }
+    return listOfNotNull(federatedOwner)
+}
+
+private suspend fun emitBotMessage(app: ConvertApp, conversationId: UUID, message: MessageDto) {
+    app.emitToUsers(botAudience(app, conversationId), "message.created", jsonPayload(message), conversationId.toString())
+}
+
 private suspend fun emitBotResult(app: ConvertApp, conversationId: UUID, result: JsonObject) {
     val rawList = (result["messages"] as? JsonArray)?.toList()?.filterIsInstance<JsonObject>().orEmpty()
     val raw = rawList.ifEmpty { listOfNotNull(result["message"] as? JsonObject) }
-    val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }
+    val members = botAudience(app, conversationId)
     for (obj in raw) {
         val message = runCatching { appJson.decodeFromJsonElement(MessageDto.serializer(), obj) }.getOrNull() ?: continue
         app.emitToUsers(members, "message.created", jsonPayload(message), conversationId.toString())
@@ -2361,8 +2380,13 @@ private suspend fun emitBotResult(app: ConvertApp, conversationId: UUID, result:
 private suspend fun ApplicationCall.handleConversationFeatures(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
-    val updated = app.conversations.updateFeatures(id, p.id, receive())
-    app.emitToUsers(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
+    val req = receive<RoomFeaturesRequest>()
+    val updated = if (app.federatedChat?.get(id, p.id) != null) {
+        app.federatedChat!!.updateFeatures(id, p.id, req)
+    } else {
+        app.conversations.updateFeatures(id, p.id, req)
+    }
+    app.emitToUsers(botAudience(app, id), "conversation.updated", jsonPayload(updated), updated.id)
     respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
 }
 
@@ -2383,8 +2407,7 @@ private suspend fun ApplicationCall.handleBotHoroscopePost(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val msg = app.botFeatures.postHoroscopeToRoom(id, p.id)
-    val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
-    app.emitToUsers(members, "message.created", jsonPayload(msg), id.toString())
+    emitBotMessage(app, id, msg)
     respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
 }
 
