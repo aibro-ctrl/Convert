@@ -250,10 +250,17 @@ class MeshGatewayProxy(
         }
         val started = System.nanoTime()
         var usedStandby = false
-        val upstream = try {
+        val primaryUpstream = try {
             requestUpstream(record.baseUrl)
         } catch (e: Exception) {
             log.debug("Gateway proxy to {} ({}) failed: {}", homeId, target, e.message)
+            null
+        }
+        // A fenced/restarting home node may still answer through its local proxy with 502/503/504.
+        // Treat those gateway errors like an unreachable home server and retry on the verified standby.
+        val primaryUnavailable = primaryUpstream == null || primaryUpstream.status.value in setOf(502, 503, 504)
+        val upstream = if (primaryUnavailable) {
+            if (primaryUpstream != null) runCatching { primaryUpstream.readBytes() }
             val standby = failoverResolver?.resolve(record, client)
             if (standby != null) {
                 try {
@@ -265,9 +272,14 @@ class MeshGatewayProxy(
                     throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
                 }
             } else {
+                if (primaryUpstream != null) {
+                    val body = runCatching { primaryUpstream.readBytes() }.getOrDefault(ByteArray(0))
+                    call.respondBytes(body, status = primaryUpstream.status)
+                    return@withContext
+                }
                 throw ServiceException(502, "Домашний сервер недоступен", "HOME_SERVER_UNAVAILABLE")
             }
-        }
+        } else primaryUpstream!!
         val responseBytes = try { upstream.readBytes() } catch (e: Exception) {
             throw ServiceException(502, "Домашний сервер прервал ответ", "HOME_SERVER_UNAVAILABLE")
         }

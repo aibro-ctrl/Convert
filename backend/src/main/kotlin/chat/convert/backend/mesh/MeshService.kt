@@ -207,8 +207,16 @@ class MeshService(
         }
     }
 
+    /** True while this process is a read-only hot standby and must not write mesh state. */
+    @Volatile private var readOnlyReplica = config.meshReplicaMode
+
+    /** Called when the standby database is promoted; mesh writes may resume without a JVM restart. */
+    fun markPromoted() {
+        readOnlyReplica = false
+    }
+
     private suspend fun refreshSelf() {
-        if (config.meshReplicaMode) return
+        if (readOnlyReplica) return
         val now = Instant.now()
         val record = buildOwnRecord(now)
         val report = signedHealth(force = false)
@@ -217,7 +225,7 @@ class MeshService(
 
     private fun signSelf(record: ServerRecord, raw: HealthReport, now: Instant): HealthReport {
         val signed = identity.signHealth(raw.copy(serverId = identity.serverId, status = raw.status, updatedAt = now.toString()))
-        if (!config.meshReplicaMode) store.upsert(selfEntry(record, signed, now))
+        if (!readOnlyReplica) store.upsert(selfEntry(record, signed, now))
         return signed
     }
 

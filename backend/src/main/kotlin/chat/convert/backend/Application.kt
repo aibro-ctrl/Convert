@@ -73,6 +73,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
@@ -268,10 +269,33 @@ fun Application.module(app: ConvertApp) {
     }
 
     val meshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    if (!app.config.meshReplicaMode) {
+    val meshStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    fun startMeshServices() {
+        if (!meshStarted.compareAndSet(false, true)) return
         app.realtimeBus.start(meshScope) { targets, event -> app.hub.deliverRemote(targets, event) }
         app.mesh?.start(meshScope)
         app.federation?.start(meshScope)
+    }
+    if (!app.config.meshReplicaMode) {
+        startMeshServices()
+    } else {
+        // Standby backend starts against a read-only streaming replica: LISTEN/mesh/federation
+        // writes are not allowed there. Poll recovery state so a promoted replica enables all
+        // background services in-place without paying the slow JVM restart during failover.
+        meshScope.launch {
+            while (app.config.meshReplicaMode && isActive) {
+                val inRecovery = runCatching {
+                    app.db.readOnly { c -> c.queryOne("select pg_is_in_recovery()") { it.getBoolean(1) } == true }
+                }.getOrNull()
+                if (inRecovery == false) {
+                    backendLog.info("Hot standby database promoted; enabling realtime, mesh and federation services")
+                    app.mesh?.markPromoted()
+                    startMeshServices()
+                    break
+                }
+                kotlinx.coroutines.delay(2_000)
+            }
+        }
     }
     app.federatedChat?.apply {
         onConversationCreated = { userId, conv -> app.emitToUser(userId, "conversation.created", jsonPayload(conv), conv.id) }

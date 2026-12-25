@@ -1,5 +1,5 @@
 // Convert 2.0 Web API adapter.
-import { fixMediaUrl } from './urlFix';
+import { fixMediaUrl, setMediaGatewayContext } from './urlFix';
 import { sha256 as fallbackSha256 } from '@noble/hashes/sha2.js';
 // The React UI keeps using the familiar roomsAPI/dmAPI/messagesAPI interfaces below,
 // while every request goes to the unified Kotlin backend (/api/v1).
@@ -21,6 +21,15 @@ export const API_ORIGIN = (
 // gateway; all REST calls then go to the verified selected server instead of a hardcoded URL.
 let runtimeApiOrigin = API_ORIGIN;
 let runtimeGatewayHomeId: string | null = null;
+let runtimeHomeOrigin: string | null = null;
+
+function syncMediaGatewayContext(): void {
+  setMediaGatewayContext(runtimeGatewayHomeId ? {
+    apiOrigin: runtimeApiOrigin,
+    homeId: runtimeGatewayHomeId,
+    homeOrigin: runtimeHomeOrigin,
+  } : null);
+}
 
 export function getApiOrigin(): string {
   return runtimeApiOrigin;
@@ -28,11 +37,19 @@ export function getApiOrigin(): string {
 
 export function setRuntimeApiOrigin(origin: string | null | undefined): void {
   runtimeApiOrigin = (origin || API_ORIGIN).replace(/\/+$/, '');
+  syncMediaGatewayContext();
 }
 
 /** Gateway-proxy mode: when the selected node is not the account's home server. */
 export function setRuntimeGatewayHomeId(homeServerId: string | null | undefined): void {
   runtimeGatewayHomeId = homeServerId?.trim() || null;
+  syncMediaGatewayContext();
+}
+
+/** Verified directory base URL of the account's home node (used to rewrite old media links). */
+export function setRuntimeHomeOrigin(origin: string | null | undefined): void {
+  runtimeHomeOrigin = origin?.trim().replace(/\/+$/, '') || null;
+  syncMediaGatewayContext();
 }
 
 export function getHomeServerId(): string | null {

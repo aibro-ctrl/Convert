@@ -420,15 +420,24 @@ A home node can have a hot standby replica that serves the exact same node ident
   `MESH_FAILOVER_TARGETS=<home-server-id>=http://127.0.0.1:<standby-api-port>[,<other-id>=...]`
 
   Gateway HTTP and WebSocket requests are sent to the verified home `baseUrl` first. If the
-  connection fails, the gateway probes the configured standby `/api/v1/mesh/node`, requires an
-  exact `serverId` + `fingerprint` + `publicKey` + valid self-signature match, and retries the
-  request/WebSocket against the standby. Responses carry `X-Convert-Home-Standby: 1`.
+  connection fails (or HTTP answers `502/503/504`, for example from a fenced home proxy), the
+  gateway probes the configured standby `/api/v1/mesh/node`, requires an exact `serverId` +
+  `fingerprint` + `publicKey` + valid self-signature match, and retries the request/WebSocket
+  against the standby. Responses carry `X-Convert-Home-Standby: 1`. On the Web client historical
+  home-node `/api/v1/media/...` URLs are relayed through the active gateway after failover.
 - Federation outbox delivery uses the same verified fallback for the destination home server, so
   cross-node envelopes keep flowing while the primary is unreachable.
-- A standby promotion (`scripts/hot-standby.sh promote ...`) promotes PostgreSQL
-  (`pg_ctl promote`) and stops reverse uploads sync / the primary tunnel. The standby backend can
-  keep running and immediately serves writes over the promoted database (no slow JVM restart).
-  Only one side may be writable at a time; use fencing/quorum for unattended automatic failover to
-  avoid split-brain, and re-seed the old standby from the primary before returning to normal.
-  `scripts/hot-standby.sh setup ...` prepares PostgreSQL streaming replication, uploads sync,
-  identity/release copy and the standby systemd services.
+- Automatic two-node failover (`scripts/hot-standby.sh setup|arm ...`) uses synchronous
+  replication (`synchronous_standby_names='convert_standby'`, `synchronous_commit=on`) plus
+  self-fencing: the primary guard stops backends/HAProxy/PostgreSQL and writes a fence marker if the
+  standby stops acknowledging WAL; the standby watcher best-effort fences the old primary via SSH
+  and promotes PostgreSQL when the WAL stream stalls beyond the lease. A fenced primary refuses to
+  start until `scripts/hot-standby.sh unfence <primary-host>`. After promotion the standby backend
+  detects `pg_is_in_recovery()=false` and enables realtime/mesh/federation in-place without a JVM
+  restart, and serves writes immediately over the promoted database.
+- Manual/manual-style promotion (`scripts/hot-standby.sh promote <standby> ... [primary]`) is still
+  available; pass the primary host to fence it before promotion. Only one side may be writable at a
+  time. After a failover `unfence` the old primary and re-seed it as a standby from the promoted
+  node before returning to the normal topology. `scripts/hot-standby.sh setup ...` prepares
+  PostgreSQL streaming replication, uploads sync, identity/release copy, standby systemd services
+  and both failover timers.

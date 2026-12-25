@@ -1,6 +1,6 @@
 // Browser runtime that wires the platform-neutral mesh engines to the real backend and storage.
 // One instance lives for the lifetime of the tab (see ConnectionProvider).
-import { authStorage, getApiOrigin, getHomeServerId as readHomeServerId, setRuntimeApiOrigin, setRuntimeGatewayHomeId } from '../../utils/api';
+import { authStorage, getApiOrigin, getHomeServerId as readHomeServerId, setRuntimeApiOrigin, setRuntimeGatewayHomeId, setRuntimeHomeOrigin } from '../../utils/api';
 import {
   HttpMeshTransport,
   InMemoryMeshPinnedServerStore,
@@ -298,6 +298,8 @@ export class MeshRuntime {
         // Remote gateway mode: only when the selected node is not the home server. The gateway relays
         // requests to the home server, which keeps authenticating the original bearer session.
         setRuntimeGatewayHomeId(home && home !== record.serverId ? home : null);
+        const homeEntry = home ? this.manager.verifiedEntries().find((entry) => entry.record.serverId === home) : null;
+        setRuntimeHomeOrigin(homeEntry?.record.baseUrl || null);
         this.lastConnectedGatewayId = record.serverId;
       }
     } catch {

@@ -3,17 +3,139 @@
 # Usage:
 #   scripts/hot-standby.sh setup <primary-host> <standby-host> <primary-public-port> <standby-public-port> \
 #       [primary-pg-port=15432] [standby-pg-port=25433] [standby-app-port=28083] [ssh-user=root]
-#   scripts/hot-standby.sh promote <standby-host> <standby-pg-port=25433> [standby-app-port=28083] [ssh-user=root]
+#   scripts/hot-standby.sh promote <standby-host> <standby-pg-port=25433> [standby-app-port=28083] [ssh-user=root] [primary-host]
+#   scripts/hot-standby.sh fence <primary-host> [ssh-user=root]
+#   scripts/hot-standby.sh unfence <primary-host> [ssh-user=root]
 #   scripts/hot-standby.sh status <primary-host> <standby-host> <primary-pg-port=15432> <standby-pg-port=25433> [ssh-user=root]
 #
 # The standby gets a streaming PostgreSQL replica, the same node identity and release, uploads sync,
-# and a local API instance serving the same home server id. The regional gateway is then configured
-# with MESH_FAILOVER_TARGETS=<home-id>=http://127.0.0.1:<standby-app-port> and keeps proxying to the
-# primary until it becomes unreachable, then transparently uses the promoted standby.
+# and a local API instance serving the same home server id. Automatic failover uses synchronous
+# replication plus primary self-fencing: if the standby stops receiving/acknowledging WAL, the
+# primary stops its backends and PostgreSQL before the standby promotes its replica. This prevents
+# split-brain on a two-node setup; the old primary must be re-seeded from the promoted node before
+# returning as a standby.
 set -euo pipefail
 
 CMD="${1:?usage: $0 setup|promote|status ...}"; shift || true
 SSH_OPTS=(-o ConnectTimeout=20 -o ServerAliveInterval=15)
+
+arm() {
+  local PRIMARY="${1:?primary host}"; local STANDBY="${2:?standby host}"
+  local PRIMARY_PG="${3:-15432}"; local STANDBY_PG="${4:-25433}"; local STANDBY_APP="${5:-28083}"; local USER="${6:-root}"
+  local PSSH="ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY}"; local SSSH="ssh ${SSH_OPTS[*]} ${USER}@${STANDBY}"
+
+  echo "[standby] configuring automatic failover (synchronous replication + self-fencing)..."
+  # 1) Primary makes commits wait for the standby WAL flush. If the standby is unreachable the
+  #    primary cannot commit new transactions, so a promoted standby can never diverge from it.
+  $PSSH "set -e
+PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
+\"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -v ON_ERROR_STOP=1 -c \"ALTER SYSTEM SET synchronous_standby_names = 'convert_standby';\" -c \"ALTER SYSTEM SET synchronous_commit = 'on';\" >/dev/null
+\"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -Atc 'select pg_reload_conf()' >/dev/null
+for i in \$(seq 1 20); do S=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -Atc \"select sync_state from pg_stat_replication where application_name='convert_standby' limit 1\" 2>/dev/null || true); [ \"\$S\" = sync ] && break; sleep 1; done
+echo \"standby replication sync_state=\$S\"
+[ \"\$S\" = sync ]"
+
+  # 2) Primary guard: fence the old primary if the synchronous standby stops replying.
+  $PSSH "cat > /opt/convert-test/hot-standby-primary-guard.sh <<'SH'
+#!/usr/bin/env bash
+# Self-fence the primary when the synchronous standby stops acknowledging WAL.
+# Safe two-node failover: the old primary can no longer serve stale reads or accept writes.
+set -u
+MARKER=/opt/convert-test/var/hot-standby-fenced
+STATE=/run/convert-hot-standby-lost-since
+STALE_AFTER=\${STALE_AFTER:-12}
+LOST_AFTER=\${LOST_AFTER:-8}
+PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
+[ -f \"\$MARKER\" ] && exit 0
+active=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -Atc \"select count(*) from pg_stat_replication where application_name='convert_standby' and state='streaming' and reply_time is not null and now() - reply_time < interval '\${STALE_AFTER} seconds'\" 2>/dev/null || echo 0)
+if [ \"\$active\" -ge 1 ] 2>/dev/null; then rm -f \"\$STATE\"; exit 0; fi
+now=\$(date +%s)
+if [ ! -f \"\$STATE\" ]; then echo \"\$now\" > \"\$STATE\"; exit 0; fi
+start=\$(cat \"\$STATE\" 2>/dev/null || echo \"\$now\")
+if [ \$((now - start)) -lt \$LOST_AFTER ]; then exit 0; fi
+date -Is > \"\$MARKER\"
+logger -t convert-hot-standby \"Standby replication lost for \$((now - start))s; fencing primary (stopping backends and PostgreSQL)\"
+systemctl stop convert-a convert-b convert-proxy >/dev/null 2>&1 || true
+systemctl stop convert-pg >/dev/null 2>&1 || true
+SH
+chmod +x /opt/convert-test/hot-standby-primary-guard.sh
+mkdir -p /etc/systemd/system/convert-pg.service.d /etc/systemd/system/convert-a.service.d /etc/systemd/system/convert-b.service.d /etc/systemd/system/convert-proxy.service.d
+for UNIT in convert-pg convert-a convert-b convert-proxy; do
+cat > /etc/systemd/system/\${UNIT}.service.d/10-hot-standby-fence.conf <<'DROPIN'
+[Service]
+ExecStartPre=/bin/sh -c 'test ! -f /opt/convert-test/var/hot-standby-fenced'
+DROPIN
+done
+cat > /etc/systemd/system/convert-hot-standby-guard.service <<'UNIT'
+[Unit]
+Description=Convert hot-standby primary self-fencing guard
+[Service]
+Type=oneshot
+ExecStart=/opt/convert-test/hot-standby-primary-guard.sh
+UNIT
+cat > /etc/systemd/system/convert-hot-standby-guard.timer <<'UNIT'
+[Unit]
+Description=Run Convert hot-standby primary guard every 3 seconds
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=3s
+AccuracySec=1s
+Unit=convert-hot-standby-guard.service
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now convert-hot-standby-guard.timer"
+
+  # 3) Standby auto-promote: when replication stalls, fence via SSH (if reachable), then promote.
+  $SSSH "cat > /opt/convert-test/hot-standby-auto-promote.sh <<'SH'
+#!/usr/bin/env bash
+# Promote the standby when the primary stops streaming WAL for longer than the lease.
+set -u
+MARKER=/opt/convert-test/var/hot-standby-promoted
+STATE=/run/convert-hot-standby-primary-seen
+STALE_AFTER=\${STALE_AFTER:-12}
+LOST_AFTER=\${LOST_AFTER:-6}
+PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
+[ -f \"\$MARKER\" ] && exit 0
+R=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true)
+[ \"\$R\" = t ] || exit 0
+fresh=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc \"select coalesce((select (status='streaming' and last_msg_receipt_time is not null and now() - last_msg_receipt_time < interval '\${STALE_AFTER} seconds') from pg_stat_wal_receiver limit 1), false)\" 2>/dev/null || echo false)
+if [ \"\$fresh\" = t ]; then rm -f \"\$STATE\"; exit 0; fi
+now=\$(date +%s)
+if [ ! -f \"\$STATE\" ]; then echo \"\$now\" > \"\$STATE\"; exit 0; fi
+start=\$(cat \"\$STATE\" 2>/dev/null || echo \"\$now\")
+if [ \$((now - start)) -lt \$LOST_AFTER ]; then exit 0; fi
+logger -t convert-hot-standby \"Primary WAL stream lost for \$((now - start))s; fencing primary and promoting standby\"
+# Best-effort fence of the old primary if it is still reachable over SSH (asymmetric partition).
+ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -i /root/.ssh/id_ed25519 ${USER}@${PRIMARY} \"date -Is > /opt/convert-test/var/hot-standby-fenced; systemctl stop convert-a convert-b convert-proxy >/dev/null 2>&1 || true; systemctl stop convert-pg >/dev/null 2>&1 || true\" >/dev/null 2>&1 || true
+touch \"\$MARKER\"
+systemctl disable --now convert-uploads-sync.timer >/dev/null 2>&1 || true
+systemctl disable --now convert-standby-tunnel >/dev/null 2>&1 || true
+runuser -u convert -- /opt/convert-test/pgbin/bin/pg_ctl -D /opt/convert-test/var/pg-standby promote >/dev/null 2>&1 || true
+SH
+chmod +x /opt/convert-test/hot-standby-auto-promote.sh
+cat > /etc/systemd/system/convert-hot-standby-autopromote.service <<'UNIT'
+[Unit]
+Description=Convert hot-standby automatic promotion watcher
+[Service]
+Type=oneshot
+ExecStart=/opt/convert-test/hot-standby-auto-promote.sh
+UNIT
+cat > /etc/systemd/system/convert-hot-standby-autopromote.timer <<'UNIT'
+[Unit]
+Description=Run Convert hot-standby promotion watcher every 2 seconds
+[Timer]
+OnBootSec=5s
+OnUnitActiveSec=2s
+AccuracySec=1s
+Unit=convert-hot-standby-autopromote.service
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now convert-hot-standby-autopromote.timer"
+}
 
 setup() {
   local PRIMARY="${1:?primary host}"; local STANDBY="${2:?standby host}"
@@ -157,37 +279,68 @@ systemctl daemon-reload; systemctl enable convert-standby; systemctl restart con
   done
   [ "$OK" = 1 ] || { echo "[standby] standby backend did not become healthy"; $SSSH "journalctl -u convert-standby -n 60 --no-pager"; exit 1; }
   echo "[standby] standby is healthy on 127.0.0.1:${STANDBY_APP}"
+
+  arm "$PRIMARY" "$STANDBY" "$PRIMARY_PG" "$STANDBY_PG" "$STANDBY_APP" "$USER"
+
+  echo "[standby] standby is healthy on 127.0.0.1:${STANDBY_APP}"
+  echo "[standby] automatic failover armed: synchronous replication + primary self-fencing + standby promotion"
   echo "[standby] next: add to the regional gateway backend environment:"
   echo "  MESH_FAILOVER_TARGETS=<primary-server-id>=http://127.0.0.1:${STANDBY_APP}"
-  echo "Then restart the gateway slots. Do NOT run primary and promoted standby writable at the same time without fencing/quorum."
+  echo "Then restart the gateway slots. After a failover run 'unfence <old-primary>' and rebuild it as a standby."
 }
 
 promote() {
-  local STANDBY="${1:?standby host}"; local STANDBY_PG="${2:-25433}"; local STANDBY_APP="${3:-28083}"; local USER="${4:-root}"
+  local STANDBY="${1:?standby host}"; local STANDBY_PG="${2:-25433}"; local STANDBY_APP="${3:-28083}"; local USER="${4:-root}"; local PRIMARY="${5:-}"
   local SSSH="ssh ${SSH_OPTS[*]} ${USER}@${STANDBY}"
+  if [ -n "$PRIMARY" ]; then fence "$PRIMARY" "$USER"; else echo "[promote] warning: no primary host supplied; fence the old primary before promoting to avoid split-brain" >&2; fi
   $SSSH "set -e
 PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin
 R=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery()')
 if [ \"\$R\" = t ]; then
+  touch /opt/convert-test/var/hot-standby-promoted
+  systemctl disable --now convert-uploads-sync.timer 2>/dev/null || true
+  systemctl disable --now convert-standby-tunnel 2>/dev/null || true
   runuser -u convert -- /opt/convert-test/pgbin/bin/pg_ctl -D /opt/convert-test/var/pg-standby promote
   for i in \$(seq 1 30); do R=\$(\"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery()' 2>/dev/null || true); [ \"\$R\" = f ] && break; sleep 1; done
 fi
-systemctl disable --now convert-uploads-sync.timer 2>/dev/null || true
-systemctl disable --now convert-standby-tunnel 2>/dev/null || true
 echo promoted; echo \"recovery=\$R\""
+}
+
+fence() {
+  local PRIMARY="${1:?primary host}"; local USER="${2:-root}"
+  ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY} "set -e; date -Is > /opt/convert-test/var/hot-standby-fenced; systemctl stop convert-a convert-b convert-proxy 2>/dev/null || true; systemctl stop convert-pg 2>/dev/null || true; echo fenced"
+}
+
+unfence() {
+  local PRIMARY="${1:?primary host}"; local USER="${2:-root}"
+  ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY} "set -e
+rm -f /opt/convert-test/var/hot-standby-fenced /run/convert-hot-standby-lost-since
+rm -f /etc/systemd/system/convert-pg.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-a.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-b.service.d/10-hot-standby-fence.conf /etc/systemd/system/convert-proxy.service.d/10-hot-standby-fence.conf
+systemctl daemon-reload
+systemctl start convert-pg
+sleep 3
+systemctl start convert-proxy 2>/dev/null || true
+SLOT=\$(cat /opt/convert-test/var/active_slot 2>/dev/null || echo a)
+systemctl start convert-\$SLOT 2>/dev/null || true
+echo \"unfenced (started convert-\$SLOT; run deploy or start the second slot after the first is healthy)\""
 }
 
 status() {
   local PRIMARY="${1:?primary host}"; local STANDBY="${2:?standby host}"; local PRIMARY_PG="${3:-15432}"; local STANDBY_PG="${4:-25433}"; local USER="${5:-root}"
   echo "--- primary replication slots/receivers ---"
   ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY} "PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin; \"\$PGBIN/psql\" -h 127.0.0.1 -p ${PRIMARY_PG} -U postgres -d postgres -c \"select slot_name,active,restart_lsn from pg_replication_slots;\" 2>/dev/null || true"
+  echo "--- primary fence state ---"
+  ssh ${SSH_OPTS[*]} ${USER}@${PRIMARY} "systemctl is-active convert-hot-standby-guard.timer 2>/dev/null || true; systemctl is-active convert-pg convert-a convert-b 2>/dev/null || true; [ -f /opt/convert-test/var/hot-standby-fenced ] && echo FENCED || echo not-fenced"
   echo "--- standby recovery/health ---"
-  ssh ${SSH_OPTS[*]} ${USER}@${STANDBY} "PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin; \"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery();' 2>/dev/null || true; systemctl is-active convert-pg-standby convert-standby convert-standby-tunnel 2>/dev/null || true; curl -sf --max-time 5 http://127.0.0.1:28083/api/v1/health || true; echo"
+  ssh ${SSH_OPTS[*]} ${USER}@${STANDBY} "PGBIN=\$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | head -1 || true); [ -x \"\$PGBIN/psql\" ] || PGBIN=/opt/convert-test/pgbin/bin; \"\$PGBIN/psql\" -h 127.0.0.1 -p ${STANDBY_PG} -U postgres -d postgres -Atc 'select pg_is_in_recovery();' 2>/dev/null || true; systemctl is-active convert-pg-standby convert-standby convert-standby-tunnel convert-hot-standby-autopromote.timer 2>/dev/null || true; [ -f /opt/convert-test/var/hot-standby-promoted ] && echo PROMOTED || echo not-promoted; curl -sf --max-time 5 http://127.0.0.1:28083/api/v1/health || true; echo"
 }
 
 case "$CMD" in
   setup) setup "$@" ;;
+  arm) arm "$@" ;;
   promote) promote "$@" ;;
+  fence) fence "$@" ;;
+  unfence) unfence "$@" ;;
   status) status "$@" ;;
   *) echo "unknown command: $CMD" >&2; exit 2 ;;
 esac
