@@ -158,7 +158,7 @@ export function DirectMessageChat({ dm, onBack, onUserClick: onUserClickProp }: 
       }
       
       // Проверка на видео кружочек
-      if (type === 'video' && tracker) {
+      if ((type === 'video' || type === 'video_note') && tracker) {
         await tracker.checkVideoCircleSent();
       }
       

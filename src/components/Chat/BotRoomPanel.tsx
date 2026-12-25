@@ -3,10 +3,12 @@ import { Room, botAPI } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { toast } from '../ui/sonner';
+import { useAchievements } from '../../contexts/AchievementsContext';
 
 /** Native room helper UI: launches games/forecasts and social pet actions; all details stay in chat. */
 export function BotRoomPanel({ room, onLaunched, hideTitle = false }: { room: Room; onLaunched?: () => void; hideTitle?: boolean }) {
   const features = room.features;
+  const { tracker } = useAchievements();
   const [santa, setSanta] = useState<any>(null);
   const [wish, setWish] = useState('');
   const [difficulty, setDifficulty] = useState<'легко' | 'средне' | 'сложно'>('средне');
@@ -43,6 +45,7 @@ export function BotRoomPanel({ room, onLaunched, hideTitle = false }: { room: Ro
       const res = await fn();
       if (res?.state !== undefined && features.secretSanta) setSanta(res.state ?? null);
       if (ok) toast.success(ok);
+      void tracker?.refreshFromServer();
       if (closeAfter) onLaunched?.();
       return res;
     } catch (e: any) {

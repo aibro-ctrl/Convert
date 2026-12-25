@@ -1,7 +1,7 @@
 # База данных Convert 2.0
 
 СУБД: PostgreSQL 15+ (в составе Supabase self-hosted `supabase/postgres:17.x`, либо managed Supabase).
-Миграции: `supabase/migrations/V20261221000100__convert_core.sql`, применяются Flyway при старте backend (таблица истории `convert_schema_history`) и совместимы с Supabase CLI.
+Миграции: `supabase/migrations/V*.sql` (от `V20261221000100__convert_core.sql` до `V20261231000600__pet_care_count.sql`), применяются Flyway при старте backend (таблица истории `convert_schema_history`) и совместимы с Supabase CLI.
 
 ## Таблицы
 
@@ -90,3 +90,20 @@ select email from profiles;         -- ERROR: permission denied
 ```
 
 Эти проверки автоматизированы в `backend/src/test/kotlin/.../BackendIntegrationTest.kt` (embedded PostgreSQL, роли `authenticated`/`anon`, `auth.uid()`).
+
+
+## Дополнительные таблицы 2.0 (миграции 24–31 декабря)
+
+| Таблица / поле | Назначение |
+|---|---|
+| `e2ee_device_keys`, `e2ee_key_history`, `e2ee_backups` (миграция `V20261225000100`) | Каталог публичных ключей устройств, история смены, зашифрованный бэкап |
+| `federated_conversations`, `federated_members_json`/`features`, `federated_messages` | Федеративные личные чаты и группы, модули комнаты и сообщения |
+| `federation_inbox`, `federation_outbox`, `federation_envelopes` | Идемпотентная доставка конвертов, durable outbox и дедупликация |
+| `realtime_bus` | PostgreSQL LISTEN/NOTIFY для realtime между экземплярами backend |
+| `conversations.features`, `profiles.is_bot` | Модули помощника комнаты и флаг бот-профиля |
+| `room_games`, `room_game_scores` | Активные игровые раунды и очки по `(conversation_id, kind, difficulty, user_id)` |
+| `user_pets`, `pet_battles` | Питомцы (включая `care_count` из `V20261231000600`), бои и рейтинг |
+| `horoscope_cache` | Суточный кэш гороскопа по знаку |
+| `santa_participants`, `room_captcha`, `bot_birthday_greetings` | Тайный Санта, капча комнаты, поздравления с ДНР |
+| `call_e2ee_keys` | Обёрнутые под устройства ключи E2EE звонков |
+| `federated_friendships`, `federated_message_reactions` | Федеративные друзья и реакции |

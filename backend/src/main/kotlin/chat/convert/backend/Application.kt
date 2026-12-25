@@ -2433,6 +2433,7 @@ private suspend fun ApplicationCall.handleGameStart(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = receive<GameStartRequest>()
     val result = app.botFeatures.startGame(id, p.id, req.kind, req.difficulty)
+    runCatching { app.achievements.sync(p.id) }
     emitBotResult(app, id, result)
     respond(result)
 }
@@ -2442,6 +2443,7 @@ private suspend fun ApplicationCall.handleGameAction(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = receive<GameActionRequest>()
     val result = app.botFeatures.gameAction(id, p.id, req.action, req.text)
+    runCatching { app.achievements.sync(p.id) }
     emitBotResult(app, id, result)
     respond(result)
 }
@@ -2485,13 +2487,17 @@ private suspend fun ApplicationCall.handleBotPet(app: ConvertApp) {
 private suspend fun ApplicationCall.handleBotPetAdopt(app: ConvertApp) {
     val p = auth(app)
     val req = runCatching { receive<PetAdoptRequest>() }.getOrElse { PetAdoptRequest() }
-    respond(app.botFeatures.adoptPet(p.id, req.species, req.name))
+    val res = app.botFeatures.adoptPet(p.id, req.species, req.name)
+    runCatching { app.achievements.sync(p.id) }
+    respond(res)
 }
 
 private suspend fun ApplicationCall.handleBotPetAction(app: ConvertApp) {
     val p = auth(app)
     val req = receive<PetActionRequest>()
-    respond(app.botFeatures.petAction(p.id, req.action))
+    val res = app.botFeatures.petAction(p.id, req.action)
+    runCatching { app.achievements.sync(p.id) }
+    respond(res)
 }
 
 private suspend fun ApplicationCall.handleGetUserPet(app: ConvertApp) {
@@ -2504,7 +2510,9 @@ private suspend fun ApplicationCall.handleGetUserPet(app: ConvertApp) {
 private suspend fun ApplicationCall.handleBotPetRename(app: ConvertApp) {
     val p = auth(app)
     val req = receive<PetRenameRequest>()
-    respond(app.botFeatures.renamePet(p.id, req.name))
+    val res = app.botFeatures.renamePet(p.id, req.name)
+    runCatching { app.achievements.sync(p.id) }
+    respond(res)
 }
 
 private suspend fun ApplicationCall.handleBotPetBattle(app: ConvertApp) {
@@ -2514,12 +2522,16 @@ private suspend fun ApplicationCall.handleBotPetBattle(app: ConvertApp) {
     val target = runCatching { UUID.fromString(raw) }.getOrNull()
         ?: app.db.readOnly { c -> c.queryOne("select id from profiles where lower(username) = lower(?) and deleted_at is null", raw.removePrefix("@")) { it.uuid("id") } }
         ?: throw ServiceException(404, "Соперник с таким ником не найден")
-    respond(app.botFeatures.battlePet(p.id, target))
+    val res = app.botFeatures.battlePet(p.id, target)
+    runCatching { app.achievements.sync(p.id); app.achievements.sync(target) }
+    respond(res)
 }
 
 private suspend fun ApplicationCall.handleBotPetRanked(app: ConvertApp) {
     val p = auth(app)
-    respond(app.botFeatures.rankedPetBattle(p.id))
+    val res = app.botFeatures.rankedPetBattle(p.id)
+    runCatching { app.achievements.sync(p.id) }
+    respond(res)
 }
 
 private suspend fun ApplicationCall.handleBotPetLeaderboard(app: ConvertApp) {
@@ -2540,6 +2552,7 @@ private suspend fun ApplicationCall.handleBotPetRoomBattle(app: ConvertApp) {
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = runCatching { receive<PetBattleRequest>() }.getOrElse { PetBattleRequest() }
     val msg = app.botFeatures.battlePetInRoom(id, p.id, req.target.ifBlank { req.targetUserId })
+    runCatching { app.achievements.sync(p.id) }
     emitBotMessage(app, id, msg)
     respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
 }

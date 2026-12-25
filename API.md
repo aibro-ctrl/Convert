@@ -181,3 +181,23 @@ LiveKit JWT: HS256, `iss=LIVEKIT_API_KEY`, `sub=userId`, `video={roomJoin:true, 
 - Тип сообщения `video_note` — видеосообщение-«кружок» (до 60 секунд), отображается круглым плеером; миграция `V20261223000100__video_note.sql` расширяет `messages_type_check`.
 - Подписанные ссылки на медиа стабильны в пределах часа (см. `MediaUrlSigner.url`), что устраняет перезагрузку аватаров при polling.
 - Голосовые (`voice`), кружки (`video_note`) и файлы (`file` / markdown `📎 [имя](url)`) в превью списка чатов, цитатах ответов, уведомлениях и панели информации показываются словами, а не ссылками.
+
+
+## Помощник комнаты, игры, тамагочи и обновления
+
+| Метод | Путь | Описание |
+|---|---|---|
+| GET/POST | `/bot/profile` | Настройки помощника: дата рождения, поздравления (`birthdayGreetings`) |
+| GET | `/bot/horoscope?sign=` | Гороскоп по знаку или дате рождения (суточный кэш) |
+| GET/POST | `/bot/game`, `/conversations/{id}/bot/game/start` | Состояние игры / запуск раунда `{kind, difficulty}` |
+| POST | `/conversations/{id}/bot/game/action` | `{action:"guess"|"stop", text?}` — ответы, лидеры, стоп |
+| POST | `/conversations/{id}/bot/horoscope` | Отправить гороскоп в чат |
+| POST | `/conversations/{id}/bot/pet`, `/pet/rating`, `/pet/battle` | Карточка питомца, рейтинг, бой в чат |
+| GET/POST | `/bot/pet`, `/bot/pet/adopt`, `/bot/pet/action`, `/bot/pet/rename` | Питомец: получить, завести, действие ухода, переименовать |
+| POST | `/bot/pet/battle`, `/bot/pet/ranked` | Бой 1-на-1 / рейтинговый бой |
+| GET | `/bot/pet/leaderboard` | Рейтинг питомцев |
+| GET/POST | `/conversations/{id}/bot/santa` | Состояние и действия Тайного Санты (`join`/`leave`/`draw`) |
+| PATCH | `/conversations/{id}/features` | Переключатели модулей комнаты (включая федеративные группы), мастер-флаг `assistant` |
+| GET | `/app/updates` | Манифест обновлений приложений (`desktop/android/web version/url`) |
+
+Достижения: `GET /achievements/me`, `GET /achievements/users/{id}`, `POST /achievements/progress`, `POST /achievements/unlock`, `GET /achievements/stats`, `POST /achievements/activity`. Сервер пересчитывает прогресс, включая игры (`room_game_scores`), тамагочи (`user_pets`, `pet_battles`), сообщения, серии и социальные действия.

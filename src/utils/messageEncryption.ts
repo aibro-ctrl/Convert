@@ -108,6 +108,11 @@ export async function decryptMessageContent(
     return E2EE_KEY_UNAVAILABLE_MESSAGE;
   }
 
+  // Optimistic encrypted-attachment URL from our own upload keeps its key in the fragment.
+  if (encryptedContent.includes('#e2ee=')) {
+    return await resolveEncryptedMediaUrls(encryptedContent);
+  }
+
   // Если это URL медиа-файла, возвращаем как есть (не расшифровываем)
   if (isMediaUrl(encryptedContent)) {
     return encryptedContent;

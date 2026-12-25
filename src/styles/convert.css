@@ -3066,3 +3066,24 @@ html:not([data-backdrop="none"]) .cv-settings__inner {
   cursor: pointer;
   padding: 0 2px;
 }
+
+/* Circle video message preview and playback */
+.cv-vnote-msg-wrap { position: relative; width: 188px; height: 188px; border-radius: 50%; overflow: hidden; background: #11131c; }
+.cv-vnote-msg-wrap video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.cv-vnote-msg__poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; transition: opacity 0.16s ease; }
+.cv-vnote-msg__poster.is-visible { opacity: 1; }
+.cv-vnote-msg__play { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; border: 0; background: rgba(8, 9, 16, 0.24); color: #fff; cursor: pointer; transition: background var(--cv-fast); border-radius: 50%; }
+.cv-vnote-msg__play:hover { background: rgba(8, 9, 16, 0.4); }
+.cv-vnote-msg__ring { z-index: 3; }
+.cv-vnote-msg__error { position: absolute; left: 12px; right: 12px; bottom: 30px; z-index: 4; text-align: center; font-size: 11px; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,.7); }
+.cv-vnote-msg-loading { display: grid; place-items: center; }
+.cv-upload__bar { display: block; height: 4px; border-radius: 4px; background: color-mix(in srgb, var(--cv-accent) 22%, transparent); overflow: hidden; }
+.cv-upload__bar i { display: block; height: 100%; border-radius: 4px; background: var(--cv-gradient); transition: width 0.15s linear; }
+
+/* Bot leaderboard: wide, centered, multi-column paragraphs */
+.cv-leaderboard { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; text-align: center; }
+.cv-leaderboard__title { grid-column: 1 / -1; text-align: center; font-weight: 750; font-size: 15px; margin-bottom: 2px; }
+.cv-leaderboard__block { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 10px 12px; border-radius: 14px; background: color-mix(in srgb, var(--cv-text) 6%, transparent); border: 1px solid color-mix(in srgb, var(--cv-text) 10%, transparent); text-align: center; min-width: 0; }
+.cv-leaderboard__heading { font-weight: 700; font-size: 13px; margin-bottom: 2px; }
+.cv-leaderboard__line { font-size: 12.5px; opacity: .9; line-height: 1.35; overflow-wrap: anywhere; }
+.cv-leaderboard__empty { grid-column: 1 / -1; text-align: center; opacity: .75; font-size: 13px; }

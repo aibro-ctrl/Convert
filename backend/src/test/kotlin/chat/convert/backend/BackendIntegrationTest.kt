@@ -1028,4 +1028,76 @@ class BackendIntegrationTest {
         db.tx { c -> c.exec("delete from auth.users where id = ?", userId) }
     }
 
+    @Test
+    fun `game and tamagotchi achievements update from real progress`() = testApplication {
+        application { module(app) }
+        val client = createClient {
+            install(ContentNegotiation) { json(appJson) }
+            expectSuccess = false
+        }
+        val suffix = UUID.randomUUID().toString().take(8)
+        val owner = client.register(client, "botach-$suffix@example.com", "botach_$suffix")
+        fun HttpRequestBuilder.bearer() { header(HttpHeaders.Authorization, "Bearer ${owner.accessToken}") }
+
+        val create = client.post("/api/v1/conversations") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"type":"group","name":"Bot achievements"}""")
+        }
+        assertEquals(HttpStatusCode.Created, create.status, create.bodyAsText())
+        val conversationId = create.decode<JsonObject>()["conversation"]!!.jsonObject["id"]!!.jsonPrimitive.content
+        val features = client.patch("/api/v1/conversations/$conversationId/features") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"pets":true,"games":true}""")
+        }
+        assertEquals(HttpStatusCode.OK, features.status, features.bodyAsText())
+
+        // Tamagotchi: adopting and feeding update the pet achievements.
+        val adopt = client.post("/api/v1/bot/pet/adopt") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"species":"cat","name":"Барсик"}""")
+        }
+        assertEquals(HttpStatusCode.OK, adopt.status, adopt.bodyAsText())
+        val feed = client.post("/api/v1/bot/pet/action") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"action":"play"}""")
+        }
+        assertEquals(HttpStatusCode.OK, feed.status, feed.bodyAsText())
+        val afterPet = client.get("/api/v1/achievements/me") { bearer() }.decode<JsonObject>()["achievements"]!!.jsonObject
+        assertTrue(afterPet["pet_owner"]!!.jsonObject["isUnlocked"]!!.jsonPrimitive.content.toBoolean())
+        assertTrue(afterPet["pet_caretaker"]!!.jsonObject["progress"]!!.jsonPrimitive.content.toInt() >= 1)
+
+        // Games: a correct quiz answer increments the game achievement progress.
+        val start = client.post("/api/v1/conversations/$conversationId/bot/game/start") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"kind":"quiz","difficulty":"легко"}""")
+        }
+        assertEquals(HttpStatusCode.OK, start.status, start.bodyAsText())
+        val answer = db.readOnly { c ->
+            c.queryOne("select answer from room_games where conversation_id = ?", UUID.fromString(conversationId)) { it.getString("answer") }
+        } ?: error("No active game answer")
+        val escaped = answer.replace("\\", "\\\\").replace("\"", "\\\"")
+        val guess = client.post("/api/v1/conversations/$conversationId/bot/game/action") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"action":"guess","text":"$escaped"}""")
+        }
+        assertEquals(HttpStatusCode.OK, guess.status, guess.bodyAsText())
+        assertTrue(guess.bodyAsText().contains("\"correct\":true"), guess.bodyAsText())
+        val afterGame = client.get("/api/v1/achievements/me") { bearer() }.decode<JsonObject>()["achievements"]!!.jsonObject
+        assertTrue(afterGame["first_game_point"]!!.jsonObject["isUnlocked"]!!.jsonPrimitive.content.toBoolean())
+        assertTrue(afterGame["quiz_erudite"]!!.jsonObject["progress"]!!.jsonPrimitive.content.toInt() >= 1)
+
+        client.post("/api/v1/conversations/$conversationId/bot/game/action") {
+            bearer()
+            contentType(ContentType.Application.Json)
+            setBody("""{"action":"stop"}""")
+        }
+        db.tx { c -> c.exec("delete from auth.users where id = ?", UUID.fromString(owner.user.id)) }
+    }
+
 }

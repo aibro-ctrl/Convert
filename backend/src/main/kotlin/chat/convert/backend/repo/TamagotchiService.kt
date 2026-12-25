@@ -56,6 +56,7 @@ class TamagotchiService(private val db: Db) {
         val dailyDay: Int,
         val dailyStreak: Int,
         val dailyTotal: Int,
+        val careCount: Int = 0,
         val changed: Boolean = false,
     )
 
@@ -145,7 +146,7 @@ class TamagotchiService(private val db: Db) {
         val row = c.queryOne(
             """select user_id, species, name, hunger, happiness, energy, health, clean, level, xp, coins,
                       alive, sick_kind, cooldowns::text as cooldowns, last_action_at, last_tick_at, created_at,
-                      battles_won, battles_losses, last_battle_at, vacation_until, daily_day, daily_streak, daily_total
+                      battles_won, battles_losses, last_battle_at, vacation_until, daily_day, daily_streak, daily_total, care_count
                from user_pets where user_id = ?""",
             userId,
         ) { rs ->
@@ -160,6 +161,7 @@ class TamagotchiService(private val db: Db) {
                 wins = rs.getInt("battles_won"), losses = rs.getInt("battles_losses"),
                 lastBattleAt = rs.instantOrNull("last_battle_at"), vacationUntil = rs.instantOrNull("vacation_until"),
                 dailyDay = rs.getInt("daily_day"), dailyStreak = rs.getInt("daily_streak"), dailyTotal = rs.getInt("daily_total"),
+                careCount = rs.getInt("care_count"),
             )
         } ?: return null
         val ticked = tick(row)
@@ -212,12 +214,12 @@ class TamagotchiService(private val db: Db) {
             """update user_pets set species = ?, name = ?, hunger = ?, happiness = ?, clean = ?, energy = ?, health = ?,
                    level = ?, xp = ?, coins = ?, alive = ?, sick_kind = ?, cooldowns = ?::jsonb,
                    last_action_at = ?, last_tick_at = ?, battles_won = ?, battles_losses = ?, last_battle_at = ?,
-                   vacation_until = ?, daily_day = ?, daily_streak = ?, daily_total = ?, updated_at = now()
+                   vacation_until = ?, daily_day = ?, daily_streak = ?, daily_total = ?, care_count = ?, updated_at = now()
                where user_id = ?""",
             p.species, p.name, p.food.roundToInt(), p.joy.roundToInt(), p.clean.roundToInt(), p.energy.roundToInt(), p.health.roundToInt(),
             p.level, p.xp, p.coins, p.alive, p.sickKind, cdJson, java.sql.Timestamp.from(p.lastActionAt), java.sql.Timestamp.from(p.lastTick),
             p.wins, p.losses, p.lastBattleAt?.let { java.sql.Timestamp.from(it) }, p.vacationUntil?.let { java.sql.Timestamp.from(it) },
-            p.dailyDay, p.dailyStreak, p.dailyTotal, p.userId,
+            p.dailyDay, p.dailyStreak, p.dailyTotal, p.careCount, p.userId,
         )
     }
 
@@ -362,7 +364,7 @@ class TamagotchiService(private val db: Db) {
         if (action == "sleep" && pet0.energy >= 90) throw ServiceException(400, "Питомец бодр и не хочет спать.", "PET_NO_NEED")
         if (action == "clean" && pet0.clean >= 96) throw ServiceException(400, "У питомца и так чисто.", "PET_NO_NEED")
         if (action == "vacation" && pet0.vacationUntil?.isAfter(now) == true) throw ServiceException(400, "Питомец уже на передержке.", "PET_NO_NEED")
-        var pet = pet0.copy(cooldowns = pet0.cooldowns.toMutableMap().also { it[action] = now.epochSecond }, lastActionAt = now, changed = true)
+        var pet = pet0.copy(cooldowns = pet0.cooldowns.toMutableMap().also { it[action] = now.epochSecond }, lastActionAt = now, careCount = pet0.careCount + 1, changed = true)
         fun apply(name: String, delta: Int): Double {
             val cur = when (name) { "food" -> pet.food; "joy" -> pet.joy; "clean" -> pet.clean; "energy" -> pet.energy; else -> pet.health }
             return clamp(cur + delta)
@@ -543,19 +545,17 @@ class TamagotchiService(private val db: Db) {
         val rows = leaderboardRows(c)
         if (rows.isEmpty()) return "🏆 Рейтинг питомцев\n\nПока ни у кого нет питомцев — заведите первого в настройках «Тамагочи»."
         val medals = listOf("🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
-        return buildString {
-            append("🏆 Рейтинг питомцев\n")
-            rows.forEachIndexed { i, row ->
-                val emoji = row["emoji"]?.jsonPrimitive?.contentOrNull ?: "🐾"
-                val name = row["name"]?.jsonPrimitive?.contentOrNull ?: "Питомец"
-                val owner = row["owner"]?.jsonPrimitive?.contentOrNull ?: "—"
-                val level = row["level"]?.jsonPrimitive?.contentOrNull ?: "1"
-                val rating = row["rating"]?.jsonPrimitive?.contentOrNull ?: "0"
-                val wins = row["wins"]?.jsonPrimitive?.contentOrNull ?: "0"
-                val losses = row["losses"]?.jsonPrimitive?.contentOrNull ?: "0"
-                append("${medals.getOrElse(i) { "${i + 1}." }} $emoji $name · $owner · ур. $level · рейтинг $rating · бои $wins/$losses\n")
-            }
-        }.trimEnd()
+        val lines = rows.mapIndexed { i, row ->
+            val emoji = row["emoji"]?.jsonPrimitive?.contentOrNull ?: "🐾"
+            val name = row["name"]?.jsonPrimitive?.contentOrNull ?: "Питомец"
+            val owner = row["owner"]?.jsonPrimitive?.contentOrNull ?: "—"
+            val level = row["level"]?.jsonPrimitive?.contentOrNull ?: "1"
+            val rating = row["rating"]?.jsonPrimitive?.contentOrNull ?: "0"
+            val wins = row["wins"]?.jsonPrimitive?.contentOrNull ?: "0"
+            val losses = row["losses"]?.jsonPrimitive?.contentOrNull ?: "0"
+            "${medals.getOrElse(i) { "${i + 1}." }} $emoji $name · $owner · ур. $level · рейтинг $rating · бои $wins/$losses"
+        }
+        return ("🏆 Рейтинг питомцев\n\n" + lines.joinToString("\n\n")).trimEnd()
     }
 
     fun leaderboard(userId: UUID): JsonObject = db.tx { c ->

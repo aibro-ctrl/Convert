@@ -312,6 +312,45 @@ class AchievementsRepository(private val db: Db) {
                 userId, userId, userId,
             ) { it.getInt("local_count") to it.getInt("remote_count") } ?: (0 to 0)
             m["friends"] = friends.first + friends.second
+
+            val games = c.queryOne(
+                """select
+                     coalesce(sum(points), 0) as total,
+                     coalesce(sum(points) filter (where kind = 'anagram'), 0) as anagram,
+                     coalesce(sum(points) filter (where kind = 'quiz'), 0) as quiz,
+                     coalesce(sum(points) filter (where kind = 'crocodile'), 0) as crocodile
+                   from room_game_scores where user_id = ?""",
+                userId,
+            ) {
+                listOf(
+                    it.getInt("total") to "game_total",
+                    it.getInt("anagram") to "game_anagram",
+                    it.getInt("quiz") to "game_quiz",
+                    it.getInt("crocodile") to "game_crocodile",
+                )
+            }.orEmpty().forEach { (v, k) -> m[k] = v }
+
+            val pet = c.queryOne(
+                """select level, battles_won, battles_losses, daily_streak, care_count
+                   from user_pets where user_id = ?""",
+                userId,
+            ) {
+                listOf(
+                    it.getInt("level") to "pet_level",
+                    it.getInt("battles_won") to "pet_wins",
+                    it.getInt("battles_losses") to "pet_losses",
+                    it.getInt("daily_streak") to "pet_streak",
+                    it.getInt("care_count") to "pet_care",
+                )
+            }
+            if (pet != null) {
+                pet.forEach { (v, k) -> m[k] = v }
+                m["pet_owner"] = 1
+                val level = pet.first { it.second == "pet_level" }.first
+                val wins = pet.first { it.second == "pet_wins" }.first
+                val losses = pet.first { it.second == "pet_losses" }.first
+                m["pet_rating"] = (level * 5 + wins * 10 - losses * 3).coerceAtLeast(0)
+            }
             if (touchActivity) m["streak"] = streak
             m
         }
@@ -341,6 +380,17 @@ class AchievementsRepository(private val db: Db) {
             "ninja" to (metrics["ninja"] ?: 0),
             "nostalgia" to (metrics["nostalgia"] ?: 0),
             "striker" to (metrics["streak"] ?: 0),
+            "first_game_point" to (if ((metrics["game_total"] ?: 0) > 0) 1 else 0),
+            "word_wizard" to (metrics["game_anagram"] ?: 0),
+            "quiz_erudite" to (metrics["game_quiz"] ?: 0),
+            "crocodile_actor" to (metrics["game_crocodile"] ?: 0),
+            "game_champion" to (metrics["game_total"] ?: 0),
+            "pet_owner" to (metrics["pet_owner"] ?: 0),
+            "pet_caretaker" to (metrics["pet_care"] ?: 0),
+            "pet_growth" to (metrics["pet_level"] ?: 0),
+            "pet_fighter" to (metrics["pet_wins"] ?: 0),
+            "pet_arena_legend" to (metrics["pet_rating"] ?: 0),
+            "pet_streak" to (metrics["pet_streak"] ?: 0),
         )
 
         db.tx { c ->
@@ -476,6 +526,17 @@ class AchievementsRepository(private val db: Db) {
             "perfect_taste" to 1,
             "striker" to 30,
             "new_year_miracle" to 1,
+            "first_game_point" to 1,
+            "word_wizard" to 10,
+            "quiz_erudite" to 25,
+            "crocodile_actor" to 10,
+            "game_champion" to 50,
+            "pet_owner" to 1,
+            "pet_caretaker" to 10,
+            "pet_growth" to 5,
+            "pet_fighter" to 5,
+            "pet_arena_legend" to 100,
+            "pet_streak" to 7,
         )
         val VALID_IDS: Set<String> = MAX_PROGRESS.keys
     }

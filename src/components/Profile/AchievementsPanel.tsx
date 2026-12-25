@@ -153,6 +153,8 @@ export function AchievementsPanel({ userId }: AchievementsPanelProps) {
     'media',
     'secret',
     'challenges',
+    'games',
+    'pets',
   ];
 
   if (loading) {

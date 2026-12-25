@@ -1,11 +1,11 @@
-# Federation Client Protocol v1 (черновик контракта)
+# Federation Client Protocol v1
 
-> **Статус: Stage 1 + федеративные конверты + разрешение `user@server` реализованы; доставка сообщений в чаты и медиа-релей — проект.** Точные форматы подписей, JSON-модели, эндпоинты и алгоритм выбора описаны в `protocol/MESH_PROTOCOL.md`. Код: `shared/.../mesh/` (Kotlin) и `src/services/mesh/` (TypeScript), общие conformance-фикстуры `protocol/fixtures/`. Сетевой `/sync`-эндпоинт, федеративная доставка и E2EE ещё не реализованы; приведённые ниже поля — целевой контракт.
+> **Статус: реализовано ядро и федеративная доставка.** Идентичность узла Ed25519, подписанные записи директории/health, `/api/v1/mesh/*`, `/api/v1/sync`, gateway HTTP/WebSocket/LiveKit, федеративные конверты (включая личные чаты, группы, друзей, реакции, E2EE-бандлы) и разрешение `user@server` работают в backend и клиентах. Точные форматы — в `protocol/MESH_PROTOCOL.md`; код — `shared/.../mesh/`, `src/services/mesh/`, `backend/.../mesh/`, `backend/.../federation/`.
 
 ## Версионирование
 
-- Заголовок/поле `protocol_version: 1`; обратная совместимость в пределах major-версии (аддитивные поля), breaking changes — только с новым major и периодом поддержки.
-- Возможности объявляются списком строк (feature flags): `messaging`, `media`, `storage`, `federation`, `relay`, `e2ee_v1`, `push`.
+- Поле `protocol_version: 1`; обратная совместимость в пределах major-версии (аддитивные поля), breaking changes — только с новым major.
+- Возможности объявляются feature flags: `messaging`, `media`, `storage`, `federation`, `relay`, `e2ee_v1`, `push`.
 - Неизвестные поля игнорируются; неизвестные обязательные возможности → сервер не выбирается.
 
 ## Общие модели
@@ -16,17 +16,19 @@
 - `ClientMessage { client_message_id (UUID), conversation_id, sender, ciphertext, attachment_refs[], created_at, protocol_version }`.
 - `DeliveryReceipt { message_id, client_message_id, state, server_id, timestamp }`.
 
-## Эндпоинты (проект)
+## Эндпоинты (реализованы)
 
-- `GET /api/v1/mesh/node`, `GET /api/v1/mesh/health`, `GET /api/v1/mesh/directory`.
-- `POST /api/v1/auth/*` — как сейчас, плюс привязка к `home_server_id`.
+- `GET /api/v1/mesh/node`, `GET /api/v1/mesh/health`, `GET /api/v1/mesh/directory`, `POST /api/v1/mesh/register`.
+- `POST /api/v1/auth/*` — вход/регистрация с определением домашнего сервера, `home_server_id`.
 - `GET/POST /api/v1/sync` — курсоры/события для восстановления после failover.
-- `POST /api/v1/federation/v1/envelope` — межузловая доставка (подписанные конверты).
-- `POST /api/v1/calls/*` — сигналинг; медиа — через LiveKit, E2EE-ключи — внутри E2EE-канала, не через SFU.
+- `POST /api/v1/federation/v1/envelope` — межузловая доставка подписанных конвертов.
+- `GET /api/v1/federation/v1/e2ee/users/{id}/bundles`, `GET /api/v1/federation/v1/users/search`, `GET /api/v1/users/resolve`.
+- `/api/v1/gateway/{homeServerId}/...` (HTTP, WebSocket `/ws`, LiveKit `/livekit/...`).
+- `POST /api/v1/calls/*` — сигналинг; E2EE-ключи через `/api/v1/calls/{id}/e2ee`, медиа — LiveKit.
 
 ## Семантика failover
 
-1. Проверка идентичности альтернативного сервера (fingerprint pinned/подписанная запись).
+1. Проверка идентичности альтернативного сервера (fingerprint/подписанная запись, для standby — `serverId` + `publicKey` + self-signature).
 2. Ре-аутентификация без создания нового аккаунта; home server не меняется.
 3. `sync(cursor)` → применение пропущенных событий; дедупликация по `client_message_id`/`message_id`.
 4. Отправка очереди с идемпотентными ID; ack обновляет состояние доставки.
@@ -38,4 +40,10 @@
 
 ## Conformance-тесты
 
-Общий набор JSON-фикстур (записи директории, health, события синхронизации, ошибочные ответы) прогоняется в Kotlin shared и TS; результаты должны совпадать. Тесты ещё не созданы.
+Общие JSON-фикстуры в `protocol/fixtures/` прогоняются в Kotlin shared и TypeScript (`conformance.test.ts`, `:shared:desktopTest`); расхождения считаются блокирующими.
+
+## Ограничения
+
+- Авто-failback после promotion standby не автоматизирован (есть плановый `scripts/hot-standby.sh recover`).
+- Федеративная доставка опирается на доступность home server/standby и не является распределённым консенсусом.
+- Независимый аудит E2EE и защита от key transparency не реализованы.

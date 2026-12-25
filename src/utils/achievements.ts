@@ -8,7 +8,9 @@ export type AchievementCategory =
   | 'master'
   | 'media'
   | 'secret'
-  | 'challenges';
+  | 'challenges'
+  | 'games'
+  | 'pets';
 
 export interface Achievement {
   id: string;
@@ -307,6 +309,109 @@ export const ACHIEVEMENTS: Achievement[] = [
     maxProgress: 1,
     isSecret: true,
   },
+
+  // Категория 7: Игры 🎮
+  {
+    id: 'first_game_point',
+    name: 'Первый балл',
+    description: 'Заработать первое очко в игре помощника комнаты',
+    category: 'games',
+    rarity: 'common',
+    icon: '🎯',
+    maxProgress: 1,
+  },
+  {
+    id: 'word_wizard',
+    name: 'Мастер анаграмм',
+    description: 'Набрать 10 очков в «Анаграммах»',
+    category: 'games',
+    rarity: 'rare',
+    icon: '🔤',
+    maxProgress: 10,
+  },
+  {
+    id: 'quiz_erudite',
+    name: 'Эрудит',
+    description: 'Набрать 25 очков в «Викторине»',
+    category: 'games',
+    rarity: 'epic',
+    icon: '🧠',
+    maxProgress: 25,
+  },
+  {
+    id: 'crocodile_actor',
+    name: 'Мастер пантомимы',
+    description: 'Набрать 10 очков в «Крокодиле»',
+    category: 'games',
+    rarity: 'rare',
+    icon: '🐊',
+    maxProgress: 10,
+  },
+  {
+    id: 'game_champion',
+    name: 'Чемпион игр',
+    description: 'Набрать 50 очков во всех играх вместе',
+    category: 'games',
+    rarity: 'legendary',
+    icon: '🏆',
+    maxProgress: 50,
+  },
+
+  // Категория 8: Тамагочи 🐾
+  {
+    id: 'pet_owner',
+    name: 'Заботливый хозяин',
+    description: 'Завести питомца в разделе «Тамагочи»',
+    category: 'pets',
+    rarity: 'common',
+    icon: '🐾',
+    maxProgress: 1,
+  },
+  {
+    id: 'pet_caretaker',
+    name: 'Лучший друг',
+    description: 'Выполнить 10 действий ухода за питомцем',
+    category: 'pets',
+    rarity: 'rare',
+    icon: '🍖',
+    maxProgress: 10,
+  },
+  {
+    id: 'pet_growth',
+    name: 'Взросление',
+    description: 'Поднять питомца до 5 уровня',
+    category: 'pets',
+    rarity: 'epic',
+    icon: '⭐',
+    maxProgress: 5,
+  },
+  {
+    id: 'pet_fighter',
+    name: 'Боевой питомец',
+    description: 'Выиграть 5 боёв питомцев',
+    category: 'pets',
+    rarity: 'epic',
+    icon: '⚔️',
+    maxProgress: 5,
+  },
+  {
+    id: 'pet_arena_legend',
+    name: 'Легенда арены',
+    description: 'Достичь рейтинга питомца 100',
+    category: 'pets',
+    rarity: 'legendary',
+    icon: '🍀',
+    maxProgress: 100,
+  },
+  {
+    id: 'pet_streak',
+    name: 'Неразлучные',
+    description: 'Заходить к питомцу 7 дней подряд',
+    category: 'pets',
+    rarity: 'rare',
+    icon: '🔥',
+    maxProgress: 7,
+  },
 ];
 
 export const RARITY_COLORS: Record<AchievementRarity, string> = {
@@ -330,6 +435,8 @@ export const CATEGORY_LABELS: Record<AchievementCategory, string> = {
   media: 'Медиа и креатив',
   secret: 'Секретные',
   challenges: 'Вызовы',
+  games: 'Игры',
+  pets: 'Тамагочи',
 };
 
 // Получить достижение по ID

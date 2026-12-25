@@ -6,6 +6,8 @@ import { ACHIEVEMENTS } from './achievements';
 export class AchievementTracker {
   private userId: string;
   private notificationCallback?: (achievementId: string) => void;
+  private knownUnlocked = new Set<string>();
+  private initialized = false;
 
   constructor(userId: string, onAchievementUnlocked?: (achievementId: string) => void) {
     this.userId = userId;
@@ -32,6 +34,27 @@ export class AchievementTracker {
     }
   }
 
+  /** Refreshes server-computed achievements and notifies about newly unlocked ones. */
+  async refreshFromServer() {
+    try {
+      const data = await fetchAPI(`/achievements/${this.userId}`);
+      const unlocked = Object.entries(data?.achievements || {})
+        .filter(([, value]: [string, any]) => value?.isUnlocked === true)
+        .map(([id]) => id);
+      if (this.initialized) {
+        for (const id of unlocked) {
+          if (!this.knownUnlocked.has(id)) this.notificationCallback?.(id);
+        }
+      }
+      this.knownUnlocked = new Set(unlocked);
+      this.initialized = true;
+      return data;
+    } catch (error) {
+      console.error('Error refreshing achievements:', error);
+      return null;
+    }
+  }
+
   // Разблокировать достижение
   async unlock(achievementId: string) {
     try {
@@ -41,6 +64,7 @@ export class AchievementTracker {
       });
 
       if (response.newUnlock && this.notificationCallback) {
+        this.knownUnlocked.add(achievementId);
         this.notificationCallback(achievementId);
       }
 

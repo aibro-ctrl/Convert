@@ -547,7 +547,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       setMessages((prev) => prev.map((m) => (m.id === tempId ? sent.message : m)));
       setReplyingTo(null);
       if (type === 'text' && currentRoom.features?.assistant !== false && currentRoom.features?.games && currentRoom.type !== 'dm' && !currentRoom.is_favorites) {
-        void botAPI.gameAction(room.id, 'guess', content).catch(() => undefined);
+        void botAPI.gameAction(room.id, 'guess', content).then(() => tracker?.refreshFromServer()).catch(() => undefined);
       }
       
       // Трекинг достижений
@@ -592,7 +592,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         }
         
         // Видео кружочек
-        if (type === 'video') {
+        if (type === 'video' || type === 'video_note') {
           tracker.checkVideoCircleSent();
         }
         

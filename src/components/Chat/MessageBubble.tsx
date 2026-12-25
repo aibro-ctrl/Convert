@@ -24,25 +24,116 @@ import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { normalizeAvatarFrame, safeNicknameColor } from '../../utils/profileAppearance';
 import { copyText } from '../../utils/clipboard';
 
-/** Round video message ("кружок"): plays inline inside a circle with a play overlay. */
+/** Round video message ("кружок"): shows a real first-frame preview and plays with sound on click. */
 function CircleVideoMessage({ src }: { src: string }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const [playing, setPlaying] = useState(false);
-  useEffect(() => { setPlaying(false); }, [src]);
+  const [hasPoster, setHasPoster] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    setPlaying(false);
+    setHasPoster(false);
+    setFailed(false);
+    setProgress(0);
+  }, [src]);
+
+  const capturePoster = () => {
+    const v = ref.current;
+    const canvas = canvasRef.current;
+    if (!v || !canvas || !v.videoWidth || !v.videoHeight) return;
+    try {
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      setHasPoster(true);
+    } catch { /* tainted or unsupported frame — video element itself remains as fallback */ }
+  };
+
   const toggle = () => {
     const v = ref.current;
     if (!v) return;
-    if (playing) { v.pause(); } else { void v.play().catch(() => setPlaying(false)); }
+    if (v.paused) {
+      setFailed(false);
+      void v.play().catch(() => setFailed(true));
+    } else {
+      v.pause();
+    }
   };
+
   return (
-    <>
-      <video ref={ref} src={src} playsInline preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); if (ref.current) ref.current.currentTime = 0; }} onClick={toggle} />
+    <div className="cv-vnote-msg-wrap">
+      <video
+        ref={ref}
+        src={src}
+        playsInline
+        preload="auto"
+        onLoadedData={() => {
+          const v = ref.current;
+          if (!v) return;
+          if (v.currentTime === 0) {
+            try { v.currentTime = Math.min(0.05, (v.duration || 1) / 10); } catch { capturePoster(); }
+          } else {
+            capturePoster();
+          }
+        }}
+        onSeeked={capturePoster}
+        onPlay={() => { setPlaying(true); setFailed(false); }}
+        onPause={() => setPlaying(false)}
+        onEnded={() => { setPlaying(false); setProgress(0); if (ref.current) ref.current.currentTime = 0; }}
+        onTimeUpdate={() => {
+          const v = ref.current;
+          if (v && Number.isFinite(v.duration) && v.duration > 0) setProgress(Math.max(0, Math.min(1, v.currentTime / v.duration)));
+        }}
+        onError={() => setFailed(true)}
+        onClick={toggle}
+      />
+      <canvas ref={canvasRef} className={`cv-vnote-msg__poster${hasPoster && !playing ? ' is-visible' : ''}`} aria-hidden="true" />
       {!playing && (
-        <button type="button" className="cv-vnote-msg__play" onClick={toggle} aria-label="Воспроизвести видеосообщение">
+        <button
+          type="button"
+          className="cv-vnote-msg__play"
+          onClick={toggle}
+          aria-label="Воспроизвести видеосообщение"
+          style={{ background: failed ? 'rgba(160, 24, 48, 0.42)' : undefined }}
+        >
           <PlayIcon />
         </button>
       )}
-    </>
+      {failed && !playing && <span className="cv-vnote-msg__error">Не удалось воспроизвести</span>}
+      <span className="cv-vnote-msg__ring" style={playing || progress > 0 ? { background: `conic-gradient(#fff ${progress * 360}deg, rgba(255,255,255,.22) 0)` } : undefined} aria-hidden="true" />
+    </div>
+  );
+}
+
+function LeaderboardContent({ text }: { text: string }) {
+  const blocks = text.split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
+  if (blocks.length === 0) return null;
+  const firstLines = blocks[0].split('\n');
+  const title = firstLines[0];
+  const extraBlocks = firstLines.slice(1).join('\n').trim() ? [firstLines.slice(1).join('\n')] : [];
+  const rest = [...extraBlocks, ...blocks.slice(1)];
+  return (
+    <div className="cv-leaderboard">
+      <div className="cv-leaderboard__title">{title}</div>
+      {rest.length === 0 && <div className="cv-leaderboard__empty">Пока нет данных</div>}
+      {rest.map((block, index) => {
+        const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
+        if (lines.length === 1) {
+          return <div key={index} className="cv-leaderboard__block"><span className="cv-leaderboard__line">{lines[0]}</span></div>;
+        }
+        return (
+          <div key={index} className="cv-leaderboard__block">
+            <div className="cv-leaderboard__heading">{lines[0]}</div>
+            {lines.slice(1).map((line, lineIndex) => <span key={lineIndex} className="cv-leaderboard__line">{line}</span>)}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -104,14 +195,7 @@ export function MessageBubble({
   // Расшифровка сообщения при загрузке
   useEffect(() => {
     const decryptMessage = async () => {
-      // Для медиа-файлов (video, voice, audio) используем оригинальный content (URL не шифруется)
-      if (message.type === 'video' || message.type === 'voice' || message.type === 'audio') {
-        setDecryptedContent(message.content);
-        setEditedContent(message.content);
-        return;
-      }
-      
-      // Расшифровываем сообщение при получении из базы
+      // Media URLs are encrypted inside E2EE message envelopes too; decrypt and resolve them for every type.
       try {
         const decrypted = await decryptMessageContent(message.content, sessionCrypto, message);
         setDecryptedContent(decrypted);
@@ -787,18 +871,22 @@ export function MessageBubble({
                     }}
                   />
                 ) : message.type === 'voice' || message.type === 'audio' ? (
-                  <SimpleAudioPlayer src={fixMediaUrl(message.content || message.attachments?.[0]?.url || '')} />
+                  <SimpleAudioPlayer src={fixMediaUrl(decryptedContent || message.content || message.attachments?.[0]?.url || '')} />
                 ) : (message.type as string) === 'video_note' ? (
-                  !allowMedia ? mediaPlaceholder('Видеосообщение') : (
-                    <CircleVideoMessage src={fixMediaUrl(message.content || message.attachments?.[0]?.url || '')} />
+                  !allowMedia ? mediaPlaceholder('Видеосообщение') : decryptedContent.includes('convert.e2ee.v1') || decryptedContent.includes('#e2ee=') ? (
+                    <div className="cv-vnote-msg-wrap cv-vnote-msg-loading"><span className="cv-upload__spinner" /></div>
+                  ) : (
+                    <CircleVideoMessage src={fixMediaUrl(decryptedContent || message.content || message.attachments?.[0]?.url || '')} />
                   )
                 ) : message.type === 'video' ? (
                   !allowMedia ? mediaPlaceholder('Видео') : (
                     <div className="space-y-2">
                       <p className="text-sm opacity-70">🎥 Видео</p>
-                      <VideoPlayer src={fixMediaUrl(message.content)} autoPlay={uiPrefs.autoplayVideo} />
+                      <VideoPlayer src={fixMediaUrl(decryptedContent || message.content)} autoPlay={uiPrefs.autoplayVideo} />
                     </div>
                   )
+                ) : (decryptedContent.startsWith('🏆 Таблица лидеров') || decryptedContent.startsWith('🏆 Рейтинг питомцев')) ? (
+                  <LeaderboardContent text={decryptedContent} />
                 ) : isEmojiOnly ? (
                   <div className="whitespace-pre-wrap break-words text-4xl md:text-5xl leading-none animate-emoji-pop">
                     {decryptedContent}

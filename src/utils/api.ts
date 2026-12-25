@@ -1333,10 +1333,60 @@ export const botAPI = {
 };
 
 export const storageAPI = {
-  uploadFile: async (file: File): Promise<{ url: string; path: string; id?: string; attachmentId?: string }> => {
+  uploadFile: async (
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<{ url: string; path: string; id?: string; attachmentId?: string }> => {
     const formData = new FormData();
     formData.append('file', file);
-    const data: any = await request('/files', { method: 'POST', body: formData });
+    const uploadOnce = (): Promise<any> => new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${apiBase()}/files`);
+      xhr.timeout = 120_000;
+      const token = authStorage.get('access_token');
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress?.(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))));
+        }
+      };
+      xhr.onload = () => {
+        let payload: any = null;
+        try { payload = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          resolve(payload);
+        } else {
+          const payloadError = payload?.error;
+          const message = typeof payloadError === 'string' ? payloadError : payloadError?.message;
+          const err: any = new Error(
+            xhr.status === 413 ? 'Файл слишком большой'
+              : xhr.status >= 500 ? 'Сервер временно недоступен. Попробуйте ещё раз чуть позже.'
+                : message || `Ошибка загрузки файла (${xhr.status})`,
+          );
+          err.status = xhr.status;
+          err.code = payload?.code;
+          reject(err);
+        }
+      };
+      xhr.onerror = () => reject(new Error('Сервер недоступен. Проверьте подключение к интернету и повторите попытку.'));
+      xhr.ontimeout = () => reject(new Error('Загрузка заняла слишком много времени. Попробуйте ещё раз.'));
+      xhr.onabort = () => reject(new Error('Загрузка отменена'));
+      xhr.send(formData);
+    });
+
+    let data: any;
+    try {
+      data = await uploadOnce();
+    } catch (error: any) {
+      if (error?.status === 401 && await refreshAccessToken()) {
+        data = await uploadOnce();
+      } else if (error?.status && error.status >= 500 && await requestMeshFailover()) {
+        data = await uploadOnce();
+      } else {
+        throw error;
+      }
+    }
     return { url: fixMediaUrl(data.url), path: data.path, id: data.id, attachmentId: data.id };
   },
 };

@@ -100,7 +100,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
   const [isAnonymousPoll, setIsAnonymousPoll] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ show: boolean; message: string }>({ show: false, message: '' });
+  const [uploadProgress, setUploadProgress] = useState<{ show: boolean; message: string; percent?: number }>({ show: false, message: '' });
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showAdvancedAttachMenu, setShowAdvancedAttachMenu] = useState(false);
 
@@ -415,9 +415,8 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           setUploadProgress({ show: true, message: 'Сжатие изображения...' });
           const compressedFile = await compressImage(file);
 
-          // Загружаем в Supabase Storage
-          setUploadProgress({ show: true, message: 'Загрузка изображения...' });
-          const { url } = await uploadForConversation(compressedFile, roomId, allowPlaintext);
+          // Загружаем в Supabase Storage с прогрессом
+          const { url } = await uploadWithProgress(compressedFile, 'изображения');
 
           // Отправляем изображение
           onSend(`![image](${url})`, 'text', replyingTo?.id);
@@ -434,6 +433,13 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
     }
     
     // Если изображений нет, текст вставится автоматически
+  };
+
+  const uploadWithProgress = async (file: File, label: string) => {
+    setUploadProgress({ show: true, message: `Загрузка: ${label}`, percent: 0 });
+    return uploadForConversation(file, roomId, allowPlaintext, (percent) => {
+      setUploadProgress({ show: true, message: `Загрузка: ${label} — ${percent}%`, percent });
+    });
   };
 
   const formatPollText = (question: string, options: string[], isAnonymous: boolean) => {
@@ -505,9 +511,8 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           // Создаем файл из blob
           const audioFile = new File([audioBlob], `voice-${Date.now()}.${ext}`, { type: recordedType });
           
-          // Загружаем в Supabase Storage
-          setUploadProgress({ show: true, message: 'Загрузка голосового сообщения...' });
-          const { url } = await uploadForConversation(audioFile, roomId, allowPlaintext);
+          // Загружаем в Supabase Storage с прогрессом
+          const { url } = await uploadWithProgress(audioFile, 'голосового сообщения');
           
           // Отправляем голосовое сообщение
           onSend(url, 'voice', replyingTo?.id);
@@ -672,7 +677,11 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         });
       }
 
-      const mediaRecorder = new MediaRecorder(stream);
+      const preferredVideoMimes = [
+        'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4',
+      ];
+      const mimeType = preferredVideoMimes.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(m)) || '';
+      const mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       videoRecorderRef.current = mediaRecorder;
       videoChunksRef.current = [];
 
@@ -688,18 +697,20 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           isVideoCancelledRef.current = false;
           return;
         }
-        
-        const videoBlob = new Blob(videoChunksRef.current, { type: 'video/webm' });
-        
+
+        const recordedType = (mediaRecorder.mimeType || mimeType || 'video/webm').split(';')[0];
+        const ext = recordedType.includes('mp4') ? 'mp4' : 'webm';
+        const videoBlob = new Blob(videoChunksRef.current, { type: recordedType });
+        videoChunksRef.current = [];
+        if (videoBlob.size === 0) {
+          setUploadProgress({ show: false, message: '' });
+          toast.error('Не удалось записать кружок — попробуйте ещё раз');
+          return;
+        }
+
         try {
-          // Создаем файл из blob
-          const videoFile = new File([videoBlob], `video-${Date.now()}.webm`, { type: 'video/webm' });
-          
-          // Загружаем в Supabase Storage
-          setUploadProgress({ show: true, message: 'Загрузка видео...' });
-          const { url } = await uploadForConversation(videoFile, roomId, allowPlaintext);
-          
-          // Отправляем видеосообщение-кружок
+          const videoFile = new File([videoBlob], `circle-${Date.now()}.${ext}`, { type: recordedType });
+          const { url } = await uploadWithProgress(videoFile, 'кружка');
           onSend(url, 'video_note', replyingTo?.id);
           setUploadProgress({ show: false, message: '' });
           toast.success('Кружок отправлен');
@@ -707,18 +718,6 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           console.error('Error uploading video:', error);
           setUploadProgress({ show: false, message: '' });
           toast.error(error.message || 'Ошибка загрузки видео');
-        } finally {
-          // Останавливаем все треки
-          if (streamRef.current) {
-            streamRef.current.getTracks().forEach(track => track.stop());
-          }
-          
-          // Закрываем диалог и сбрасываем таймер
-          setShowVideoDialog(false);
-          setVideoRecordingTime(0);
-          if (videoTimerRef.current) {
-            clearInterval(videoTimerRef.current);
-          }
         }
       };
 
@@ -729,15 +728,13 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
       mediaRecorder.start();
       
       // Запускаем таймер
+      let seconds = 0;
       videoTimerRef.current = setInterval(() => {
-        setVideoRecordingTime(prev => {
-          const newTime = prev + 1;
-          // Автоматически останавливаем через 60 секунд
-          if (newTime >= 60) {
-            stopVideoRecording();
-          }
-          return newTime;
-        });
+        seconds += 1;
+        setVideoRecordingTime(seconds);
+        if (seconds >= 60) {
+          stopVideoRecording();
+        }
       }, 1000);
 
     } catch (error: any) {
@@ -780,9 +777,22 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
   };
 
   const stopVideoRecording = () => {
-    if (videoRecorderRef.current && isRecordingVideo) {
-      videoRecorderRef.current.stop();
-      setIsRecordingVideo(false);
+    const recorder = videoRecorderRef.current;
+    if (!recorder || recorder.state === 'inactive') return;
+    // Stop recording and release camera/microphone immediately; otherwise the preview keeps
+    // recording while the upload is running and the timer keeps growing.
+    if (videoTimerRef.current) {
+      clearInterval(videoTimerRef.current);
+      videoTimerRef.current = null;
+    }
+    setIsRecordingVideo(false);
+    setShowVideoDialog(false);
+    setVideoRecordingTime(0);
+    if (videoRef.current) videoRef.current.srcObject = null;
+    try { recorder.stop(); } catch { /* already stopped */ }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     }
   };
 
@@ -1013,8 +1023,7 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           setUploadProgress({ show: true, message: 'Сжатие изображения...' });
           const compressedFile = await compressImage(photoFile);
           
-          setUploadProgress({ show: true, message: 'Загрузка фото...' });
-          const { url } = await uploadForConversation(compressedFile, roomId, allowPlaintext);
+          const { url } = await uploadWithProgress(compressedFile, 'фото');
           
           onSend(`![image](${url})`, 'text', replyingTo?.id);
           setUploadProgress({ show: false, message: '' });
@@ -1078,9 +1087,8 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
         return;
       }
 
-      // Загружаем файл в Supabase Storage
-      setUploadProgress({ show: true, message: 'Загрузка файла...' });
-      const { url } = await uploadForConversation(processedFile, roomId, allowPlaintext);
+      // Загружаем файл в Supabase Storage с прогрессом
+      const { url } = await uploadWithProgress(processedFile, 'файла');
 
       // Определяем тип сообщения и отправляем
       let messageType: Message['type'] = 'text';
@@ -1116,9 +1124,14 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
       <input ref={cameraInputRef} type="file" className="hidden" onChange={handleFileChange} accept="image/*" capture="environment" />
 
       {uploadProgress.show && (
-        <div className="cv-upload" role="status" aria-live="polite">
-          <span className="cv-upload__spinner" />
-          <span className="cv-upload__text">{uploadProgress.message}</span>
+        <div className="cv-upload" role="status" aria-live="polite" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="cv-upload__spinner" />
+            <span className="cv-upload__text" style={{ flex: 1 }}>{uploadProgress.message}</span>
+          </div>
+          <span className="cv-upload__bar" aria-hidden="true">
+            <i style={{ width: `${Math.max(4, Math.min(100, uploadProgress.percent ?? 8))}%` }} />
+          </span>
         </div>
       )}
 

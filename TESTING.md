@@ -15,7 +15,9 @@
 - редактирование/удаление/пересылка, права автора и модератора;
 - звонки: старт, входящий список, accept/end, формат LiveKit JWT, изоляция постороннего;
 - модерация: мут блокирует отправку, admin-endpoint’ы закрыты для обычного пользователя;
-- достижения: whitelist ID;
+- достижения: whitelist ID, серверный расчёт прогресса (сообщения, игры, питомец, бои, серии), разблокировка;
+- bot features: тест `game and tamagotchi achievements update from real progress` проверяет запуск викторины, верный ответ и рост достижений `first_game_point`/`quiz_erudite`, а также заведение питомца, действие ухода и достижения `pet_owner`/`pet_caretaker`; игры/тамагочи/гороскоп/Санта/капча в федеративных группах дополнительно проверены API-прогоном;
+- mesh/federation: репликация директории, выбор сервера, failover, conformance фикстуры, федеративные конверты/E2EE-бандлы, gateway HTTP/WebSocket/LiveKit, проверка идентичности standby;
 - **RLS**: под ролью `authenticated` посторонний видит 0 чатов/сообщений, участник — свои; `select email from profiles` запрещён; чужой профиль нельзя обновить.
 
 `FakeAuthGateway` эмулирует GoTrue в тестах; продакшен использует `SupabaseAuthGateway` (GoTrue REST).
@@ -26,7 +28,7 @@
 
 ### Web — `npm test`, `npm run typecheck`, `npm run build`
 
-`src/utils/__tests__/api.test.ts` (Vitest, 9 тестов): маппинг пользователя, комнат/DM, отправка сообщения с `clientId`, парсинг legacy-текста опроса и анонимность, маппинг результатов опроса, настройки профиля, восстановление пароля, создание DM, сигнализация звонков, сообщения об ошибках.
+`npm test` (Vitest, 71 тест в 12 файлах): адаптер API (пользователи, комнаты/DM, сообщения с `clientId`, опросы, профиль, восстановление пароля, звонки, ошибки), E2EE-fallback, mesh connection/httpTransport/conformance/runtime, urlFix (включая gateway-медиа), preview, presence, unread, keyboard layout, legacy-миграция.
 
 `npm run typecheck` — `tsc --noEmit` по всему Web-исходнику (кроме исторического Deno-кода и мёртвого крипто-модуля, исключённых в `tsconfig.json`).
 
@@ -46,10 +48,10 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 
 | Проверка | Результат |
 |---|---|
-| `./gradlew :backend:test` | PASS (2 теста: полный API-сценарий с RLS; приватность/идемпотентность закрепления, архива и черновиков + вход по username и `check-username`) |
+| `./gradlew :backend:test` | PASS (интеграционные сценарии API/RLS, звонки, достижения, bot features, mesh/federation на трёх узлах, gateway, hot-standby identity, realtime bus, TOTP, registration guard) |
 | `./gradlew :shared:desktopTest` | PASS |
 | `npm run typecheck` | PASS |
-| `npm test` (Vitest) | 17/17 PASS (включая вход по username, проверку доступности username, «Запомнить меня» через sessionStorage, настройки чата, устройства, сообщение о rate limit) |
+| `npm test` (Vitest) | 71/71 PASS (12 файлов; см. выше) |
 | `npm run build` (Vite) | PASS |
 | `./gradlew :composeApp:assembleDebug` | PASS, APK ~22 МБ |
 | `./gradlew :composeApp:compileKotlinDesktop` | PASS |
@@ -61,10 +63,10 @@ Jobs: `web` (typecheck, tests, build), `backend` (backend:test + shared:desktopT
 | UI в браузере (Chromium, 800×600 CSS px): список чатов, фильтры, закреплённые, черновик, архив, чат с реальными сообщениями, composer, панель информации, настройки; тёмная и светлая темы | PASS (скриншоты в ходе сессии) |
 | APK после редизайна на физическом телефоне (Samsung SM-A566B, Android 15): экран входа, вход, список чатов (закреплённый чат, «Избранное», черновик, счётчики), шапка группового чата, «Настройки → Оформление» | PASS (скриншоты в ходе сессии) |
 | Пересоздание Activity без убийства процесса (системная настройка «Не оставлять активности»): два цикла home → запуск | PASS, 0 крашей (ранее — `KoinApplicationAlreadyStartedException`) |
-| Docker Compose config / сборка образов / полный VPS-стек | Не выполнялось в локальной среде (Docker отсутствует); проверяется в CI job `docker` и на VPS |
-| Реальные звонки между Android/Web/Windows через LiveKit + TURN | Не выполнялось (нужен развёрнутый LiveKit с публичным IP и TURN-сертификатом) |
-| Windows MSI/EXE | Не собиралось локально (macOS); job `windows` в CI |
-| FCM push | Не проверялось (нет `google-services.json` владельца) |
+| Docker Compose config / сборка образов / полный VPS-стек | Проверено на VPS1/VPS2 (backend/Web/PostgreSQL/LiveKit/TURN, zero-downtime deploy, hot-standby) |
+| Реальные звонки между Android/Web через LiveKit + TURN | PASS (VPS1, TURN, Android↔Web, видео/аудио; Windows-клиент проверен сборкой/компиляцией) |
+| Windows MSI/EXE | Собираются в GitHub Actions job `windows`; локально на Windows не проверялись |
+| FCM/APNs push | Не проверялось (нет ключей владельца) |
 
 ## Проверка редизайна Convert Messenger (Web + Android)
 

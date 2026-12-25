@@ -213,6 +213,7 @@ function PetStatBar({ label, value }: { label: string; value: number }) {
 
 function TamagotchiSection() {
   const { user } = useAuth();
+  const { tracker } = useAchievements();
   const [pet, setPet] = useState<any>(null);
   const [species, setSpecies] = useState('cat');
   const [name, setName] = useState('');
@@ -243,6 +244,7 @@ function TamagotchiSection() {
       if (res?.battleText) setNotice(res.battleText);
       else if (res?.message) setNotice(res.message);
       if (ok) toast.success(ok);
+      void tracker?.refreshFromServer();
       void loadBoard();
       return res;
     } catch (e: any) {

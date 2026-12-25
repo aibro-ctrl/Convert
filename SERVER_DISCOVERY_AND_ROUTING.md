@@ -1,47 +1,49 @@
 # Global Server Discovery, Health Monitoring, Geo-Routing & Failover
 
-> **Статус: Stage 1 (ядро) реализован, см. `protocol/MESH_PROTOCOL.md`.** Готово: идентичность узла, подписанные записи/health, `/api/v1/mesh/*`, репликация и мониторинг пиров, `ServerSelectionEngine`, `OfflineMessageQueue`, `ConnectionManager` (Kotlin + TS) и тесты на 3 узлах. Не готово: HTTP-транспорт и `/sync` в рантайме, UI-интеграция, trust anchors/allow-list, федеративная доставка, push. Остальной документ описывает целевую систему.
+> **Статус: реализовано.** Идентичность узла Ed25519, подписанные записи/health, `/api/v1/mesh/*`, репликация и мониторинг пиров, `ServerSelectionEngine`, `OfflineMessageQueue`, `ConnectionManager` (Kotlin + TS), `/sync`, HTTP/WebSocket/LiveKit gateway, trust anchors/allow-list, федеративная доставка, hot-standby с синхронной репликацией и auto-promote. Ниже — целевая модель и что именно из неё не закрыто.
 
 ## 1. Global Server Directory
 
-Запись узла: `server_id`, имя, публичный ключ и fingerprint, endpoint(ы) и протоколы, регион и приблизительная локация, поддерживаемые версии клиентов и ПО, федеративные возможности, сервисы, статус (`ONLINE`, `DEGRADED`, `OVERLOADED`, `OFFLINE`, `MAINTENANCE`, `UNVERIFIED`), ёмкость/нагрузка, публичные ключи/сертификаты. Только `ONLINE` (и при политике — `DEGRADED` в допустимых порогах) получают новых клиентов. Записи подписаны ключом узла; клиент проверяет подпись и закреплённый fingerprint.
+Запись узла: `server_id`, имя, публичный ключ и fingerprint, endpoint(ы), регион (`MESH_REGION`), версии, возможности, сервисы, статус (`ONLINE`, `DEGRADED`, `OVERLOADED`, `OFFLINE`, `MAINTENANCE`, `UNVERIFIED`), ёмкость/нагрузка. Записи подписаны ключом узла; клиент проверяет подпись и закреплённый fingerprint.
 
 ## 2. Health Monitoring
 
-Многосигнальные проверки: API, аутентификация (тестовый логин/refresh), БД (запись/чтение), realtime, федерация, storage (read/write), медиасервис, CPU/RAM/диск, число соединений, латентность, потери, глубина очереди и задержка доставки. Интервалы, таймауты, пороги отказа (N подряд) и восстановления (M подряд) против «дребезга». HTTP 200 сам по себе не считается здоровьем.
+Проверяются API, БД, realtime, федерация, storage, медиасервис, CPU/RAM/диск, число соединений, очередь, задержка. HTTP 200 сам по себе не считается здоровьем. Статусы и метрики видны в `GET /api/v1/mesh/health` и админ-панели «Узел и федерация».
 
 ## 3. Автоматический выбор сервера
 
-1. Получить доверенную директорию. 2. Отфильтровать offline/degraded/overloaded/несовместимые. 3. Измерить реальную задержку (не только гео). 4. Оценить ёмкость, регион, сервисы, здоровье. 5. Выбрать оптимальный. 6. Проверить криптографическую идентичность (пиннинг). 7. Подключиться и аутентифицироваться. 8. Сохранить предпочтительный endpoint.
+1. Получить доверенную директорию (адрес сборки `CONVERT_API_URL`/`CONVERT_DIRECTORY_URLS`, локальный адрес, UDP-broadcast `47811`). 2. Отфильтровать offline/degraded/overloaded/несовместимые. 3. Измерить реальную задержку. 4. Оценить ёмкость, регион, сервисы, здоровье. 5. Выбрать оптимальный. 6. Проверить идентичность (пиннинг). 7. Подключиться и аутентифицироваться. 8. Сохранить предпочтительный endpoint.
 
-Скоринг: штраф за latency, load, деградацию; бонус за предпочитаемый регион; запрет на частые переключения (hysteresis, минимальное время удержания соединения, порог улучшения).
+Скоринг: штраф за latency/load/деградацию, бонус за предпочитаемый регион, hysteresis и минимальное время удержания соединения.
 
 ## 4. Mobile Priority
 
-Android/iOS: обнаружение и переоценка при смене сети (Wi-Fi ↔ мобильная), восстановление после resume, обработка background/foreground, battery-conscious мониторинг (без постоянного опроса), IPv4/IPv6, NAT/relay, только исходящие соединения. При недоступности текущего сервера — немедленный failover, не дожидаясь восстановления старого. Push (FCM/APNs) — только opaque wake-up без открытого текста; доставка сообщений не зависит от push.
+Android реагирует на смену сети/выход из фона, переподключает realtime и инициирует failover при обрыве. Push (FCM/APNs) — только opaque wake-up; без ключей владельца push отключён, доставка от него не зависит. Opaque wake-up и батарейный профиль на iOS не проверялись.
 
 ## 5. Failover и целостность сообщений
 
-Детект сбоя → пометка endpoint unhealthy → выбор альтернативы → проверка идентичности → безопасная ре-аутентификация → восстановление сессии → синхронизация пропущенных событий по курсорам → возобновление realtime. Исходящая очередь на клиенте durable (SQLite/IndexedDB), уникальные `client_message_id`, идемпотентная доставка, ack, retry с backoff+jitter, дедупликация, разрешение конфликтов. Сообщения не теряются при переключении.
+Детект сбоя → пометка endpoint unhealthy → выбор альтернативы → проверка идентичности → повтор запроса/переподключение realtime → синхронизация пропущенных событий по курсорам. Клиентская очередь durable (IndexedDB/SQLDelight), уникальные `client_message_id`, идемпотентная доставка, retry с backoff, дедупликация. Web повторяет запрос при сетевой ошибке/`502/503/504`; Compose делает то же для REST/загрузки/realtime.
+
+Hot-standby: PostgreSQL streaming replica с тем же `server_id`/ключом, `MESH_FAILOVER_TARGETS`, gateway fallback при сетевой ошибке и `502/503/504`, синхронная репликация, self-fencing guard и auto-promote timers, плановый `scripts/hot-standby.sh recover`.
 
 ## 6. Home Server и региональные серверы
 
-Идентичность пользователя (`user@home.example`) принадлежит home server; региональный gateway ускоряет подключение и маршрутизацию, но не создаёт аккаунт, не подменяет home server и не расшифровывает контент. При недоступности home server — только явно поддерживаемые механизмы failover.
+Идентичность пользователя (`user@home.example`) принадлежит home server; региональный gateway ускоряет подключение и маршрутизацию, но не создаёт аккаунт, не подменяет home server и не расшифровывает контент. Gateway проксирует HTTP, WebSocket и LiveKit signaling; после failover медиа-ссылки переписываются на активный gateway.
 
 ## 7. Гео-маршрутизация
 
-Регионы задаются администраторами динамически (не хардкодятся). Комбинируются latency, health, capacity, гео-близость, качество сети, совместимость сервисов.
+Регион берётся из фактического `MESH_REGION` записи узла (без подмены регионом по умолчанию). Комбинируются latency, health, capacity, регион и совместимость сервисов.
 
 ## 8. Безопасность
 
-Подписанные записи директории, пиннинг ключей, защита от DNS-спуфинга, подмены сервера, MITM, replay и несанкционированных узлов. Маршрутизация не меняет E2EE-ключи; gateway/relay никогда не получают приватные ключи.
+Подписанные записи директории, пиннинг ключей, проверка self-signature standby, trust anchors/allow-list, идемпотентный inbox и replay protection федеративных конвертов. Маршрутизация не меняет E2EE-ключи; gateway/relay не получают приватные ключи.
 
-## 9. Клиентская архитектура (общая для Kotlin shared и TS)
+## 9. Клиентская архитектура
 
-`ServerDirectoryClient`, `ServerDiscoveryManager`, `ServerSelectionEngine`, `RegionalGatewayManager`, `HomeServerResolver`, `ServerHealthMonitor`, `ConnectionManager`, `FederationRouter`, `FailoverController`, `SessionRestorationManager`, `MessageSynchronizationManager`, `OfflineMessageQueue`, `RealtimeConnectionManager`, `PushNotificationManager`, `ServerIdentityVerifier`. Контракты — в `FEDERATION_CLIENT_PROTOCOL.md`; экраны — в `FRONTEND_FEDERATION_REDESIGN.md`.
+`ServerDirectoryClient`, `ServerSelectionEngine`, `ConnectionManager`, `MeshRuntime`, `OfflineMessageQueue`, `RealtimeConnectionManager`, `ConvertApi`, `MediaUrlResolver`; экран «Настройки → Сервер и сеть». Контракт — `protocol/MESH_PROTOCOL.md`, клиентский протокол — `FEDERATION_CLIENT_PROTOCOL.md`.
 
-## 10. Тестирование (план)
+## 10. Тестирование
 
-Интеграционные сценарии: первый запуск, выбор ближайшего healthy, 3+ сервера в разных регионах, отказ во время сессии, failover, Wi-Fi↔LTE, IPv4/IPv6, NAT, перегрузка, maintenance, синхронизация после failover, дедупликация, проверка идентичности, подмена директории, wake-up push, батарейный профиль. Симуляция задержек и отказов; тесты на Android, Windows, Web.
+Покрыто автотестами: репликация директории и health, выбор сервера/гистерезис, очередь, failover после сетевой ошибки и `503`, conformance Kotlin/TS, HTTP-транспорт, gateway HTTP/WebSocket/LiveKit, федеративные конверты и дедупликация, проверка идентичности standby. Проверено вживую на VPS1/VPS2: gateway failover, self-fence, auto-promote, `recover`, zero-downtime deploy (183/183 health-запросов 200).
 
-**Код ещё не написан.**
+Не покрыто автоматизацией: смена Wi-Fi↔LTE на физическом устройстве, IPv6-сценарии, батарейный профиль iOS, приёмочные испытания на Windows-службе и Lima-установщике macOS, авто-failback (есть плановый `recover`).

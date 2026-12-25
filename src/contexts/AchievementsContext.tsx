@@ -29,6 +29,7 @@ export function AchievementsProvider({ children }: { children: ReactNode }) {
         setNotifications(prev => [...prev, achievementId]);
       });
       setTracker(newTracker);
+      void newTracker.refreshFromServer();
     } else {
       setTracker(null);
     }
