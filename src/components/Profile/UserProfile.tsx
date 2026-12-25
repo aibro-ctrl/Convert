@@ -21,6 +21,7 @@ import { fixMediaUrl } from '../../utils/urlFix';
 import { getOwnIdentityKey, getPeerE2eeState } from '../../utils/e2ee';
 import { computeSafetyNumber } from '../../utils/safetyNumber';
 import { copyText } from '../../utils/clipboard';
+import { qrDataUrl } from '../../utils/qr';
 import { useAchievements } from '../../contexts/AchievementsContext';
 import { useCalls } from '../../contexts/CallContext';
 
@@ -74,6 +75,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const [pet, setPet] = useState<any>(null);
   const [viewedPet, setViewedPet] = useState<any>(null);
   const [safety, setSafety] = useState<{ code: string; devices: number; changes: number } | null>(null);
+  const safetyQr = React.useMemo(() => (safety?.code ? qrDataUrl(safety.code) : ''), [safety?.code]);
 
   const isViewingOtherUser = !!userId && userId !== user?.id;
   const isAdmin = user?.role === 'admin';
@@ -813,6 +815,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                       Сверьте код с собеседником по другому каналу. Если коды совпадают, ключи устройств не подменены.
                     </div>
                     <div className="cv-safety-number">{safety.code}</div>
+                    {safetyQr && <img className="cv-safety-qr" src={safetyQr} alt="QR-код для сверки кода безопасности" />}
                     <div className="cv-safety-note">
                       {safety.devices > 0 ? `Активных E2EE-устройств: ${safety.devices}` : 'У собеседника пока нет зарегистрированных E2EE-устройств'}
                     </div>

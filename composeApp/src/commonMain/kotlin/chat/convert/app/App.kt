@@ -4639,8 +4639,8 @@ private fun SettingsPane(controller: AppController, user: User, onClose: () -> U
                         SettingsSection("Отправка сообщений") {
                             ToggleRow(if (PlatformInfo.platform == "android") "Отправлять по Enter" else "Enter отправляет сообщение", "Выключено — Enter переносит строку, отправка по Shift+Enter", settings.enterToSend) { v -> controller.setSetting { it.copy(enterToSend = v) } }
                         }
-                        SettingsSection("Голосовые и кружки", "Запись доступна на Android и в Web; на Windows можно отправить готовый файл.") {
-                            Text("Голосовое — кнопка микрофона в строке ввода. Кружок — кнопка камеры или «Прикрепить → Кружок». Длительность кружка — до 60 секунд, голосового — до 5 минут.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                        SettingsSection("Голосовые и кружки", "Голосовые записываются на Android, Web и Desktop (WAV); кружок на Desktop отправляется готовым файлом.") {
+                            Text("Голосовое — кнопка микрофона в строке ввода (на Desktop записывается WAV 16 кГц). Кружок — кнопка камеры или «Прикрепить → Кружок». Длительность кружка — до 60 секунд, голосового — до 5 минут.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
                         }
                     }
                     "notifications" -> {

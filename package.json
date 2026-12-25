@@ -33,6 +33,7 @@
     "hono": "*",
     "input-otp": "^1.4.2",
     "lucide-react": "^0.487.0",
+    "qrcode-generator": "^2.0.4",
     "react": "^18.3.1",
     "react-day-picker": "^8.10.1",
     "react-dom": "^18.3.1",

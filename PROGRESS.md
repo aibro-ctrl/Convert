@@ -699,3 +699,10 @@
 - **Технический долг (LIM-07 частично)**: добавлен код безопасности E2EE. В профиле другого пользователя показывается 60-значный код (SHA-256 от собственного identity key и отсортированных активных ключей устройств собеседника), число активных устройств, предупреждение при событиях `identity_changed` в истории ключей и кнопка копирования. Утилита `src/utils/safetyNumber.ts` покрыта тестами; запрос истории ключей не расходует one-time prekeys. QR-сверка и key transparency остаются в плане.
 - **Уборка**: удалены оставшиеся отладочные `console.log` в `UserProfile`; обновлены `BUGS.md`, `KEY_MANAGEMENT.md`, `E2EE_ARCHITECTURE.md`, `TESTING.md`.
 - **Проверки**: `npm test` — 78/78, `npm run typecheck`, `npm run build` — PASS; Web выложен атомарно на VPS1 и VPS2.
+
+
+## Stage 47: QR-сверка кода безопасности и голосовые на Compose Desktop
+
+- **E2EE QR**: в карточке «Безопасность переписки» рядом с 60-значным кодом теперь показывается QR, сгенерированный полностью в браузере (`qrcode-generator`, `src/utils/qr.ts`) — сервер не участвует в кодировании. Добавлены Vitest-тесты `qr.test.ts`; LIM-07 остаётся частично открытым только из-за key transparency.
+- **Compose Desktop (BUG-32 частично)**: `VoiceRecorder` на Desktop реализован через `javax.sound.sampled` (WAV 16 кГц mono, запись в фоновом потоке, отмена/остановка с закрытием линии), `AudioPlayer` проигрывает WAV через `Clip` (включая локальные file:// и удалённые URL). Кружки на Desktop по-прежнему отправляются готовым файлом; текст настроек обновлён.
+- **Проверки**: `npm test` — 80/80, `npm run typecheck`, `npm run build`, `:composeApp:compileKotlinDesktop` — PASS; Web выложен атомарно на VPS1 и VPS2.

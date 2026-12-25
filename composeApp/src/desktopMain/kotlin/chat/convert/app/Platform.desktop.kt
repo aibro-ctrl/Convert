@@ -41,6 +41,16 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
 import javax.imageio.ImageIO
+import javax.sound.sampled.AudioFileFormat
+import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioInputStream
+import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.Clip
+import javax.sound.sampled.DataLine
+import javax.sound.sampled.LineEvent
+import javax.sound.sampled.TargetDataLine
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 
@@ -352,18 +362,133 @@ actual suspend fun loadImageBitmap(url: String): androidx.compose.ui.graphics.Im
     }.getOrNull()
 }
 
-// Desktop: recording and streaming playback are not implemented in this build yet;
-// users can still send existing audio/video files through the file picker.
+// Desktop: voice notes are recorded as WAV through javax.sound; circles/photos are picked as files.
 actual class VoiceRecorder {
-    actual val isRecording: Boolean = false
-    actual fun start(): Boolean = false
-    actual fun stop(): PickedFile? = null
-    actual fun cancel() {}
+    private val lock = Any()
+    private var line: TargetDataLine? = null
+    private var worker: Thread? = null
+    private var format: AudioFormat? = null
+    private var pcm = ByteArrayOutputStream()
+    private var recording = false
+
+    actual val isRecording: Boolean get() = synchronized(lock) { recording }
+
+    actual fun start(): Boolean = synchronized(lock) {
+        if (recording) return true
+        runCatching {
+            val fmt = AudioFormat(16_000f, 16, 1, true, false)
+            val info = DataLine.Info(TargetDataLine::class.java, fmt)
+            if (!AudioSystem.isLineSupported(info)) return false
+            val target = AudioSystem.getLine(info) as TargetDataLine
+            target.open(fmt)
+            target.start()
+            val buffer = ByteArrayOutputStream()
+            pcm = buffer
+            format = fmt
+            line = target
+            recording = true
+            worker = Thread({
+                val chunk = ByteArray(4096)
+                while (synchronized(lock) { recording }) {
+                    val read = runCatching { target.read(chunk, 0, chunk.size) }.getOrDefault(-1)
+                    if (read <= 0) continue
+                    synchronized(lock) { if (recording) buffer.write(chunk, 0, read) }
+                }
+            }, "convert-voice-recorder").apply { isDaemon = true; start() }
+            true
+        }.getOrElse {
+            runCatching { line?.stop(); line?.close() }
+            line = null
+            worker = null
+            format = null
+            recording = false
+            false
+        }
+    }
+
+    private fun stopLine() {
+        val target: TargetDataLine?
+        val thread: Thread?
+        synchronized(lock) {
+            recording = false
+            target = line
+            thread = worker
+            line = null
+            worker = null
+        }
+        runCatching { target?.stop(); target?.close() }
+        runCatching { thread?.join(800) }
+    }
+
+    actual fun stop(): PickedFile? {
+        if (!isRecording) return null
+        stopLine()
+        val bytes: ByteArray
+        val fmt: AudioFormat
+        synchronized(lock) {
+            bytes = pcm.toByteArray()
+            fmt = format ?: return null
+            format = null
+            pcm = ByteArrayOutputStream()
+        }
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val file = File.createTempFile("convert-voice-", ".wav")
+            try {
+                val stream = AudioInputStream(ByteArrayInputStream(bytes), fmt, (bytes.size / fmt.frameSize).toLong())
+                AudioSystem.write(stream, AudioFileFormat.Type.WAVE, file)
+                PickedFile("voice-${System.currentTimeMillis()}.wav", file.readBytes(), "audio/wav")
+            } finally {
+                runCatching { file.delete() }
+            }
+        }.getOrNull()
+    }
+
+    actual fun cancel() {
+        stopLine()
+        synchronized(lock) {
+            pcm = ByteArrayOutputStream()
+            format = null
+        }
+    }
 }
 
 actual class AudioPlayer {
-    actual fun play(url: String, onComplete: () -> Unit) { onComplete() }
-    actual fun stop() {}
+    private var clip: Clip? = null
+    private var worker: Thread? = null
+
+    actual fun play(url: String, onComplete: () -> Unit) {
+        stop()
+        worker = Thread({
+            try {
+                val bytes = when {
+                    url.startsWith("file:") -> File(URI(url)).readBytes()
+                    else -> java.net.URI(url).toURL().openStream().use { it.readBytes() }
+                }
+                val stream = AudioSystem.getAudioInputStream(ByteArrayInputStream(bytes))
+                val current = AudioSystem.getClip()
+                clip = current
+                current.addLineListener { event ->
+                    if (event.type == LineEvent.Type.STOP) {
+                        runCatching { current.close() }
+                        if (clip === current) clip = null
+                        onComplete()
+                    }
+                }
+                current.open(stream)
+                current.start()
+            } catch (_: Throwable) {
+                onComplete()
+            }
+        }, "convert-voice-player").apply { isDaemon = true; start() }
+    }
+
+    actual fun stop() {
+        runCatching { clip?.stop(); clip?.close() }
+        clip = null
+        worker?.interrupt()
+        worker = null
+    }
 }
 
 @Composable

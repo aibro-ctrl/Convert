@@ -3099,5 +3099,6 @@ html:not([data-backdrop="none"]) .cv-settings__inner {
 /* E2EE safety number */
 .cv-safety-number { margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--cv-text) 6%, transparent); border: 1px solid color-mix(in srgb, var(--cv-text) 10%, transparent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.6; word-spacing: 2px; 
   text-align: center; user-select: all; }
+.cv-safety-qr { display: block; width: 158px; height: 158px; margin: 8px auto 6px; padding: 7px; border-radius: 14px; background: #fff; image-rendering: pixelated; }
 .cv-safety-note { font-size: 12px; opacity: 0.78; line-height: 1.4; }
 .cv-safety-warning { margin-top: 6px; padding: 7px 10px; border-radius: 10px; background: color-mix(in srgb, #f59e0b 16%, transparent); border: 1px solid color-mix(in srgb, #f59e0b 35%, transparent); font-size: 12px; }
