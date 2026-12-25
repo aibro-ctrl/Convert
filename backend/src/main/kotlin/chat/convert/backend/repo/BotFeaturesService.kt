@@ -37,6 +37,8 @@ class BotFeaturesService(
     private val db: Db,
     private val messages: MessagesRepository,
 ) {
+    private val horoscopeProvider = HoroscopeProvider(db)
+
     companion object {
         val BOT_ID: UUID = UUID.fromString("00000000-0000-4000-8000-0000000000b1")
         const val BOT_USERNAME = "convert_bot"
@@ -132,19 +134,23 @@ class BotFeaturesService(
         }
     }
 
-    // ---- horoscope ----
-    fun horoscope(userId: UUID, signRaw: String?): JsonObject {
+    // ---- horoscope (full daily forecast from the same three sources as the bot) ----
+    private fun resolveHoroscopeSign(userId: UUID, signRaw: String?): Pair<HoroscopeProvider.Sign, Pair<Boolean, String>> {
         val profile = getProfile(userId)
-        val birthday = profile["birthday"]?.jsonPrimitive?.contentOrNull
-        val sign = signRaw?.trim()?.lowercase()?.let { signAliases[it] } ?: birthday?.let { zodiacFor(it) } ?: "Овен"
-        val today = LocalDate.now(ZoneOffset.UTC).toString()
-        val seed = (today + sign).hashCode()
-        val rnd = Random(seed)
-        val text = "${horoscopeStart[rnd.nextInt(horoscopeStart.size)]} ${horoscopeEnd[rnd.nextInt(horoscopeEnd.size)]} " +
-            "Благоприятный цвет дня — ${listOf("бирюзовый", "золотой", "лавандовый", "коралловый", "изумрудный")[rnd.nextInt(5)]}."
+        val birthday = profile["birthday"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val explicit = !signRaw.isNullOrBlank()
+        val sign = HoroscopeProvider.resolveSign(signRaw, birthday) ?: HoroscopeProvider.SIGNS.first()
+        val byBirthday = !explicit && birthday.isNotBlank() && HoroscopeProvider.signFromBirthday(birthday)?.key == sign.key
+        return sign to (byBirthday to birthday)
+    }
+
+    suspend fun horoscope(userId: UUID, signRaw: String?): JsonObject {
+        val (sign, birthdayInfo) = resolveHoroscopeSign(userId, signRaw)
+        val forecast = horoscopeProvider.getForecast(sign)
+        val report = HoroscopeProvider.buildReport(sign, forecast, birthdayInfo.first, birthdayInfo.second)
         return buildJsonObject {
-            put("sign", sign); put("date", today); put("text", text)
-            put("availableSigns", buildJsonArray { listOf("Овен", "Телец", "Близнецы", "Рак", "Лев", "Дева", "Весы", "Скорпион", "Стрелец", "Козерог", "Водолей", "Рыбы").forEach { add(JsonPrimitive(it)) } })
+            HoroscopeProvider.reportJson(report).forEach { (k, v) -> put(k, v) }
+            put("availableSigns", buildJsonArray { HoroscopeProvider.SIGNS.forEach { add(JsonPrimitive(it.title)) } })
         }
     }
 
@@ -765,13 +771,13 @@ class BotFeaturesService(
 
     fun postBotMessage(conversationId: UUID, content: String): MessageDto = db.tx { c -> postBotMessageInTx(c, conversationId, content) }
 
-    fun postHoroscopeToRoom(conversationId: UUID, userId: UUID): MessageDto = db.tx { c ->
-        requireFeature(c, conversationId, userId, "horoscope")
-        val profile = getProfileInTx(c, userId)
-        val birthday = profile["birthday"]?.jsonPrimitive?.contentOrNull
-        val sign = birthday?.let { zodiacFor(it) } ?: "Овен"
-        val text = horoscope(userId, sign)["text"]?.jsonPrimitive?.contentOrNull ?: ""
-        postBotMessageInTx(c, conversationId, "🔮 Гороскоп для ${profile["zodiac"]?.jsonPrimitive?.contentOrNull ?: sign} на сегодня:\n$text")
+    suspend fun postHoroscopeToRoom(conversationId: UUID, userId: UUID): MessageDto {
+        db.tx { c -> requireFeature(c, conversationId, userId, "horoscope") }
+        val (sign, birthdayInfo) = resolveHoroscopeSign(userId, null)
+        val forecast = horoscopeProvider.getForecast(sign)
+        val report = HoroscopeProvider.buildReport(sign, forecast, birthdayInfo.first, birthdayInfo.second)
+        val text = report["text"] as? String ?: ""
+        return db.tx { c -> postBotMessageInTx(c, conversationId, text) }
     }
 
     private fun postBotMessageInTx(c: Connection, conversationId: UUID, content: String): MessageDto {
