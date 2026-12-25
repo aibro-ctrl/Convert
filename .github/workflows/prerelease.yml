@@ -68,7 +68,21 @@ jobs:
       - name: Show Android build errors
         if: failure()
         shell: bash
-        run: grep -E "^e:|FAILURE|What went wrong|SDK|error:|Could not" /tmp/android-build.log | tail -80 | while IFS= read -r line; do echo "::error::$line"; done || true
+        run: |
+          python3 - <<'PYEOF'
+          from pathlib import Path
+          lines = Path('/tmp/android-build.log').read_text(errors='ignore').splitlines()
+          start = 0
+          for i, line in enumerate(lines):
+              if 'What went wrong' in line or 'Could not resolve' in line:
+                  start = max(0, i - 2)
+                  break
+          else:
+              start = max(0, len(lines) - 80)
+          for line in lines[start:start + 120]:
+              if line.strip():
+                  print(f"::error::{line[:800]}")
+          PYEOF
       - name: Collect APK
         run: |
           mkdir -p dist-android
