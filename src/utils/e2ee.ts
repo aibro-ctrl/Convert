@@ -584,6 +584,33 @@ export async function encryptForMembers(memberIds: string[], payload: E2eePayloa
   return JSON.stringify(outer);
 }
 
+/** Returns the public identity key of the local E2EE device (registering it if needed). */
+export async function getOwnIdentityKey(): Promise<string> {
+  const device = await ensureE2eeRegistered();
+  return device.identityPublic;
+}
+
+/** Returns active peer device identity keys and how many key-change events exist in the server history. */
+export async function getPeerE2eeState(userId: string): Promise<{ identityKeys: string[]; identityChanges: number }> {
+  const data: any = await request(`/e2ee/users/${encodeURIComponent(userId)}/history`);
+  const events = Array.isArray(data?.events) ? data.events : [];
+  const active = new Map<number, string>();
+  let identityChanges = 0;
+  for (const event of events) {
+    const deviceId = Number(event?.deviceId);
+    if (!Number.isFinite(deviceId)) continue;
+    if (event?.event === 'revoked') {
+      active.delete(deviceId);
+      continue;
+    }
+    if (typeof event?.identityKey === 'string' && event.identityKey.trim()) {
+      if (event.event === 'identity_changed') identityChanges += 1;
+      active.set(deviceId, event.identityKey.trim());
+    }
+  }
+  return { identityKeys: Array.from(new Set(active.values())).sort(), identityChanges };
+}
+
 export async function decryptEnvelope(content: string): Promise<E2eePayload | null> {
   if (!content.startsWith('{') || !content.includes(E2EE_VERSION)) return null;
   const devices = await devicesForDecryption();

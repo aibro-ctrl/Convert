@@ -18,6 +18,9 @@ import { AchievementsPanel } from './AchievementsPanel';
 import { ACHIEVEMENTS, UserAchievementData } from '../../utils/achievements';
 import { fetchAPI } from '../../utils/api';
 import { fixMediaUrl } from '../../utils/urlFix';
+import { getOwnIdentityKey, getPeerE2eeState } from '../../utils/e2ee';
+import { computeSafetyNumber } from '../../utils/safetyNumber';
+import { copyText } from '../../utils/clipboard';
 import { useAchievements } from '../../contexts/AchievementsContext';
 import { useCalls } from '../../contexts/CallContext';
 
@@ -70,6 +73,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const [horoscope, setHoroscope] = useState<any>(null);
   const [pet, setPet] = useState<any>(null);
   const [viewedPet, setViewedPet] = useState<any>(null);
+  const [safety, setSafety] = useState<{ code: string; devices: number; changes: number } | null>(null);
 
   const isViewingOtherUser = !!userId && userId !== user?.id;
   const isAdmin = user?.role === 'admin';
@@ -91,6 +95,25 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   }, [userId, user?.id]);
 
   useEffect(() => {
+    if (!userId || userId === user?.id) { setSafety(null); return; }
+    let cancelled = false;
+    (async () => {
+      try {
+        const [ownKey, peer] = await Promise.all([getOwnIdentityKey(), getPeerE2eeState(userId)]);
+        if (cancelled) return;
+        setSafety({
+          code: computeSafetyNumber(ownKey, peer.identityKeys),
+          devices: peer.identityKeys.length,
+          changes: peer.identityChanges,
+        });
+      } catch {
+        if (!cancelled) setSafety(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId, user?.id]);
+
+  useEffect(() => {
     if (userId && userId !== user?.id) {
       loadUserProfile(userId);
       loadAchievements(userId);
@@ -103,7 +126,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
       return () => clearInterval(interval);
     } else if (user && !userId) {
       // Загружаем достижения для своего профиля
-      console.log('UserProfile: Loading achievements for own profile, userId:', user.id);
       loadAchievements(user.id);
     }
   }, [userId, user?.id]);
@@ -172,7 +194,6 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
 
   const loadAchievements = async (targetUserId: string) => {
     try {
-      console.log('UserProfile: loadAchievements called for userId:', targetUserId);
       const data = await fetchAPI(`/achievements/${targetUserId}`);
       console.log('UserProfile: Achievements data received:', data);
       setAchievementData(data);
@@ -783,6 +804,34 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                   <PetProfileCard pet={viewedPet} />
                 </div>
               )}
+
+              <div className="cv-profile-card">
+                <div className="cv-profile-card__title">Безопасность переписки</div>
+                {safety ? (
+                  <>
+                    <div className="cv-safety-note">
+                      Сверьте код с собеседником по другому каналу. Если коды совпадают, ключи устройств не подменены.
+                    </div>
+                    <div className="cv-safety-number">{safety.code}</div>
+                    <div className="cv-safety-note">
+                      {safety.devices > 0 ? `Активных E2EE-устройств: ${safety.devices}` : 'У собеседника пока нет зарегистрированных E2EE-устройств'}
+                    </div>
+                    {safety.changes > 0 && (
+                      <div className="cv-safety-warning">Ключ устройства собеседника менялся ({safety.changes}). Сверьте код перед отправкой чувствительных данных.</div>
+                    )}
+                    <button
+                      type="button"
+                      className="cv-profile-action"
+                      style={{ marginTop: 8 }}
+                      onClick={() => { void copyText(safety.code).then(() => toast.success('Код безопасности скопирован')); }}
+                    >
+                      Скопировать код
+                    </button>
+                  </>
+                ) : (
+                  <div className="cv-safety-note">Не удалось получить код безопасности</div>
+                )}
+              </div>
             </div>
 
             <div className="cv-profile-card" style={{ gridColumn: '1 / -1' }}>
