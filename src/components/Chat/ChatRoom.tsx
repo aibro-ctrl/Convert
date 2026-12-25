@@ -11,6 +11,7 @@ import { isUserOnline } from '../../utils/presence';
 import { usePresenceVersion } from '../../hooks/usePresence';
 import { useE2eeReadyVersion } from '../../hooks/useE2eeReady';
 import { useFriendship } from '../../hooks/useFriendship';
+import { findUnreadBoundary } from '../../utils/chatUnread';
 import { MessageInput } from './MessageInput';
 import { MembersModal } from './MembersModal';
 import { RoomManagement } from './RoomManagement';
@@ -65,6 +66,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   usePresenceVersion();
   const [messages, setMessages] = useState<Message[]>([]);
   const lastMessagesFingerprintRef = useRef('');
+  const readBoundaryRoomRef = useRef<string | null>(null);
+  const lastMarkedReadIdRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
@@ -268,19 +271,24 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       const isNearBottom = scrollHeight - scrollTop - clientHeight < 200;
       setShowScrollButton(!isNearBottom);
       
-      // Скрываем разделитель "Новые сообщения" при скролле вниз
-      if (showNewMessagesDivider && lastReadMessageId) {
-        const lastReadElement = document.getElementById(`message-${lastReadMessageId}`);
-        if (lastReadElement) {
-          const containerRect = container.getBoundingClientRect();
-          const messageRect = lastReadElement.getBoundingClientRect();
-          // Если последнее прочитанное сообщение прокручено выше видимой области, скрываем разделитель
-          if (messageRect.bottom < containerRect.top) {
+      // Скрываем разделитель "Новые сообщения", когда пользователь дошёл до конца чата
+      // или прокрутил последнее прочитанное сообщение выше видимой области.
+      if (showNewMessagesDivider) {
+        const distanceToBottom = scrollHeight - scrollTop - clientHeight;
+        if (distanceToBottom <= 8) {
+          setShowNewMessagesDivider(false);
+          setLastReadMessageId(null);
+        } else if (lastReadMessageId) {
+          const lastReadElement = document.getElementById(`message-${lastReadMessageId}`);
+          if (lastReadElement) {
+            const containerRect = container.getBoundingClientRect();
+            const messageRect = lastReadElement.getBoundingClientRect();
+            if (messageRect.bottom < containerRect.top) {
+              setShowNewMessagesDivider(false);
+            }
+          } else {
             setShowNewMessagesDivider(false);
           }
-        } else {
-          // Если элемент не найден (возможно, отфильтрован), скрываем разделитель
-          setShowNewMessagesDivider(false);
         }
       }
     };
@@ -290,6 +298,8 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   }, [showNewMessagesDivider, lastReadMessageId]);
 
   const scrollToBottom = () => {
+    setShowNewMessagesDivider(false);
+    setLastReadMessageId(null);
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
@@ -717,75 +727,65 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     setUnreadReactions(0);
   };
 
-  // Отметить все как прочитанное при входе и прокрутить к последнему прочитанному сообщению
+  // Инициализируем разделитель "Новые сообщения" и отмечаем чат прочитанным один раз при входе.
+  // Важно не перезапускать это на каждом polling-обновлении списка сообщений, иначе плашка
+  // возвращается, а скролл постоянно прыгает обратно к последнему прочитанному сообщению.
   useEffect(() => {
-    const markAsReadOnEnter = async () => {
-      if (user && messages.length > 0) {
-        // Находим последнее прочитанное сообщение
-        const lastReadTime = room.last_read?.[user.id] ? new Date(room.last_read[user.id]).getTime() : 0;
-        
-        // Находим последнее прочитанное сообщение (последнее сообщение до непрочитанных)
-        let lastReadMessage: Message | null = null;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const msg = messages[i];
-          const msgTime = new Date(msg.created_at).getTime();
-          // Ищем последнее сообщение, которое было прочитано (время <= lastReadTime)
-          // И которое не от текущего пользователя (чтобы не считать свои сообщения как прочитанные)
-          if (msgTime <= lastReadTime && msg.sender_id !== user.id) {
-            lastReadMessage = msg;
-            break;
-          }
-        }
-        
-        // Если не нашли прочитанное сообщение от других пользователей, ищем любое последнее прочитанное
-        if (!lastReadMessage) {
-          for (let i = messages.length - 1; i >= 0; i--) {
-            const msg = messages[i];
-            const msgTime = new Date(msg.created_at).getTime();
-            if (msgTime <= lastReadTime) {
-              lastReadMessage = msg;
-              break;
-            }
-          }
-        }
-        
-        if (lastReadMessage) {
-          setLastReadMessageId(lastReadMessage.id);
-          setShowNewMessagesDivider(true);
-          
-          // Прокручиваем к последнему прочитанному сообщению
-          setTimeout(() => {
-            const messageElement = document.getElementById(`message-${lastReadMessage!.id}`);
-            if (messageElement) {
-              messageElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            } else {
-              // Если элемент еще не загружен, прокручиваем вниз
-              scrollToBottom();
-            }
-          }, 300);
-        } else {
-          // Если нет прочитанных сообщений, прокручиваем вниз
-          setLastReadMessageId(null);
-          setShowNewMessagesDivider(false);
-          setTimeout(() => scrollToBottom(), 300);
-        }
-        
-        // Открытый и видимый пользователю чат считается прочитанным на всех устройствах.
-        if (document.visibilityState === 'visible') {
-          roomsAPI.markAsRead(room.id, true, true).catch((error) => console.error('markAsRead failed:', error));
-        }
-      } else {
-        setLastReadMessageId(null);
-        setShowNewMessagesDivider(false);
-        setTimeout(() => scrollToBottom(), 300);
-      }
-    };
-    
-    // Выполняем только после загрузки сообщений
-    if (!loading && messages.length > 0) {
-      markAsReadOnEnter();
+    if (!user || loading || messages.length === 0) return;
+    if (readBoundaryRoomRef.current === room.id) return;
+    readBoundaryRoomRef.current = room.id;
+
+    const boundary = findUnreadBoundary(messages, room.last_read?.[user.id], user.id);
+    if (boundary.hasUnread && boundary.lastReadMessageId) {
+      setLastReadMessageId(boundary.lastReadMessageId);
+      setShowNewMessagesDivider(true);
+      setTimeout(() => {
+        const messageElement = document.getElementById(`message-${boundary.lastReadMessageId}`);
+        if (messageElement) messageElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        else scrollToBottom();
+      }, 300);
+    } else {
+      setLastReadMessageId(null);
+      setShowNewMessagesDivider(false);
+      setTimeout(() => scrollToBottom(), 300);
     }
-  }, [room.id, user, messages.length, loading, room.last_read]);
+
+    // Открытый и видимый пользователю чат считается прочитанным на всех устройствах.
+    if (document.visibilityState === 'visible') {
+      const newestId = messages[messages.length - 1]?.id || null;
+      if (newestId && lastMarkedReadIdRef.current !== newestId) {
+        lastMarkedReadIdRef.current = newestId;
+        roomsAPI.markAsRead(room.id, true, true).catch((error) => console.error('markAsRead failed:', error));
+      }
+    }
+  }, [room.id, user, loading, messages, room.last_read]);
+
+  // Новые входящие сообщения, пока пользователь находится внизу открытого чата, сразу считаются
+  // прочитанными и не возвращают разделитель "Новые сообщения".
+  useEffect(() => {
+    if (!user || loading || messages.length === 0) return;
+    if (document.visibilityState !== 'visible') return;
+    const last = messages[messages.length - 1];
+    if (!last || String(last.id).startsWith('temp-')) return;
+    if (lastMarkedReadIdRef.current === last.id) return;
+    const container = messagesContainerRef.current;
+    const atBottom = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    if (!atBottom) return;
+    const hasUnread = last.sender_id !== user.id ||
+      (room.unread_count?.[user.id] || 0) > 0 ||
+      (room.unread_mentions?.[user.id] || 0) > 0 ||
+      (room.unread_reactions?.[user.id] || 0) > 0;
+    if (!hasUnread) {
+      lastMarkedReadIdRef.current = last.id;
+      return;
+    }
+    lastMarkedReadIdRef.current = last.id;
+    roomsAPI.markAsRead(room.id, true, true).catch((error) => console.error('markAsRead failed:', error));
+    setShowNewMessagesDivider(false);
+    setLastReadMessageId(null);
+    setUnreadMentions(0);
+    setUnreadReactions(0);
+  }, [messages, room.id, room.unread_count, room.unread_mentions, room.unread_reactions, user, loading]);
 
   const pinnedMessage = currentRoom.pinned_message_id
     ? messages.find(m => m.id === currentRoom.pinned_message_id)
