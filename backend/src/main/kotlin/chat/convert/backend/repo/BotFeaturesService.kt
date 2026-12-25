@@ -12,6 +12,7 @@ import chat.convert.backend.db.queryOne
 import chat.convert.backend.db.strOrNull
 import chat.convert.backend.db.uuid
 import chat.convert.backend.db.uuidOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -207,101 +208,426 @@ class BotFeaturesService(
         }
     }
 
-    // ---- room games ----
+    // ---- room games (rules ported from /bot/games.py: difficulty, rounds, hints, leaderboard) ----
+    data class GameEvent(val conversationId: UUID, val message: MessageDto, val directUserId: UUID? = null)
+
+    private data class ActiveGame(
+        val kind: String,
+        val prompt: String,
+        val answer: String,
+        val data: JsonObject,
+        val startedBy: UUID,
+        val startedAt: Instant,
+    )
+
+    private fun difficultyTitle(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "легко", "1" -> "Легко"
+        "сложно", "3" -> "Сложно"
+        else -> "Средне"
+    }
+
+    private fun normalizeDifficulty(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "легко", "1" -> "легко"
+        "сложно", "3" -> "сложно"
+        else -> "средне"
+    }
+
+    private fun gameTitle(kind: String): String = when (kind) {
+        "anagram" -> "Анаграммы"
+        "quiz" -> "Викторина"
+        "crocodile" -> "Крокодил"
+        else -> "Игра"
+    }
+
+    private fun normalizeGuess(raw: String): String =
+        raw.trim().lowercase().replace('ё', 'е').replace(Regex("[^0-9a-zа-я]+"), "")
+
+    private fun gamePool(kind: String, difficulty: String): List<Pair<String, String>> {
+        val diff = normalizeDifficulty(difficulty)
+        return when (kind) {
+            "anagram", "crocodile" -> (GameWordBank.anagramWords[diff] ?: GameWordBank.anagramWords["средне"] ?: emptyList())
+                .map { "" to it }
+            else -> (GameWordBank.quizQuestions[diff] ?: GameWordBank.quizQuestions["средне"] ?: emptyList())
+        }
+    }
+
+    private fun scrambleWord(word: String): String {
+        val letters = word.lowercase().toMutableList()
+        if (letters.size < 2) return word.uppercase()
+        repeat(20) {
+            letters.shuffle()
+            if (letters.joinToString("") != word.lowercase()) return letters.joinToString("").uppercase()
+        }
+        return letters.joinToString("").uppercase()
+    }
+
+    private fun hintPattern(word: String, revealed: Set<Int>): String =
+        word.uppercase().mapIndexed { index, ch -> if (index in revealed) ch else '*' }.joinToString("")
+
+    private fun loadActiveGame(c: Connection, conversationId: UUID): ActiveGame? =
+        c.queryOne(
+            "select kind, prompt, answer, data::text as data, started_by, started_at from room_games where conversation_id = ?",
+            conversationId,
+        ) { rs ->
+            val data = runCatching { appJson.parseToJsonElement(rs.getString("data")).jsonObject }.getOrNull() ?: buildJsonObject { }
+            ActiveGame(
+                kind = rs.getString("kind"),
+                prompt = rs.getString("prompt"),
+                answer = rs.getString("answer"),
+                data = data,
+                startedBy = rs.uuid("started_by"),
+                startedAt = rs.instant("started_at"),
+            )
+        }
+
+    private fun jsonInt(obj: JsonObject, key: String, fallback: Int = 0): Int =
+        obj[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: fallback
+
+    private fun jsonString(obj: JsonObject, key: String): String? =
+        obj[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun jsonIntSet(obj: JsonObject, key: String): MutableSet<Int> =
+        (obj[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }?.toMutableSet() ?: mutableSetOf()
+
+    private fun encodeMessage(message: MessageDto): JsonObject =
+        appJson.encodeToJsonElement(MessageDto.serializer(), message) as JsonObject
+
+    private fun renderRound(kind: String, difficulty: String, roundNo: Int, prompt: String, answer: String, driverName: String?): String {
+        val level = difficultyTitle(difficulty)
+        return when (kind) {
+            "anagram" -> "🎮 $level · Анаграммы · раунд $roundNo\n\n${prompt.uppercase()}\n\n💡 Разгадайте слово! Пишите ответ в чат."
+            "crocodile" -> "🐊 Крокодил · $level · раунд $roundNo\n\n🕵️ Объясняет: ${driverName ?: "Ведущий"}\n🔒 Слово отправлено ведущему в личные сообщения\n\n💡 Угадывайте слово в чате!"
+            else -> "🎮 Викторина · $level · раунд $roundNo\n\n$prompt\n\n💡 Ответ — слово из ${answer.length} букв! Пишите ответ в чат."
+        }
+    }
+
+    private fun postCrocodileWord(c: Connection, driverId: UUID, word: String, difficulty: String, roundNo: Int): Pair<UUID, MessageDto> {
+        ensureBotProfile(c)
+        val key = listOf(BOT_ID.toString(), driverId.toString()).sorted().joinToString(":")
+        val conversationId = c.queryOne("select id from conversations where direct_key = ?", key) { it.uuid("id") } ?: run {
+            val id = c.queryOne(
+                "insert into conversations (type, created_by, direct_key) values ('direct', ?, ?) returning id",
+                BOT_ID, key,
+            ) { it.uuid("id") }!!
+            c.exec(
+                "insert into conversation_members (conversation_id, user_id, role) values (?, ?, 'owner'), (?, ?, 'member') on conflict do nothing",
+                id, BOT_ID, id, driverId,
+            )
+            id
+        }
+        val msg = postBotMessageInTx(
+            c, conversationId,
+            "🐊 Крокодил · ${difficultyTitle(difficulty)} · раунд $roundNo\n\nВаше слово: $word\n\nОбъясните его в чате, не называя. Следующий раунд ведёт тот, кто угадает.",
+        )
+        return conversationId to msg
+    }
+
+    private fun beginRound(
+        c: Connection,
+        conversationId: UUID,
+        base: ActiveGame,
+        difficultyOverride: String? = null,
+        driverId: UUID? = null,
+        driverName: String? = null,
+    ): List<GameEvent> {
+        val kind = base.kind
+        val difficulty = normalizeDifficulty(difficultyOverride ?: jsonString(base.data, "difficulty"))
+        val data = base.data
+        val used = jsonIntSet(data, "used")
+        var lastIndex = jsonInt(data, "lastIndex", -1)
+        val pool = gamePool(kind, difficulty)
+        if (pool.isEmpty()) {
+            c.exec("delete from room_games where conversation_id = ?", conversationId)
+            val msg = postBotMessageInTx(c, conversationId, "⚠️ Нет данных для «${difficultyTitle(difficulty)}».")
+            return listOf(GameEvent(conversationId, msg))
+        }
+        if (used.size >= pool.size) {
+            used.clear()
+            if (lastIndex in pool.indices) used.add(lastIndex)
+        }
+        val available = pool.indices.filter { it !in used }
+        val index = available.random(Random(System.currentTimeMillis()))
+        used.add(index)
+        lastIndex = index
+        val pair = pool[index]
+        val answer = pair.second
+        val display = if (kind == "anagram") scrambleWord(answer) else pair.first
+        val roundNo = jsonInt(data, "roundNo", 0) + 1
+        val effectiveDriverId = driverId ?: jsonString(data, "driverId")?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        val effectiveDriverName = driverName ?: jsonString(data, "driverName") ?: "Ведущий"
+        val nextData = buildJsonObject {
+            put("difficulty", difficulty)
+            put("roundNo", roundNo)
+            put("used", buildJsonArray { used.forEach { add(JsonPrimitive(it)) } })
+            put("lastIndex", lastIndex)
+            put("hintCount", 0)
+            put("revealed", buildJsonArray { })
+            put("misses", jsonInt(data, "misses", 0))
+            if (kind == "crocodile") {
+                effectiveDriverId?.let { put("driverId", it.toString()) }
+                put("driverName", effectiveDriverName)
+            }
+        }
+        val prompt = when (kind) {
+            "anagram" -> display
+            "crocodile" -> "Объясните слово"
+            else -> display
+        }
+        c.exec(
+            "update room_games set prompt = ?, answer = ?, data = ?::jsonb, started_at = now() where conversation_id = ?",
+            prompt, answer, nextData.toString(), conversationId,
+        )
+        val card = renderRound(kind, difficulty, roundNo, display, answer, effectiveDriverName.takeIf { kind == "crocodile" })
+        val events = ArrayList<GameEvent>()
+        events += GameEvent(conversationId, postBotMessageInTx(c, conversationId, card))
+        if (kind == "crocodile" && effectiveDriverId != null) {
+            val (directConversationId, directMessage) = postCrocodileWord(c, effectiveDriverId, answer, difficulty, roundNo)
+            events += GameEvent(directConversationId, directMessage, directUserId = effectiveDriverId)
+        }
+        return events
+    }
+
+    private fun postLeaderboard(c: Connection, conversationId: UUID): MessageDto {
+        val rows = c.query(
+            """select s.kind, s.difficulty, p.username, coalesce(p.display_name, p.username) as name, s.points
+               from room_game_scores s join profiles p on p.id = s.user_id
+               where s.conversation_id = ? order by s.kind, s.difficulty, s.points desc, p.username""",
+            conversationId,
+        ) { listOf(it.getString("kind"), it.getString("difficulty"), it.getString("username"), it.getString("name"), it.getInt("points")) }
+        val medals = listOf("🥇", "🥈", "🥉", "4️⃣", "5️⃣")
+        val lines = ArrayList<String>()
+        lines += "🏆 Таблица лидеров"
+        for (kind in listOf("anagram", "quiz", "crocodile")) {
+            lines += "🎮 ${gameTitle(kind)}"
+            for (diff in listOf("легко", "средне", "сложно")) {
+                lines += "  ${difficultyTitle(diff)}"
+                val top = rows.filter { it[0] == kind && it[1] == diff }.take(5)
+                if (top.isEmpty()) lines += "    Пока нет игроков 🎯"
+                else top.forEachIndexed { i, r -> lines += "    ${medals.getOrElse(i) { "${i + 1}." }} ${r[3]} — ${r[4]} очк." }
+            }
+        }
+        val combined = c.query(
+            """select p.username, coalesce(p.display_name, p.username) as name, sum(s.points) as total
+               from room_game_scores s join profiles p on p.id = s.user_id
+               where s.conversation_id = ? group by p.username, p.display_name order by total desc, p.username limit 5""",
+            conversationId,
+        ) { Triple(it.getString("username"), it.getString("name"), it.getInt("total")) }
+        lines += "📊 Общий рейтинг"
+        if (combined.isEmpty()) lines += "  Пока нет игроков."
+        else combined.forEachIndexed { i, (_, name, total) -> lines += "  ${medals.getOrElse(i) { "${i + 1}." }} $name — $total очк." }
+        return postBotMessageInTx(c, conversationId, lines.joinToString("\n"))
+    }
+
+    private fun gameResult(message: MessageDto?, events: List<GameEvent>, correct: Boolean? = null, ignored: Boolean? = null): JsonObject = buildJsonObject {
+        val main = events.filter { it.directUserId == null }.map { it.message }.ifEmpty { listOfNotNull(message) }
+        if (main.isNotEmpty()) {
+            put("message", encodeMessage(main.first()))
+            put("messages", buildJsonArray { main.forEach { add(encodeMessage(it)) } })
+        }
+        val direct = events.firstOrNull { it.directUserId != null }
+        if (direct != null) {
+            put("directMessage", encodeMessage(direct.message))
+            put("directUserId", direct.directUserId.toString())
+        }
+        correct?.let { put("correct", it) }
+        ignored?.let { put("ignored", it) }
+    }
+
     fun gameState(conversationId: UUID, userId: UUID): JsonObject = db.readOnly { c ->
         requireMember(c, conversationId, userId)
-        val game = c.queryOne("select kind, prompt, answer, data::text as data, started_by from room_games where conversation_id = ?", conversationId) { rs ->
-            val kind = rs.getString("kind")
-            val answer = rs.getString("answer")
-            val data = runCatching { appJson.parseToJsonElement(rs.getString("data")).jsonObject }.getOrNull() ?: buildJsonObject { }
-            mapOf("kind" to kind, "prompt" to rs.getString("prompt"), "answer" to answer, "data" to data, "startedBy" to rs.uuid("started_by").toString())
-        }
+        val game = loadActiveGame(c, conversationId)
         val scores = c.query(
-            """select p.username, coalesce(p.display_name, p.username) as name, s.points from room_game_scores s join profiles p on p.id = s.user_id
-               where s.conversation_id = ? order by s.points desc, p.username limit 10""", conversationId,
-        ) { Triple(it.getString("username"), it.getString("name"), it.getInt("points")) }
+            """select p.username, coalesce(p.display_name, p.username) as name, sum(s.points) as total from room_game_scores s join profiles p on p.id = s.user_id
+               where s.conversation_id = ? group by p.username, p.display_name order by total desc, p.username limit 10""", conversationId,
+        ) { Triple(it.getString("username"), it.getString("name"), it.getInt("total")) }
         buildJsonObject {
             put("active", game != null)
             game?.let { g ->
-                put("kind", g["kind"] as String); put("prompt", g["prompt"] as String)
-                val isStarter = g["startedBy"] == userId.toString()
-                if ((g["kind"] as String) == "crocodile" && isStarter) put("secret", g["answer"] as String)
-                if ((g["kind"] as String) == "quiz") put("options", (g["data"] as JsonObject)["options"] ?: buildJsonArray { })
+                put("kind", g.kind)
+                put("difficulty", jsonString(g.data, "difficulty") ?: "средне")
+                put("roundNo", jsonInt(g.data, "roundNo", 1))
+                put("prompt", if (g.kind == "crocodile") "Крокодил" else g.prompt)
             }
             put("scores", buildJsonArray { scores.forEach { (u, n, p) -> add(buildJsonObject { put("username", u); put("name", n); put("points", p) }) } })
         }
     }
 
-    fun startGame(conversationId: UUID, userId: UUID, kindRaw: String): JsonObject = db.tx { c ->
-        val access = requireFeature(c, conversationId, userId, "games")
+    fun startGame(conversationId: UUID, userId: UUID, kindRaw: String, difficultyRaw: String? = null): JsonObject = db.tx { c ->
+        requireFeature(c, conversationId, userId, "games")
         val kind = kindRaw.lowercase()
         if (kind !in setOf("anagram", "quiz", "crocodile")) throw ServiceException(400, "Неизвестная игра")
-        val rnd = Random(System.currentTimeMillis())
-        val (prompt, answer, data) = when (kind) {
-            "anagram" -> {
-                val word = anagramWords[rnd.nextInt(anagramWords.size)]
-                val shuffled = word.toCharArray().toMutableList(); repeat(5) { val i = rnd.nextInt(shuffled.size); val j = rnd.nextInt(shuffled.size); val t = shuffled[i]; shuffled[i] = shuffled[j]; shuffled[j] = t }
-                Triple("Анаграмма: соберите слово из букв «${shuffled.joinToString("")}»", word, buildJsonObject { put("level", "средне") })
-            }
-            "quiz" -> {
-                val q = quizQuestions[rnd.nextInt(quizQuestions.size)]
-                Triple(q.first, q.third, buildJsonObject { put("options", buildJsonArray { q.second.forEach { add(JsonPrimitive(it)) } }) })
-            }
-            else -> {
-                val word = crocWords[rnd.nextInt(crocWords.size)]
-                Triple("Крокодил: объясните слово жестами или описанием", word, buildJsonObject { })
+        val difficulty = normalizeDifficulty(difficultyRaw)
+        val driverName = if (kind == "crocodile") {
+            c.queryOne("select coalesce(display_name, username) as n from profiles where id = ?", userId) { it.getString("n") } ?: "Ведущий"
+        } else null
+        val initialData = buildJsonObject {
+            put("difficulty", difficulty)
+            put("roundNo", 0)
+            put("used", buildJsonArray { })
+            put("lastIndex", -1)
+            put("hintCount", 0)
+            put("revealed", buildJsonArray { })
+            put("misses", 0)
+            if (kind == "crocodile") {
+                put("driverId", userId.toString())
+                put("driverName", driverName ?: "Ведущий")
             }
         }
-        c.exec("insert into room_games (conversation_id, kind, prompt, answer, data, started_by) values (?, ?, ?, ?, ?::jsonb, ?) on conflict (conversation_id) do update set kind = excluded.kind, prompt = excluded.prompt, answer = excluded.answer, data = excluded.data, started_by = excluded.started_by, started_at = now()", conversationId, kind, prompt, answer, data.toString(), userId)
-        val msg = postBotMessageInTx(c, conversationId, "🎮 Новая игра (${when(kind){"anagram"->"Анаграммы";"quiz"->"Викторина";else->"Крокодил"}}): $prompt")
-        buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)); put("state", gameStateInTx(c, conversationId, userId)) }
+        c.exec("delete from room_games where conversation_id = ?", conversationId)
+        c.exec(
+            "insert into room_games (conversation_id, kind, prompt, answer, data, started_by, started_at) values (?, ?, '', '', ?::jsonb, ?, now())",
+            conversationId, kind, initialData.toString(), userId,
+        )
+        val base = ActiveGame(kind, "", "", initialData, userId, Instant.now())
+        val events = beginRound(c, conversationId, base, difficulty, userId, driverName)
+        val result = gameResult(null, events)
+        buildJsonObject {
+            result.forEach { (k, v) -> put(k, v) }
+            put("state", gameStateInTx(c, conversationId, userId))
+        }
     }
 
     fun gameAction(conversationId: UUID, userId: UUID, action: String, text: String): JsonObject = db.tx { c ->
-        val access = requireFeature(c, conversationId, userId, "games")
+        requireFeature(c, conversationId, userId, "games")
         when (action.lowercase()) {
             "stop" -> {
-                if (access.role !in setOf("owner", "admin", "moderator") && !isGameStarter(c, conversationId, userId)) throw ServiceException(403, "Остановить игру может ведущий или помощник")
+                val existed = loadActiveGame(c, conversationId) != null
                 c.exec("delete from room_games where conversation_id = ?", conversationId)
-                val msg = postBotMessageInTx(c, conversationId, "🛑 Игра остановлена.")
-                buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)); put("state", gameStateInTx(c, conversationId, userId)) }
+                val msg = postBotMessageInTx(c, conversationId, if (existed) "⏹ Игра остановлена." else "ℹ️ В этом чате нет запущенной игры.")
+                val result = gameResult(msg, listOf(GameEvent(conversationId, msg)))
+                buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
             }
             "guess" -> {
-                val row = c.queryOne("select kind, answer, started_by from room_games where conversation_id = ?", conversationId) { Triple(it.getString("kind"), it.getString("answer"), it.uuid("started_by")) }
-                    ?: throw ServiceException(404, "Сейчас нет активной игры")
-                val guess = text.trim().lowercase().replace('ё', 'е')
-                val expected = row.second.trim().lowercase().replace('ё', 'е')
-                if (guess.isEmpty()) throw ServiceException(400, "Введите ответ")
-                if (guess != expected) {
-                    val msg = postBotMessageInTx(c, conversationId, "❌ Неверно. Попробуйте ещё раз!")
-                    buildJsonObject { put("correct", false); put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)); put("state", gameStateInTx(c, conversationId, userId)) }
-                } else {
-                    c.exec("insert into room_game_scores (conversation_id, user_id, points) values (?, ?, 1) on conflict (conversation_id, user_id) do update set points = room_game_scores.points + 1", conversationId, userId)
-                    c.exec("delete from room_games where conversation_id = ?", conversationId)
-                    val username = c.queryOne("select coalesce(display_name, username) as n from profiles where id = ?", userId) { it.getString("n") } ?: "Игрок"
-                    val msg = postBotMessageInTx(c, conversationId, "🎉 $username угадал(а) ответ: «${row.second}»! +1 очко.")
-                    buildJsonObject { put("correct", true); put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)); put("state", gameStateInTx(c, conversationId, userId)) }
+                val rawCommand = text.trim().lowercase().replace("ё", "е").removePrefix("!").trim()
+                val game = loadActiveGame(c, conversationId)
+                if (rawCommand == "лидеры") {
+                    val msg = postLeaderboard(c, conversationId)
+                    val result = gameResult(msg, listOf(GameEvent(conversationId, msg)))
+                    return@tx buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
                 }
+                if (rawCommand == "стоп") {
+                    c.exec("delete from room_games where conversation_id = ?", conversationId)
+                    val msg = postBotMessageInTx(c, conversationId, if (game != null) "⏹ Игра остановлена." else "ℹ️ В этом чате нет запущенной игры.")
+                    val result = gameResult(msg, listOf(GameEvent(conversationId, msg)))
+                    return@tx buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
+                }
+                if (game == null) return@tx buildJsonObject { put("ignored", true); put("state", gameStateInTx(c, conversationId, userId)) }
+                val difficulty = normalizeDifficulty(jsonString(game.data, "difficulty"))
+                if (rawCommand == "слово") {
+                    val driverName = jsonString(game.data, "driverName")
+                    val msg = postBotMessageInTx(c, conversationId, renderRound(game.kind, difficulty, jsonInt(game.data, "roundNo", 1), game.prompt, game.answer, driverName))
+                    val result = gameResult(msg, listOf(GameEvent(conversationId, msg)))
+                    return@tx buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
+                }
+                val guess = normalizeGuess(text)
+                if (guess.isEmpty()) return@tx buildJsonObject { put("ignored", true); put("state", gameStateInTx(c, conversationId, userId)) }
+                val expected = normalizeGuess(game.answer)
+                val driverId = jsonString(game.data, "driverId")?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+                if (game.kind == "crocodile" && driverId == userId) {
+                    if (guess == expected) {
+                        val msg = postBotMessageInTx(c, conversationId, "🕵️ Вы ведущий этого раунда — ваше слово угадывают другие. Объясните его словами 😉")
+                        val result = gameResult(msg, listOf(GameEvent(conversationId, msg)), correct = false)
+                        return@tx buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
+                    }
+                    return@tx buildJsonObject { put("ignored", true); put("state", gameStateInTx(c, conversationId, userId)) }
+                }
+                if (guess != expected) {
+                    return@tx buildJsonObject { put("correct", false); put("ignored", true); put("state", gameStateInTx(c, conversationId, userId)) }
+                }
+                c.exec(
+                    """insert into room_game_scores (conversation_id, kind, difficulty, user_id, points) values (?, ?, ?, ?, 1)
+                       on conflict (conversation_id, kind, difficulty, user_id) do update set points = room_game_scores.points + 1""",
+                    conversationId, game.kind, difficulty, userId,
+                )
+                val winnerName = c.queryOne("select coalesce(display_name, username) as n from profiles where id = ?", userId) { it.getString("n") } ?: "Игрок"
+                val pointMsg = postBotMessageInTx(c, conversationId, "✅ $winnerName +1 очко")
+                c.exec("update room_games set data = jsonb_set(data, '{misses}', '0') where conversation_id = ?", conversationId)
+                val refreshed = loadActiveGame(c, conversationId)!!
+                val nextEvents = beginRound(
+                    c, conversationId, refreshed, difficulty,
+                    driverId = if (game.kind == "crocodile") userId else null,
+                    driverName = if (game.kind == "crocodile") winnerName else null,
+                )
+                val events = listOf(GameEvent(conversationId, pointMsg)) + nextEvents
+                val result = gameResult(pointMsg, events, correct = true)
+                buildJsonObject { result.forEach { (k, v) -> put(k, v) }; put("state", gameStateInTx(c, conversationId, userId)) }
             }
             else -> throw ServiceException(400, "Неизвестное действие игры")
         }
+    }
+
+    /** Periodic game tick: posts hints, reveals timed-out rounds and starts the next round. */
+    fun advanceGames(): List<GameEvent> = db.tx { c ->
+        val ids = c.query("select conversation_id from room_games") { it.uuid("conversation_id") }
+        val result = ArrayList<GameEvent>()
+        for (conversationId in ids) {
+            val game = loadActiveGame(c, conversationId) ?: continue
+            val difficulty = normalizeDifficulty(jsonString(game.data, "difficulty"))
+            val elapsed = java.time.Duration.between(game.startedAt, Instant.now()).seconds
+            if (game.kind == "crocodile") {
+                if (elapsed >= 180) {
+                    val misses = jsonInt(game.data, "misses", 0) + 1
+                    if (misses >= 5) {
+                        c.exec("delete from room_games where conversation_id = ?", conversationId)
+                        val msg = postBotMessageInTx(c, conversationId, "⏹ Крокодил остановлена. Никто не угадал 5 слов подряд.\nЧтобы сыграть снова — запустите игру из меню помощника.")
+                        result += GameEvent(conversationId, msg)
+                    } else {
+                        val reveal = postBotMessageInTx(c, conversationId, "⏰ Время вышло\n✅ Слово было: ${game.answer}")
+                        result += GameEvent(conversationId, reveal)
+                        c.exec("update room_games set data = jsonb_set(data, '{misses}', ?::jsonb) where conversation_id = ?", misses.toString(), conversationId)
+                        val refreshed = loadActiveGame(c, conversationId)!!
+                        result += beginRound(c, conversationId, refreshed, difficulty)
+                    }
+                }
+            } else {
+                val hints = jsonInt(game.data, "hintCount", 0)
+                if (hints < 3 && elapsed >= (hints + 1L) * 60L) {
+                    val revealed = jsonIntSet(game.data, "revealed")
+                    val available = game.answer.indices.filter { it !in revealed }
+                    if (available.isNotEmpty()) revealed.add(available.random(Random(System.currentTimeMillis())))
+                    val hintNo = hints + 1
+                    val data = buildJsonObject {
+                        game.data.forEach { (k, v) -> put(k, v) }
+                        put("hintCount", hintNo)
+                        put("revealed", buildJsonArray { revealed.forEach { add(JsonPrimitive(it)) } })
+                    }
+                    c.exec("update room_games set data = ?::jsonb where conversation_id = ?", data.toString(), conversationId)
+                    val msg = postBotMessageInTx(c, conversationId, "💡 Подсказка $hintNo/3: ${hintPattern(game.answer, revealed)}")
+                    result += GameEvent(conversationId, msg)
+                } else if (hints >= 3 && elapsed >= 240) {
+                    val misses = jsonInt(game.data, "misses", 0) + 1
+                    if (misses >= 5) {
+                        c.exec("delete from room_games where conversation_id = ?", conversationId)
+                        val msg = postBotMessageInTx(c, conversationId, "⏹ ${gameTitle(game.kind)} остановлена. Никто не угадал 5 слов подряд.\nЧтобы сыграть снова — запустите игру из меню помощника.")
+                        result += GameEvent(conversationId, msg)
+                    } else {
+                        val reveal = postBotMessageInTx(c, conversationId, "😔 Никто не угадал\n✅ Ответ: ${game.answer}")
+                        result += GameEvent(conversationId, reveal)
+                        c.exec("update room_games set data = jsonb_set(data, '{misses}', ?::jsonb) where conversation_id = ?", misses.toString(), conversationId)
+                        val refreshed = loadActiveGame(c, conversationId)!!
+                        result += beginRound(c, conversationId, refreshed, difficulty)
+                    }
+                }
+            }
+        }
+        result
     }
 
     private fun isGameStarter(c: Connection, conversationId: UUID, userId: UUID): Boolean =
         c.queryOne("select started_by from room_games where conversation_id = ?", conversationId) { it.uuid("started_by") } == userId
 
     private fun gameStateInTx(c: Connection, conversationId: UUID, userId: UUID): JsonObject {
-        val game = c.queryOne("select kind, prompt, answer, data::text as data, started_by from room_games where conversation_id = ?", conversationId) { rs ->
-            mapOf("kind" to rs.getString("kind"), "prompt" to rs.getString("prompt"), "answer" to rs.getString("answer"),
-                "data" to (runCatching { appJson.parseToJsonElement(rs.getString("data")).jsonObject }.getOrNull() ?: buildJsonObject { }), "startedBy" to rs.uuid("started_by").toString())
-        }
-        val scores = c.query("""select p.username, coalesce(p.display_name, p.username) as name, s.points from room_game_scores s join profiles p on p.id = s.user_id where s.conversation_id = ? order by s.points desc, p.username limit 10""", conversationId) { Triple(it.getString("username"), it.getString("name"), it.getInt("points")) }
+        val game = loadActiveGame(c, conversationId)
+        val scores = c.query(
+            """select p.username, coalesce(p.display_name, p.username) as name, sum(s.points) as total from room_game_scores s join profiles p on p.id = s.user_id
+               where s.conversation_id = ? group by p.username, p.display_name order by total desc, p.username limit 10""", conversationId,
+        ) { Triple(it.getString("username"), it.getString("name"), it.getInt("total")) }
         return buildJsonObject {
             put("active", game != null)
             game?.let { g ->
-                put("kind", g["kind"] as String); put("prompt", g["prompt"] as String)
-                if ((g["kind"] as String) == "crocodile" && g["startedBy"] == userId.toString()) put("secret", g["answer"] as String)
-                if ((g["kind"] as String) == "quiz") put("options", (g["data"] as JsonObject)["options"] ?: buildJsonArray { })
+                put("kind", g.kind)
+                put("difficulty", jsonString(g.data, "difficulty") ?: "средне")
+                put("roundNo", jsonInt(g.data, "roundNo", 1))
             }
             put("scores", buildJsonArray { scores.forEach { (u, n, p) -> add(buildJsonObject { put("username", u); put("name", n); put("points", p) }) } })
         }
@@ -462,8 +788,8 @@ class BotFeaturesService(
     private fun ensureBotProfile(c: Connection) {
         runCatching { c.exec("insert into auth.users (id, email) values (?, ?) on conflict (id) do nothing", BOT_ID, "bot@convert.local") }
         c.exec(
-            """insert into profiles (id, email, username, display_name, role) values (?, ?, ?, ?, 'user')
-               on conflict (id) do update set deleted_at = null""",
+            """insert into profiles (id, email, username, display_name, role, is_bot) values (?, ?, ?, ?, 'user', true)
+               on conflict (id) do update set deleted_at = null, is_bot = true""",
             BOT_ID, "bot@convert.local", BOT_USERNAME, BOT_NAME,
         )
     }

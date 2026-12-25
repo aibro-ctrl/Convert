@@ -72,10 +72,11 @@ class UsersRepository(
             privacyReadReceipts = getBoolean("privacy_read_receipts"),
             privacyProfile = getString("privacy_profile"),
             settings = strOrNull("settings")?.let { runCatching { chat.convert.backend.db.appJson.parseToJsonElement(it) as? JsonObject }.getOrNull() },
+            isBot = runCatching { getBoolean("is_bot") }.getOrDefault(false),
         )
     }
 
-    private val userColumns = "id, email, username, display_name, avatar_url, status_text, role, last_seen_at, banned_until, muted_until, privacy_last_seen, privacy_read_receipts, privacy_profile, settings, created_at"
+    private val userColumns = "id, email, username, display_name, avatar_url, status_text, role, last_seen_at, banned_until, muted_until, privacy_last_seen, privacy_read_receipts, privacy_profile, settings, created_at, is_bot"
     private val userColumnsPrefixed = userColumns.split(", ").joinToString(", ") { "p.$it" }
 
     fun findById(id: UUID, viewerId: UUID? = null, conn: Connection? = null): UserDto? {

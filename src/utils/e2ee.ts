@@ -573,9 +573,10 @@ export async function encryptForMembers(memberIds: string[], payload: E2eePayloa
   for (const memberId of members) {
     let list: PrekeyBundle[] = [];
     try { list = await fetchBundles(memberId); } catch { list = []; }
-    if (memberId !== senderUserId && list.length === 0) return null;
-    bundles.push(...list);
+    if (list.length > 0) bundles.push(...list);
   }
+  // Every available device gets an envelope. A member who has not registered a device yet is not
+  // a reason to downgrade the message to plaintext; the message stays encrypted for all devices.
   if (bundles.length === 0) return null;
   const envelopes: DeviceEnvelope[] = [];
   for (const bundle of bundles) envelopes.push(await wrapForBundle(plaintext, bundle));
@@ -676,7 +677,8 @@ export async function canEncryptConversation(memberIds: string[]): Promise<boole
  */
 export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] | null, allowPlaintext: boolean = false): Promise<{ url: string; encrypted: boolean }> {
   const { storageAPI } = await import('./api');
-  if (memberIds && memberIds.length > 0 && await canEncryptConversation(memberIds)) {
+  if (memberIds && memberIds.length > 0) {
+    await ensureE2eeRegistered();
     const plain = new Uint8Array(await file.arrayBuffer());
     const encResult = await encryptAttachmentBytes(plain);
     const encryptedFile = new File([buf(encResult.ciphertext)], `${file.name}.enc`, { type: 'application/octet-stream' });
@@ -684,7 +686,7 @@ export async function uploadFileMaybeEncrypted(file: File, memberIds: string[] |
     const meta = `${encResult.key}:${encResult.iv}:${encodeURIComponent(file.name)}:${encodeURIComponent(file.type || 'application/octet-stream')}`;
     return { url: `${uploaded.url}#e2ee=${meta}`, encrypted: true };
   }
-  if (!allowPlaintext) console.warn('E2EE: attachment uploaded without encryption — not all members have registered devices');
+  if (!allowPlaintext) throw new Error('Не удалось определить участников чата для шифрования вложения.');
   const uploaded = await storageAPI.uploadFile(file);
   return { url: uploaded.url, encrypted: false };
 }

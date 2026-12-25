@@ -23,7 +23,7 @@ import { Badge } from '../ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '../ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { toast } from '../ui/sonner';
-import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video, Star } from '../ui/icons';
+import { ArrowLeft, Search, Users, Settings, UserPlus, Pin, MoreVertical, LogOut, ArrowDown, AtSign, Heart, MessageCircle, Phone, Video } from '../ui/icons';
 import { IconInfo } from '../ui/cv-icons';
 import { CvAvatar, CvMenu, formatDayLabel, formatLastSeen } from '../Shell/ui';
 
@@ -505,7 +505,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       // Если редактируем сообщение
       if (editingMessageId) {
         // Шифруем отредактированное сообщение
-        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, false, () => toast.info('Отправлено без E2EE: у одного из участников нет зарегистрированного устройства'));
+        const encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, room.type === 'public');
         await messagesAPI.edit(editingMessageId, encryptedContent);
         setEditingMessage(null);
         // Обновляем сообщения после редактирования
@@ -538,7 +538,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
         encryptedContent = content;
       } else {
         // Шифруем сообщение перед отправкой в базу
-        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, false, () => toast.info('Сообщение отправлено без E2EE: у одного из участников нет зарегистрированного устройства'));
+        encryptedContent = await encryptMessageContent(content, sessionCrypto, room.id, type, room.type === 'public');
         console.log('SessionCrypto: Message encrypted for database');
       }
       
@@ -546,6 +546,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
       const sent = await messagesAPI.send(room.id, encryptedContent, type, replyTo);
       setMessages((prev) => prev.map((m) => (m.id === tempId ? sent.message : m)));
       setReplyingTo(null);
+      if (type === 'text' && currentRoom.features?.games && currentRoom.type !== 'dm' && !currentRoom.is_favorites) {
+        void botAPI.gameAction(room.id, 'guess', content).catch(() => undefined);
+      }
       
       // Трекинг достижений
       if (tracker) {
@@ -988,28 +991,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               <UserPlus className="w-4 h-4" />
             </button>
           )}
-          {roomHelperVisible && (
-            <button
-              type="button"
-              className={`cv-header-btn ${showBotPanel ? 'is-active' : ''}`}
-              title="Помощник комнаты"
-              aria-label="Помощник комнаты"
-              onClick={() => setShowBotPanel(true)}
-            >
-              <Star className="w-4 h-4" />
-            </button>
-          )}
-          {canManageRoom && (
-            <button
-              type="button"
-              className="cv-header-btn"
-              title="Управление чатом"
-              aria-label="Управление чатом"
-              onClick={() => setShowRoomManagement(true)}
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-          )}
           <button
             type="button"
             className="cv-header-btn"
@@ -1062,7 +1043,6 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
                     ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'none' ? [{ label: 'Добавить в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.sendRequest() }] : []),
                     ...(room.type === 'dm' && dmFriendshipId && !room.is_favorites && dmFriendship.status === 'incoming' ? [{ label: 'Принять заявку в друзья', icon: <UserPlus className="w-4 h-4" />, onClick: () => void dmFriendship.acceptRequest() }] : []),
                     ...(onOpenFriends ? [{ label: 'Друзья и контакты', icon: <MessageCircle className="w-4 h-4" />, onClick: onOpenFriends }] : []),
-                    ...(roomHelperVisible ? [{ label: 'Помощник комнаты', icon: <Star className="w-4 h-4" />, onClick: () => setShowBotPanel(true) }] : []),
                     ...(canManageRoom ? [{ label: 'Управление чатом', icon: <Settings className="w-4 h-4" />, onClick: () => setShowRoomManagement(true) }] : []),
                     ...(onToggleInfo ? [{ label: infoOpen ? 'Скрыть информацию' : 'Информация о чате', icon: <IconInfo className="w-4 h-4" />, onClick: () => onToggleInfo() }] : []),
                     ...(canLeaveRoom ? [{ label: room.type === 'dm' ? 'Удалить чат из списка' : 'Покинуть чат', icon: <LogOut className="w-4 h-4" />, danger: true, separatorBefore: true, onClick: handleLeaveRoom }] : []),
@@ -1391,10 +1371,12 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
               onCancelReply={() => setReplyingTo(null)}
               disabled={!canSend}
               roomId={room.id}
-              allowPlaintext={true}
+              allowPlaintext={room.type === 'public'}
               editingMessage={editingMessage}
               onCancelEdit={() => setEditingMessage(null)}
               onTyping={notifyTyping}
+              showBotButton={roomHelperVisible}
+              onOpenBot={() => setShowBotPanel(true)}
             />
           </>
         )}
@@ -1415,7 +1397,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           <DialogHeader>
             <DialogTitle>Помощник комнаты</DialogTitle>
           </DialogHeader>
-          <BotRoomPanel room={currentRoom} />
+          <BotRoomPanel room={currentRoom} onLaunched={() => setShowBotPanel(false)} />
         </DialogContent>
       </Dialog>
 

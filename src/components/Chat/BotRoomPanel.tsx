@@ -4,29 +4,24 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { toast } from '../ui/sonner';
 
-/** Native room helper UI (games, horoscope, secret santa and module status). */
-export function BotRoomPanel({ room }: { room: Room }) {
+/** Native room helper UI: only launches games; all game rules play out in chat messages. */
+export function BotRoomPanel({ room, onLaunched }: { room: Room; onLaunched?: () => void }) {
   const features = room.features;
-  const [game, setGame] = useState<any>(null);
   const [santa, setSanta] = useState<any>(null);
   const [wish, setWish] = useState('');
-  const [guess, setGuess] = useState('');
+  const [difficulty, setDifficulty] = useState<'легко' | 'средне' | 'сложно'>('средне');
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<string | null>(null);
 
   const load = async () => {
-    if (!features) return;
+    if (!features?.secretSanta) return;
     try {
-      if (features.games) setGame(await botAPI.gameState(room.id));
-      if (features.secretSanta) {
-        const s = await botAPI.santaState(room.id);
-        setSanta(s);
-        setWish(s?.myWish || '');
-      }
+      const s = await botAPI.santaState(room.id);
+      setSanta(s);
+      setWish(s?.myWish || '');
     } catch { /* module might be disabled */ }
   };
 
-  useEffect(() => { void load(); }, [room.id, features?.games, features?.secretSanta]);
+  useEffect(() => { void load(); }, [room.id, features?.secretSanta]);
 
   if (!features || room.type === 'dm' || room.is_favorites) return null;
   const nothing = !features.games && !features.horoscope && !features.secretSanta && !features.pets && !features.captcha && !features.birthdays;
@@ -41,17 +36,13 @@ export function BotRoomPanel({ room }: { room: Room }) {
     );
   }
 
-  const run = async (fn: () => Promise<any>, ok?: string) => {
-    setBusy(true); setResult(null);
+  const run = async (fn: () => Promise<any>, ok?: string, closeAfter = false) => {
+    setBusy(true);
     try {
       const res = await fn();
-      if (res?.state) {
-        if (features.games) setGame((prev: any) => res.state ?? prev);
-        if (features.secretSanta) setSanta(res.state ?? null);
-      } else if (res?.state === undefined && res?.kind) setGame(res);
+      if (res?.state !== undefined && features.secretSanta) setSanta(res.state ?? null);
       if (ok) toast.success(ok);
-      if (res?.correct === true) toast.success('Верно!');
-      if (res?.correct === false) toast.info('Пока неверно — попробуйте ещё раз');
+      if (closeAfter) onLaunched?.();
     } catch (e: any) {
       toast.error(e?.message || 'Не удалось выполнить действие');
     } finally { setBusy(false); void load(); }
@@ -64,40 +55,28 @@ export function BotRoomPanel({ room }: { room: Room }) {
       {features.games && (
         <div style={{ border: '1px solid var(--cv-border, rgba(255,255,255,.12))', borderRadius: 12, padding: 10, display: 'grid', gap: 8 }}>
           <strong style={{ fontSize: 13 }}>🎮 Игры</strong>
-          {game?.active ? (
-            <>
-              <p style={{ fontSize: 13, margin: 0 }}>{game.prompt}</p>
-              {game.secret && <p style={{ fontSize: 12, margin: 0, opacity: .8 }}>Ваше слово (ведущий): <b>{game.secret}</b></p>}
-              {game.kind === 'quiz' && (game.options || []).map((opt: string) => (
-                <Button key={opt} size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.gameAction(room.id, 'guess', opt))}>{opt}</Button>
-              ))}
-              {game.kind !== 'quiz' && (
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <Input value={guess} onChange={(e) => setGuess(e.target.value)} placeholder="Ваш ответ" onKeyDown={(e) => { if (e.key === 'Enter' && guess.trim()) { const text = guess; setGuess(''); void run(() => botAPI.gameAction(room.id, 'guess', text)); } }} />
-                  <Button size="sm" disabled={busy || !guess.trim()} onClick={() => { const text = guess; setGuess(''); void run(() => botAPI.gameAction(room.id, 'guess', text)); }}>Ответить</Button>
-                </div>
-              )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.gameAction(room.id, 'stop'))}>Остановить игру</Button>
-            </>
-          ) : (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'anagram'))}>Анаграмма</Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'quiz'))}>Викторина</Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'crocodile'))}>Крокодил</Button>
-            </div>
-          )}
-          {game?.scores?.length > 0 && (
-            <div style={{ fontSize: 12, opacity: .85 }}>
-              {game.scores.slice(0, 5).map((s: any, i: number) => <div key={s.username}>{i + 1}. {s.name} — {s.points}</div>)}
-            </div>
-          )}
+          <p style={{ fontSize: 12, margin: 0, opacity: .8 }}>
+            Выберите сложность и запустите игру. Все раунды, подсказки и ответы приходят в чат. В чате можно написать «слово», «лидеры» или «стоп».
+          </p>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['легко', 'средне', 'сложно'] as const).map((level) => (
+              <Button key={level} size="sm" variant={difficulty === level ? 'default' : 'outline'} disabled={busy} onClick={() => setDifficulty(level)}>
+                {level === 'легко' ? 'Легко' : level === 'средне' ? 'Средне' : 'Сложно'}
+              </Button>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'anagram', difficulty), 'Анаграммы запущены — играйте в чате', true)}>Анаграммы</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'quiz', difficulty), 'Викторина запущена — играйте в чате', true)}>Викторина</Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.startGame(room.id, 'crocodile', difficulty), 'Крокодил запущен — играйте в чате', true)}>Крокодил</Button>
+          </div>
         </div>
       )}
 
       {features.horoscope && (
         <div style={{ border: '1px solid var(--cv-border, rgba(255,255,255,.12))', borderRadius: 12, padding: 10, display: 'grid', gap: 6 }}>
           <strong style={{ fontSize: 13 }}>🔮 Гороскоп</strong>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.postHoroscope(room.id), 'Гороскоп отправлен в чат')}>Отправить гороскоп в чат</Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => botAPI.postHoroscope(room.id), 'Гороскоп отправлен в чат', true)}>Отправить гороскоп в чат</Button>
         </div>
       )}
 
@@ -127,7 +106,6 @@ export function BotRoomPanel({ room }: { room: Room }) {
           {features.captcha && <div>🛡 Капча для новых участников включена</div>}
         </div>
       )}
-      {result && <div style={{ fontSize: 12 }}>{result}</div>}
     </div>
   );
 }

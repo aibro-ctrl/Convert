@@ -146,6 +146,7 @@ export interface User {
   server_name?: string;
   address?: string;
   remote?: boolean;
+  is_bot?: boolean;
 }
 
 export interface RoomFeatures {
@@ -307,6 +308,7 @@ function legacyUser(raw: any): User {
     server_name: raw.serverName ?? raw.server_name,
     address: raw.address,
     remote: Boolean(raw.remote ?? raw.remote === 'true'),
+    is_bot: Boolean(raw.isBot ?? raw.is_bot ?? settings.isBot),
   };
 }
 
@@ -1305,8 +1307,8 @@ export const botAPI = {
   postHoroscope: (roomId: string) =>
     request(`/conversations/${encodeURIComponent(roomId)}/bot/horoscope`, { method: 'POST' }),
   gameState: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/bot/game`),
-  startGame: (roomId: string, kind: string) =>
-    request(`/conversations/${encodeURIComponent(roomId)}/bot/game/start`, { method: 'POST', body: JSON.stringify({ kind }) }),
+  startGame: (roomId: string, kind: string, difficulty?: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/game/start`, { method: 'POST', body: JSON.stringify({ kind, difficulty }) }),
   gameAction: (roomId: string, action: string, text = '') =>
     request(`/conversations/${encodeURIComponent(roomId)}/bot/game/action`, { method: 'POST', body: JSON.stringify({ action, text }) }),
   santaState: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/bot/santa`),

@@ -63,23 +63,24 @@ export async function encryptMessageContent(
   _sessionCryptoContext: SessionCryptoContextType | null,
   roomId?: string | null,
   type: string = 'text',
-  allowPlaintext: boolean = false,
-  onPlaintextFallback?: () => void
+  allowPlaintext: boolean = false
 ): Promise<string> {
   // Polls are parsed by the server. Federated direct chats don't have cross-node key exchange yet.
   if (!roomId || type === 'poll' || allowPlaintext) return content;
-  try {
-    const envelope = await encryptForConversation(roomId, { kind: 'message', text: content, type });
-    if (!envelope) throw new E2eeUnavailableError();
-    return envelope;
-  } catch (error) {
-    // E2EE is the default whenever every participant has a registered device. If someone has not
-    // registered a device yet (or a bundle request failed transiently), do not lose the user's
-    // message: send plaintext and let the UI warn instead of deleting the optimistic bubble.
-    console.warn('E2EE: unable to encrypt for all members, sending plaintext', error);
-    onPlaintextFallback?.();
-    return content;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const envelope = await encryptForConversation(roomId, { kind: 'message', text: content, type });
+      if (envelope) return envelope;
+      lastError = new E2eeUnavailableError();
+    } catch (error) {
+      lastError = error;
+      console.warn('E2EE: unable to encrypt, retrying', error);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
   }
+  console.warn('E2EE: encryption failed', lastError);
+  throw new E2eeUnavailableError('Не удалось зашифровать сообщение. Проверьте соединение и попробуйте снова.');
 }
 
 /**

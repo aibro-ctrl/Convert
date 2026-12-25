@@ -121,8 +121,11 @@ class E2eeClientTest {
         val stranger = E2eeClient(clientFor(strangerId, dir), InMemoryE2eeStorage())
         stranger.ensureRegistered()
         assertEquals(null, stranger.decryptCallKey(envelopes))
-        // Without registered recipient devices encryption falls back (returns null) instead of silently downgrading.
-        assertEquals(null, alice.encryptForMembers(listOf("44444444-4444-4444-4444-444444444444"), E2eePayload(text = "x")))
+        // A member without a registered device must not force plaintext: the message is still
+        // encrypted for all available devices (including the sender) and never downgraded.
+        val partial = alice.encryptForMembers(listOf("44444444-4444-4444-4444-444444444444"), E2eePayload(text = "x"))
+        assertTrue(partial != null && partial.contains("convert.e2ee.v1"))
+        assertEquals("x", alice.decryptEnvelope(partial!!)?.text)
     }
 
     @Test

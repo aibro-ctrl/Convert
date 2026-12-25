@@ -368,6 +368,22 @@ fun Application.module(app: ConvertApp) {
             delay(30 * 60 * 1000L)
         }
     }
+    meshScope.launch(Dispatchers.IO) {
+        delay(3_000)
+        while (isActive && !app.config.meshReplicaMode) {
+            runCatching {
+                for (event in app.botFeatures.advanceGames()) {
+                    if (event.directUserId != null) {
+                        app.emitToUser(event.directUserId, "message.created", jsonPayload(event.message), event.conversationId.toString())
+                    } else {
+                        val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, event.conversationId) }
+                        app.emitToUsers(members, "message.created", jsonPayload(event.message), event.conversationId.toString())
+                    }
+                }
+            }.onFailure { backendLog.warn("Game tick failed: {}", it.message) }
+            delay(3_000)
+        }
+    }
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
 
     routing {
@@ -2327,10 +2343,19 @@ private val EMPTY_RANGE = 1L to 0L
 
 
 private suspend fun emitBotResult(app: ConvertApp, conversationId: UUID, result: JsonObject) {
-    val obj = result["message"] as? JsonObject ?: return
-    val message = runCatching { appJson.decodeFromJsonElement(MessageDto.serializer(), obj) }.getOrNull() ?: return
+    val rawList = (result["messages"] as? JsonArray)?.toList()?.filterIsInstance<JsonObject>().orEmpty()
+    val raw = rawList.ifEmpty { listOfNotNull(result["message"] as? JsonObject) }
     val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }
-    app.emitToUsers(members, "message.created", jsonPayload(message), conversationId.toString())
+    for (obj in raw) {
+        val message = runCatching { appJson.decodeFromJsonElement(MessageDto.serializer(), obj) }.getOrNull() ?: continue
+        app.emitToUsers(members, "message.created", jsonPayload(message), conversationId.toString())
+    }
+    val directObj = result["directMessage"] as? JsonObject
+    val directUserId = (result["directUserId"] as? JsonPrimitive)?.contentOrNull?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+    if (directObj != null && directUserId != null) {
+        val direct = runCatching { appJson.decodeFromJsonElement(MessageDto.serializer(), directObj) }.getOrNull()
+        if (direct != null) app.emitToUser(directUserId, "message.created", jsonPayload(direct), direct.conversationId)
+    }
 }
 
 private suspend fun ApplicationCall.handleConversationFeatures(app: ConvertApp) {
@@ -2373,7 +2398,7 @@ private suspend fun ApplicationCall.handleGameStart(app: ConvertApp) {
     val p = auth(app)
     val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
     val req = receive<GameStartRequest>()
-    val result = app.botFeatures.startGame(id, p.id, req.kind)
+    val result = app.botFeatures.startGame(id, p.id, req.kind, req.difficulty)
     emitBotResult(app, id, result)
     respond(result)
 }

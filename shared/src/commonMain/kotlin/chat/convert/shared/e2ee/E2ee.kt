@@ -365,8 +365,7 @@ class E2eeClient(
         val members = (memberIds + senderUserId).distinct()
         val allBundles = ArrayList<E2eePrekeyBundle>()
         for (memberId in members) {
-            val bundles = api.e2eeBundles(memberId).bundles
-            if (memberId != senderUserId && bundles.isEmpty()) return null
+            val bundles = runCatching { api.e2eeBundles(memberId).bundles }.getOrDefault(emptyList())
             if (bundles.isNotEmpty()) allBundles += bundles
         }
         if (allBundles.isEmpty()) return null
@@ -374,15 +373,10 @@ class E2eeClient(
         return E2eeProtocol.json.encodeToString(E2eeEnvelope(senderUserId = senderUserId, senderDeviceId = device.deviceId, envelopes = envelopes))
     }
 
-    /** True when every other conversation member has at least one registered E2EE device. */
+    /** True when at least one conversation member has a registered E2EE device (sender is auto-registered). */
     suspend fun canEncryptForMembers(memberIds: List<String>): Boolean {
-        val senderUserId = api.userId ?: return false
-        ensureRegistered()
-        for (memberId in memberIds.distinct()) {
-            if (memberId == senderUserId) continue
-            if (api.e2eeBundles(memberId).bundles.isEmpty()) return false
-        }
-        return memberIds.any { it != senderUserId }
+        api.userId ?: return false
+        return runCatching { ensureRegistered(); true }.getOrDefault(false) && memberIds.isNotEmpty()
     }
 
     /** Decrypts an outer envelope for this or a backed-up own device. Returns null for non-envelope content. */

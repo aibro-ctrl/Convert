@@ -198,9 +198,6 @@ function ProfileSection() {
   const [uploading, setUploading] = useState(false);
   const [appearanceSaving, setAppearanceSaving] = useState(false);
   const [birthday, setBirthday] = useState('');
-  const [birthdayGreetings, setBirthdayGreetings] = useState(true);
-  const [horoscopeText, setHoroscopeText] = useState('');
-  const [zodiac, setZodiac] = useState<string | null>(null);
   const [pet, setPet] = useState<any>(null);
   const [petName, setPetName] = useState('');
   const [petSpecies, setPetSpecies] = useState('cat');
@@ -237,12 +234,6 @@ function ProfileSection() {
     botAPI.profile().then(async (p: any) => {
       if (cancelled) return;
       setBirthday(p?.birthday || '');
-      setBirthdayGreetings(p?.birthdayGreetings !== false);
-      setZodiac(p?.zodiac || null);
-      try {
-        const h = await botAPI.horoscope(p?.zodiac || undefined);
-        if (!cancelled) setHoroscopeText(h?.text || '');
-      } catch { /* ignore */ }
       try {
         const petData = await botAPI.pet();
         if (!cancelled) setPet(petData?.name ? petData : null);
@@ -251,14 +242,11 @@ function ProfileSection() {
     return () => { cancelled = true; };
   }, [user?.id]);
 
-  const saveBirthday = async (patch: { birthday?: string; birthdayGreetings?: boolean }) => {
+  const saveBirthday = async (patch: { birthday?: string }) => {
     try {
       const updated = await botAPI.updateProfile(patch);
       setBirthday(updated?.birthday || '');
-      setBirthdayGreetings(updated?.birthdayGreetings !== false);
-      setZodiac(updated?.zodiac || null);
-      try { setHoroscopeText((await botAPI.horoscope(updated?.zodiac || undefined))?.text || ''); } catch { /* ignore */ }
-      toast.success('Данные дня рождения сохранены');
+      toast.success('День рождения сохранён');
     } catch (err: any) {
       toast.error(err?.message || 'Не удалось сохранить день рождения');
     }
@@ -382,7 +370,7 @@ function ProfileSection() {
         </div>
       </div>
       <div className="cv-card">
-        <div className="cv-card__header">День рождения и помощник Конверта</div>
+        <div className="cv-card__header">День рождения и тамагочи</div>
         <div className="cv-card__pad" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="cv-field">
             <label className="cv-field__label" htmlFor="st-birthday">День рождения</label>
@@ -399,50 +387,48 @@ function ProfileSection() {
                 Сохранить
               </button>
             </div>
-            <span className="cv-field__hint">Используется для поздравлений и ежедневного гороскопа. Формат: ДД.ММ.</span>
-          </div>
-          <Row title="Поздравлять с днём рождения" desc="Показывать поздравление в групповых чатах, где включены дни рождения">
-            <CvSwitch checked={birthdayGreetings} label="Поздравлять с днём рождения" onChange={(next) => void saveBirthday({ birthdayGreetings: next })} />
-          </Row>
-          <div className="cv-row">
-            <div className="cv-row__main">
-              <div className="cv-row__title">Гороскоп{zodiac ? ` · ${zodiac}` : ''}</div>
-              <div className="cv-row__desc">{horoscopeText || 'Укажите день рождения, чтобы увидеть гороскоп.'}</div>
-            </div>
+            <span className="cv-field__hint">Нужен для поздравлений в чатах. Настройка поздравлений — в разделе «Конфиденциальность».</span>
           </div>
           <div className="cv-row" style={{ alignItems: 'flex-start' }}>
-            <div className="cv-row__main">
+            <div className="cv-row__main" style={{ width: '100%' }}>
               <div className="cv-row__title">Тамагочи</div>
               <div className="cv-row__desc">
-                {pet?.name ? `${pet.name} · уровень ${pet.level} · настроение: ${pet.mood} · 🍖 ${pet.hunger}% · 🎾 ${pet.happiness}% · ⚡ ${pet.energy}% · ❤️ ${pet.health}%` : 'Заведите питомца — он появится в вашем профиле.'}
+                {pet?.name ? `${pet.name} · уровень ${pet.level} · настроение: ${pet.mood} · 🍖 ${pet.hunger}% · 🎾 ${pet.happiness}% · ⚡ ${pet.energy}% · ❤️ ${pet.health}%` : 'Выберите питомца из списка и дайте ему имя.'}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                {pet?.name ? (
-                  [['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']].map(([action, label]) => (
+              {pet?.name ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                  {[['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']].map(([action, label]) => (
                     <button key={action} type="button" className="cv-btn cv-btn--soft cv-btn--sm" disabled={petBusy} onClick={() => void petAction(action)}>{label}</button>
-                  ))
-                ) : (
-                  <>
-                    <select className="cv-input" style={{ maxWidth: 150 }} value={petSpecies} onChange={(e) => setPetSpecies(e.target.value)} aria-label="Вид питомца">
-                      <option value="cat">Котик</option>
-                      <option value="dog">Собачка</option>
-                      <option value="fox">Лисёнок</option>
-                      <option value="panda">Панда</option>
-                      <option value="dragon">Дракончик</option>
-                    </select>
-                    <input className="cv-input" style={{ maxWidth: 180 }} value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" />
+                  ))}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 6 }}>
+                    {[
+                      ['cat', 'Котик', '🐱'], ['dog', 'Собачка', '🐶'], ['fox', 'Лисёнок', '🦊'],
+                      ['panda', 'Панда', '🐼'], ['dragon', 'Дракончик', '🐲'], ['rabbit', 'Зайчик', '🐰'],
+                      ['penguin', 'Пингвин', '🐧'], ['turtle', 'Черепашка', '🐢'], ['parrot', 'Попугай', '🦜'],
+                      ['snake', 'Змейка', '🐍'],
+                    ].map(([id, label, emoji]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`cv-btn cv-btn--sm ${petSpecies === id ? 'cv-btn--primary' : 'cv-btn--soft'}`}
+                        aria-pressed={petSpecies === id}
+                        onClick={() => setPetSpecies(id)}
+                      >
+                        {emoji} {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <input className="cv-input" style={{ maxWidth: 220 }} value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" />
                     <button type="button" className="cv-btn cv-btn--primary cv-btn--sm" disabled={petBusy} onClick={() => void petAction('adopt', petSpecies, petName)}>Завести питомца</button>
-                  </>
-                )}
-              </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      </div>
-      <div className="cv-card">
-        <div className="cv-card__header">Достижения</div>
-        <div className="cv-card__pad">
-          <AchievementsPanel userId={user?.id || ''} />
         </div>
       </div>
       <div className="cv-card">
@@ -537,13 +523,33 @@ function PrivacySection() {
   const [lastSeen, setLastSeen] = useState(user?.privacy_last_seen || 'everyone');
   const [profile, setProfile] = useState(user?.privacy_profile || 'everyone');
   const [receipts, setReceipts] = useState(user?.privacy_read_receipts !== false);
+  const [birthdayGreetings, setBirthdayGreetings] = useState(true);
+  const [birthdaySaving, setBirthdaySaving] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setLastSeen(user?.privacy_last_seen || 'everyone');
     setProfile(user?.privacy_profile || 'everyone');
     setReceipts(user?.privacy_read_receipts !== false);
+    if (user?.id) {
+      botAPI.profile().then((p: any) => setBirthdayGreetings(p?.birthdayGreetings !== false)).catch(() => undefined);
+    }
   }, [user?.id]);
+
+  const saveBirthdayGreetings = async (next: boolean) => {
+    setBirthdayGreetings(next);
+    setBirthdaySaving(true);
+    try {
+      const updated = await botAPI.updateProfile({ birthdayGreetings: next });
+      setBirthdayGreetings(updated?.birthdayGreetings !== false);
+      toast.success(next ? 'Поздравления с днём рождения включены' : 'Поздравления с днём рождения отключены');
+    } catch (err: any) {
+      setBirthdayGreetings(!next);
+      toast.error(err?.message || 'Не удалось сохранить настройку');
+    } finally {
+      setBirthdaySaving(false);
+    }
+  };
 
   const save = async (patch: Record<string, unknown>) => {
     setSaving(true);
@@ -581,6 +587,9 @@ function PrivacySection() {
       </div>
       <div className="cv-card">
         <div className="cv-card__header">Сообщения</div>
+        <Row title="Поздравлять с днём рождения" desc="Показывать поздравление в групповых чатах, где включены дни рождения">
+          <CvSwitch checked={birthdayGreetings} label="Поздравлять с днём рождения" onChange={(next) => { if (!birthdaySaving) void saveBirthdayGreetings(next); }} />
+        </Row>
         <Row title="Отчёты о прочтении" desc="Если отключить, вы не будете отправлять отметки о прочтении. Собеседники по-прежнему видят доставку.">
           <CvSwitch checked={receipts} label="Отчёты о прочтении" onChange={(next) => { setReceipts(next); save({ privacyReadReceipts: next }); }} />
         </Row>
@@ -589,7 +598,7 @@ function PrivacySection() {
         <div className="cv-card__pad">
           <div className="cv-field__hint">
             Блокировка пользователей доступна из их профиля. Публичные чаты видны всем, приватные и групповые — только участникам.
-            Сервер не использует сквозное шифрование: сообщения хранятся на вашем сервере Конверт и защищены TLS и правами доступа.
+            Личные и групповые сообщения по умолчанию шифруются на устройствах (E2EE); публичные каналы и опросы передаются открыто.
           </div>
         </div>
       </div>

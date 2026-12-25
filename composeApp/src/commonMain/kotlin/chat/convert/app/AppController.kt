@@ -969,13 +969,10 @@ class AppController(
         // Public channels and polls keep compatible mode; private chats including federated use E2EE.
         if (conversation.type == "public" || type == "poll") return content
         val members = conversation.memberIds.ifEmpty { conversation.members.map { it.userId } }
-        if (members.isEmpty()) return content
-        return runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
-            ?: run {
-                // Keep the user's message if another member has not registered an E2EE device yet.
-                emitInfo("Отправлено без E2EE: у одного из участников нет зарегистрированного устройства")
-                content
-            }
+        if (members.isEmpty()) throw IllegalStateException("Не удалось определить участников чата для шифрования")
+        val envelope = runCatching { e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
+            ?: runCatching { e2ee.ensureRegistered(); e2ee.encryptForMembers(members, E2eePayload(text = content, type = type)) }.getOrNull()
+        return envelope ?: throw IllegalStateException("Не удалось зашифровать сообщение. Проверьте соединение и попробуйте снова.")
     }
 
     suspend fun refreshMessages(conversationId: String, silent: Boolean = false) {
@@ -1061,10 +1058,7 @@ class AppController(
                     else -> "file"
                 }
                 val members = conv.memberIds.ifEmpty { conv.members.map { it.userId } }
-                val useE2ee = conv.type != "public" && runCatching { e2ee.canEncryptForMembers(members) }.getOrDefault(false)
-                if (conv.type != "public" && !useE2ee) {
-                    emitInfo("Вложение отправлено без E2EE: у одного из участников нет зарегистрированного устройства")
-                }
+                val useE2ee = conv.type != "public"
                 val message: Message
                 if (useE2ee) {
                     // Attachment bytes are encrypted with a random AES-256-GCM key; the key/iv travel

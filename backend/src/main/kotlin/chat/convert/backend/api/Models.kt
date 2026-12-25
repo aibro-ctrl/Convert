@@ -34,6 +34,7 @@ data class UserDto(
     val serverName: String? = null,
     val address: String? = null,
     val remote: Boolean = false,
+    val isBot: Boolean = false,
 )
 
 @Serializable
@@ -389,7 +390,7 @@ data class AdminMeshResponse(
 @Serializable data class BotProfileRequest(val birthday: String? = null, val birthdayGreetings: Boolean? = null)
 @Serializable data class PetAdoptRequest(val species: String? = null, val name: String? = null)
 @Serializable data class PetActionRequest(val action: String)
-@Serializable data class GameStartRequest(val kind: String)
+@Serializable data class GameStartRequest(val kind: String, val difficulty: String? = null)
 @Serializable data class GameActionRequest(val action: String, val text: String = "")
 @Serializable data class SantaActionRequest(val action: String, val wish: String? = null)
 @Serializable data class CaptchaSolveRequest(val answer: String)

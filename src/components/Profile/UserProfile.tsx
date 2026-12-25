@@ -657,6 +657,39 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
     const latestAchievements = getLatestAchievements();
     const friend = isFriend(viewedUser.id);
     const blocked = isUserBlocked(viewedUser.id);
+    if (viewedUser.is_bot) {
+      return (
+        <div className="h-full flex flex-col">
+          <div className="cv-profile-topbar">
+            {onBack && (
+              <button type="button" className="cv-icon-btn" onClick={onBack} aria-label="Назад">
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+            )}
+            <div>
+              <div className="cv-profile-topbar__title">Профиль</div>
+              <div className="cv-profile-topbar__sub">Бот</div>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            <div className="cv-profile-shell">
+              <div className="cv-profile-hero">
+                <div className="cv-profile-hero__cover" />
+                <div className="cv-profile-hero__main" style={{ flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 10 }}>
+                  <div className="cv-profile-avatar" style={{ cursor: 'default' }}>
+                    {avatarUrl ? <img src={fixMediaUrl(avatarUrl)} alt={displayName} /> : <span>🤖</span>}
+                  </div>
+                  <h1>{displayName}</h1>
+                  <div className="cv-profile-hero__badges">
+                    <span className="cv-profile-pill">🤖 Бот</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="h-full flex flex-col">
         <div className="cv-profile-topbar">
@@ -740,27 +773,11 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                 </div>
               </div>
 
-              <div className="cv-profile-card">
-                <div className="cv-profile-card__title">Достижения</div>
-                <div className="cv-profile-empty" style={{ marginBottom: 8 }}>
-                  Открыто {Math.min(ACHIEVEMENTS.length, Object.values(achievementData?.achievements || {}).filter((a: any) => a?.isUnlocked).length)} из {ACHIEVEMENTS.length}
-                </div>
-                {latestAchievements.length > 0 ? (
-                  <>
-                    <div className="cv-profile-achievements">
-                      {latestAchievements.map((achievement: any) => (
-                        <button key={achievement.id} type="button" className="cv-profile-achievement" title={achievement.name} onClick={() => setShowAllAchievements(true)}>
-                          <span>{achievement.icon}</span>
-                          <span>{achievement.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <button type="button" className="cv-profile-link" onClick={() => setShowAllAchievements(true)}>Все достижения</button>
-                  </>
-                ) : (
-                  <button type="button" className="cv-profile-link" onClick={() => setShowAllAchievements(true)}>Посмотреть все достижения</button>
-                )}
-              </div>
+            </div>
+
+            <div className="cv-profile-card" style={{ gridColumn: '1 / -1' }}>
+                <div className="cv-profile-card__title">Достижения пользователя</div>
+                <AchievementsPanel userId={viewedUser.id} />
             </div>
 
             {isModerator && viewedUser.id !== user?.id && (
@@ -1397,81 +1414,18 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                         Сохранить
                       </Button>
                     </div>
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <input
-                        type="checkbox"
-                        checked={botProfile?.birthdayGreetings !== false}
-                        onChange={async (e) => {
-                          const next = e.target.checked;
-                          setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: next }));
-                          try {
-                            setBotProfile(await botAPI.updateProfile({ birthdayGreetings: next }));
-                          } catch (err: any) {
-                            setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: !next }));
-                            toast.error(err?.message || 'Не удалось сохранить настройку');
-                          }
-                        }}
-                      />
-                      Поздравлять в групповых чатах
-                    </label>
                   </div>
 
-                  <div className="mt-2 w-full">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm font-medium">Достижения</span>
-                      <span className="text-xs text-muted-foreground">
-                        {Math.min(ACHIEVEMENTS.length, Object.values(achievementData?.achievements || {}).filter((a: any) => a?.isUnlocked).length)} из {ACHIEVEMENTS.length}
-                      </span>
-                    </div>
-                    {getLatestAchievements().length > 0 ? (
-                      <button
-                        type="button"
-                        className="flex flex-wrap items-center justify-center gap-2 hover:opacity-80 transition-opacity mx-auto"
-                        onClick={() => setShowAllAchievements(true)}
-                        title="Нажмите, чтобы увидеть все достижения"
-                      >
-                        {getLatestAchievements().map((achievement: any) => (
-                          <span key={achievement.id} className="text-2xl" title={achievement.name}>
-                            {achievement.icon}
-                          </span>
-                        ))}
-                      </button>
-                    ) : (
-                      <p className="text-xs text-muted-foreground text-center">Пока нет открытых достижений</p>
-                    )}
-                    <button type="button" className="cv-profile-link mx-auto block mt-1" onClick={() => setShowAllAchievements(true)}>
-                      Все достижения
-                    </button>
-                  </div>
                 </div>
               </CardHeader>
             </Card>
 
-            {/* Нативный «Помощник Конверта»: дни рождения, гороскоп и тамагочи */}
             <Card>
               <CardHeader>
-                <CardTitle>Помощник Конверта</CardTitle>
-                <CardDescription>Дни рождения, гороскоп и тамагочи — без команд, прямо в профиле</CardDescription>
+                <CardTitle>Тамагочи</CardTitle>
+                <CardDescription>Питомец в вашем профиле</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="rounded-lg border p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-medium">Гороскоп{horoscope?.sign ? ` · ${horoscope.sign}` : ''}</p>
-                    <select
-                      className="text-sm bg-transparent border rounded-md px-2 py-1"
-                      value={horoscope?.sign || ''}
-                      onChange={async (e) => {
-                        try { setHoroscope(await botAPI.horoscope(e.target.value)); } catch { /* ignore */ }
-                      }}
-                    >
-                      {(horoscope?.availableSigns || ['Овен', 'Телец', 'Близнецы', 'Рак', 'Лев', 'Дева', 'Весы', 'Скорпион', 'Стрелец', 'Козерог', 'Водолей', 'Рыбы']).map((s: string) => (
-                        <option key={s} value={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <p className="text-sm text-muted-foreground">{horoscope?.text || 'Загрузка гороскопа…'}</p>
-                </div>
-
                 <div className="rounded-lg border p-3 space-y-2">
                   <p className="font-medium">Тамагочи</p>
                   {pet?.name ? (
@@ -1504,23 +1458,19 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                       </div>
                     </>
                   ) : (
-                    <div className="flex flex-wrap gap-2 items-center">
-                      <select
-                        className="text-sm bg-transparent border rounded-md px-2 py-1.5"
-                        value={petSpecies}
-                        onChange={(e) => setPetSpecies(e.target.value)}
-                      >
-                        <option value="cat">Котик</option>
-                        <option value="dog">Собачка</option>
-                        <option value="fox">Лисёнок</option>
-                        <option value="panda">Панда</option>
-                        <option value="dragon">Дракончик</option>
-                        <option value="rabbit">Зайчик</option>
-                        <option value="penguin">Пингвин</option>
-                        <option value="turtle">Черепашка</option>
-                        <option value="parrot">Попугай</option>
-                        <option value="snake">Змейка</option>
-                      </select>
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        {([
+                          ['cat', 'Котик', '🐱'], ['dog', 'Собачка', '🐶'], ['fox', 'Лисёнок', '🦊'],
+                          ['panda', 'Панда', '🐼'], ['dragon', 'Дракончик', '🐲'], ['rabbit', 'Зайчик', '🐰'],
+                          ['penguin', 'Пингвин', '🐧'], ['turtle', 'Черепашка', '🐢'], ['parrot', 'Попугай', '🦜'], ['snake', 'Змейка', '🐍'],
+                        ] as Array<[string, string, string]>).map(([id, label, emoji]) => (
+                          <Button key={id} type="button" size="sm" variant={petSpecies === id ? 'default' : 'outline'} onClick={() => setPetSpecies(id)}>
+                            {emoji} {label}
+                          </Button>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap gap-2 items-center">
                       <Input value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" className="max-w-[180px]" />
                       <Button
                         size="sm"
@@ -1537,6 +1487,7 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                       >
                         Завести питомца
                       </Button>
+                      </div>
                     </div>
                   )}
                 </div>

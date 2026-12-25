@@ -28,6 +28,7 @@ data class User(
     val serverName: String? = null,
     val address: String? = null,
     val remote: Boolean = false,
+    val isBot: Boolean = false,
 ) {
     val displayNameOrUsername: String get() = displayName?.takeIf { it.isNotBlank() } ?: username
     val isOnline: Boolean get() = status == "online"

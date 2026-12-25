@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { isAttachmentLike } from '../../utils/messagePreview';
-import { Message, Room, messagesAPI, roomsAPI, usersAPI } from '../../utils/api';
+import { Message, Room, messagesAPI, roomsAPI, usersAPI, fetchAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useCalls } from '../../contexts/CallContext';
 import { useUiPreferences, formatBytes } from '../../contexts/UiPreferencesContext';
@@ -13,6 +13,7 @@ import {
 import { Phone, Video, Pin, Trash2, X, User as UserIcon, UserPlus, Check } from '../ui/icons';
 import { useFriendship } from '../../hooks/useFriendship';
 import { BotRoomPanel } from '../Chat/BotRoomPanel';
+import { ACHIEVEMENTS } from '../../utils/achievements';
 
 interface InfoPanelProps {
   room: Room;
@@ -39,6 +40,7 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
   const { startCall } = useCalls();
   const { prefs } = useUiPreferences();
   const [tab, setTab] = useState<Tab>('media');
+  const [directAchievements, setDirectAchievements] = useState<Record<string, any>>({});
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -155,6 +157,15 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
     }
   };
 
+  useEffect(() => {
+    if (!isDirect || !directUserId) { setDirectAchievements({}); return; }
+    let cancelled = false;
+    fetchAPI(`/achievements/users/${directUserId}`)
+      .then((data: any) => { if (!cancelled) setDirectAchievements(data?.achievements || {}); })
+      .catch(() => { if (!cancelled) setDirectAchievements({}); });
+    return () => { cancelled = true; };
+  }, [isDirect, directUserId]);
+
   const title = isFavorites ? 'Избранное' : room.name;
   const subtitle = isDirect
     ? formatLastSeen(room.other_user_last_seen, room.other_user_online, prefs.showOnlineStatus)
@@ -232,6 +243,29 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
             <div className="cv-badge-soft is-ok" style={{ marginTop: 10 }}>В друзьях</div>
           )}
         </div>
+
+        {isDirect && directUserId && (
+          <div className="cv-info__section">
+            <div className="cv-info__section-title">Достижения</div>
+            {(() => {
+              const unlocked = ACHIEVEMENTS.filter((a) => directAchievements[a.id]?.isUnlocked);
+              return unlocked.length === 0 ? (
+                <div className="cv-empty-inline" style={{ padding: '8px 0' }}>Пока нет открытых достижений</div>
+              ) : (
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <div className="cv-info__status" style={{ marginBottom: 2 }}>Открыто {unlocked.length} из {ACHIEVEMENTS.length}</div>
+                  {unlocked.slice(0, 6).map((a) => (
+                    <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                      <span>{a.icon}</span>
+                      <span>{a.name}</span>
+                    </div>
+                  ))}
+                  {unlocked.length > 6 && <div className="cv-info__status">И ещё {unlocked.length - 6}…</div>}
+                </div>
+              );
+            })()}
+          </div>
+        )}
 
         {!isFavorites && (
           <div className="cv-info__section">

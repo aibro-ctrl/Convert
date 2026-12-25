@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Message, storageAPI } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
-import { X, Send, Mic, Video, BarChart3, Circle, Square, Paperclip, Camera, SwitchCamera, Image as ImageIcon, Smile, Mail } from '../ui/icons';
+import { X, Send, Mic, Video, BarChart3, Circle, Square, Paperclip, Camera, SwitchCamera, Image as ImageIcon, Smile, Mail, Robot } from '../ui/icons';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -32,9 +32,11 @@ interface MessageInputProps {
   allowPlaintext?: boolean;
   /** Reports whether the user is currently composing text (used for typing indicators). */
   onTyping?: (typing: boolean) => void;
+  showBotButton?: boolean;
+  onOpenBot?: () => void;
 }
 
-export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit, roomId, allowPlaintext = false, onTyping }: MessageInputProps) {
+export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, editingMessage, onCancelEdit, roomId, allowPlaintext = false, onTyping, showBotButton = false, onOpenBot }: MessageInputProps) {
   const { prefs: uiPrefs } = useUiPreferences();
   const [content, setContent] = useState('');
   const sessionCrypto = useSessionCrypto();
@@ -1161,6 +1163,20 @@ export function MessageInput({ onSend, replyingTo, onCancelReply, disabled, edit
           >
             <Paperclip />
           </button>
+
+          {showBotButton && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onOpenBot?.(); }}
+              disabled={isRecordingAudio || isRecordingVideo}
+              title="Помощник комнаты"
+              aria-label="Помощник комнаты"
+              className="cv-composer-btn"
+              style={{ marginLeft: 4 }}
+            >
+              <Robot />
+            </button>
+          )}
 
           {isRecordingAudio ? (
             <div className="cv-composer-recording" aria-hidden="true">
