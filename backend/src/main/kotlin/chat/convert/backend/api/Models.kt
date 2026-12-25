@@ -125,6 +125,26 @@ data class MessageDto(
 )
 
 @Serializable
+data class RoomFeatures(
+    val games: Boolean = true,
+    val pets: Boolean = false,
+    val birthdays: Boolean = true,
+    val captcha: Boolean = false,
+    val horoscope: Boolean = true,
+    val secretSanta: Boolean = false,
+)
+
+@Serializable
+data class RoomFeaturesRequest(
+    val games: Boolean? = null,
+    val pets: Boolean? = null,
+    val birthdays: Boolean? = null,
+    val captcha: Boolean? = null,
+    val horoscope: Boolean? = null,
+    val secretSanta: Boolean? = null,
+)
+
+@Serializable
 data class ConversationDto(
     val id: String,
     val type: String,
@@ -155,6 +175,8 @@ data class ConversationDto(
     val joined: Boolean = true,
     /** True for a mirrored direct chat with a user on another Mesh node (no cross-node E2EE yet). */
     val federated: Boolean = false,
+    /** Native "Помощник комнаты" modules (games, pets, birthdays, captcha, horoscope, secret santa). */
+    val features: RoomFeatures = RoomFeatures(),
 )
 
 @Serializable
@@ -362,3 +384,12 @@ data class AdminMeshResponse(
 )
 @Serializable data class CallE2eeBody(val envelopes: List<CallE2eeEnvelopeDto> = emptyList())
 @Serializable data class CallE2eeResponse(val callId: String, val envelopes: List<CallE2eeEnvelopeDto> = emptyList())
+
+
+@Serializable data class BotProfileRequest(val birthday: String? = null, val birthdayGreetings: Boolean? = null)
+@Serializable data class PetAdoptRequest(val species: String? = null, val name: String? = null)
+@Serializable data class PetActionRequest(val action: String)
+@Serializable data class GameStartRequest(val kind: String)
+@Serializable data class GameActionRequest(val action: String, val text: String = "")
+@Serializable data class SantaActionRequest(val action: String, val wish: String? = null)
+@Serializable data class CaptchaSolveRequest(val answer: String)

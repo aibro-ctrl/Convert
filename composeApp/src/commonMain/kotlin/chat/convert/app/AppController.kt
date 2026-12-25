@@ -1345,6 +1345,37 @@ class AppController(
         }
     }
 
+    fun changeMemberRole(conversation: Conversation, userId: String, role: String) {
+        scope.launch {
+            try {
+                api.changeMemberRole(conversation.id, userId, role)
+                val updated = api.conversation(conversation.id)
+                upsertConversation(updated)
+                if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
+                emitInfo(if (role == "admin") "Назначен помощник комнаты" else "Роль участника обновлена")
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
+    fun updateRoomFeatures(conversation: Conversation, patch: RoomFeatures) {
+        scope.launch {
+            try {
+                val updated = api.updateRoomFeatures(
+                    conversation.id,
+                    games = patch.games, pets = patch.pets, birthdays = patch.birthdays,
+                    captcha = patch.captcha, horoscope = patch.horoscope, secretSanta = patch.secretSanta,
+                )
+                upsertConversation(updated)
+                if (_activeConversation.value?.id == updated.id) _activeConversation.value = updated
+                emitInfo("Настройки помощника сохранены")
+            } catch (e: Exception) {
+                emitError(friendlyError(e))
+            }
+        }
+    }
+
     fun leaveConversation(conversation: Conversation) {
         scope.launch {
             try {

@@ -148,6 +148,24 @@ export interface User {
   remote?: boolean;
 }
 
+export interface RoomFeatures {
+  games: boolean;
+  pets: boolean;
+  birthdays: boolean;
+  captcha: boolean;
+  horoscope: boolean;
+  secretSanta: boolean;
+}
+
+export const DEFAULT_ROOM_FEATURES: RoomFeatures = {
+  games: true,
+  pets: false,
+  birthdays: true,
+  captcha: false,
+  horoscope: true,
+  secretSanta: false,
+};
+
 export interface Room {
   id: string;
   name: string;
@@ -189,6 +207,7 @@ export interface Room {
   other_user_status?: string;
   other_user?: User;
   federated?: boolean;
+  features?: RoomFeatures;
   members_info?: Array<{
     user_id: string;
     username: string;
@@ -395,6 +414,7 @@ function legacyRoom(raw: any, myId: string): Room {
       : undefined,
     other_user_last_seen: raw.otherUser?.lastSeenAt ?? undefined,
     other_user_status: raw.otherUser?.statusText ?? undefined,
+    features: { ...DEFAULT_ROOM_FEATURES, ...(raw.features || {}) },
     members_info: raw.members
       ? raw.members.map((m: any) => ({
           user_id: m.userId,
@@ -1106,6 +1126,15 @@ export const roomsAPI = {
   changeMemberRole: (roomId: string, userId: string, role: string) =>
     request(`/conversations/${encodeURIComponent(roomId)}/members/${encodeURIComponent(userId)}`, { method: 'PATCH', body: JSON.stringify({ role }) }),
 
+  updateFeatures: async (roomId: string, patch: Partial<RoomFeatures>) => {
+    const me = JSON.parse(authStorage.get('user') || 'null')?.id || '';
+    const data: any = await request(`/conversations/${encodeURIComponent(roomId)}/features`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return { room: legacyRoom(data.conversation, me) };
+  },
+
   mute: (roomId: string, muted: boolean) =>
     request(`/conversations/${encodeURIComponent(roomId)}/mute`, jsonBody({ muted })),
 
@@ -1258,6 +1287,31 @@ export const notificationsAPI = {
   markAllAsRead: () => request('/notifications/read-all', { method: 'POST' }),
 
   delete: (notificationId: string) => request(`/notifications/${encodeURIComponent(notificationId)}`, { method: 'DELETE' }),
+};
+
+export const botAPI = {
+  profile: () => request('/bot/profile'),
+  updateProfile: (patch: { birthday?: string; birthdayGreetings?: boolean }) =>
+    request('/bot/profile', { method: 'PATCH', body: JSON.stringify(patch) }),
+  horoscope: (sign?: string) => request(`/bot/horoscope${sign ? `?sign=${encodeURIComponent(sign)}` : ''}`),
+  pet: () => request('/bot/pet'),
+  adoptPet: (species: string, name: string) =>
+    request('/bot/pet/adopt', { method: 'POST', body: JSON.stringify({ species, name }) }),
+  petAction: (action: string) =>
+    request('/bot/pet/action', { method: 'POST', body: JSON.stringify({ action }) }),
+  captchaStatus: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/captcha`),
+  solveCaptcha: (roomId: string, answer: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/captcha`, { method: 'POST', body: JSON.stringify({ answer }) }),
+  postHoroscope: (roomId: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/horoscope`, { method: 'POST' }),
+  gameState: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/bot/game`),
+  startGame: (roomId: string, kind: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/game/start`, { method: 'POST', body: JSON.stringify({ kind }) }),
+  gameAction: (roomId: string, action: string, text = '') =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/game/action`, { method: 'POST', body: JSON.stringify({ action, text }) }),
+  santaState: (roomId: string) => request(`/conversations/${encodeURIComponent(roomId)}/bot/santa`),
+  santaAction: (roomId: string, action: string, wish?: string) =>
+    request(`/conversations/${encodeURIComponent(roomId)}/bot/santa`, { method: 'POST', body: JSON.stringify({ action, wish }) }),
 };
 
 export const storageAPI = {

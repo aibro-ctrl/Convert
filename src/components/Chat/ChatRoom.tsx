@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Room, Message, messagesAPI, roomsAPI, User, usersAPI } from '../../utils/api';
+import { Room, Message, messagesAPI, roomsAPI, User, usersAPI, botAPI } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSessionCrypto } from '../../contexts/SessionCryptoContext';
 import { useCalls } from '../../contexts/CallContext';
@@ -96,6 +96,9 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
   const [lastReadMessageId, setLastReadMessageId] = useState<string | null>(null);
   const [showNewMessagesDivider, setShowNewMessagesDivider] = useState(false);
+  const [captchaChallenge, setCaptchaChallenge] = useState<string | null>(null);
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaBusy, setCaptchaBusy] = useState(false);
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -245,6 +248,15 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     }, 2000); // Fallback polling; WebSocket events arrive immediately
     return () => clearInterval(interval);
   }, [room.id, room.unread_mentions, room.unread_reactions, user]);
+
+  useEffect(() => {
+    if (room.type === 'dm' || room.is_favorites) { setCaptchaChallenge(null); return; }
+    let cancelled = false;
+    botAPI.captchaStatus(room.id).then((res: any) => {
+      if (!cancelled) setCaptchaChallenge(res?.required ? String(res.challenge || '') : null);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [room.id, room.features?.captcha]);
 
   // Обновление счетчиков упоминаний и реакций
   const updateUnreadCounts = async () => {
@@ -590,6 +602,10 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
     } catch (error: any) {
       // Remove the optimistic bubble if the server rejected the message.
       setMessages((prev) => prev.filter((m) => !String(m.id).startsWith('temp-')));
+      if (error?.code === 'CAPTCHA_REQUIRED') {
+        const res = await botAPI.captchaStatus(room.id).catch(() => null);
+        if (res?.required) setCaptchaChallenge(String(res.challenge || ''));
+      }
       toast.error(error.message || 'Ошибка отправки сообщения');
     }
   };
@@ -817,7 +833,7 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
   const isBanned = user?.banned;
   const isAzkaban = room.name === '🔒 Азкабан';
   // В Азкабане забаненные могут писать, но мут действует
-  const canSend = isAzkaban ? !isMuted : (!isMuted && !isBanned);
+  const canSend = (isAzkaban ? !isMuted : (!isMuted && !isBanned)) && !captchaChallenge;
   const canLeaveRoom = !(isAzkaban && isBanned); // Нельзя покинуть Азкабан, если забанен
 
   // Показываем компонент управления комнатой, если он открыт
@@ -1289,6 +1305,44 @@ export function ChatRoom({ room, onBack, onUserClick: onUserClickProp, onOpenFri
           )}
         </div>
       </div>
+
+      {captchaChallenge && (
+        <div className="border-t bg-primary/10 px-4 py-2 flex flex-wrap items-center gap-2 text-sm">
+          <span>🛡 Подтвердите, что вы не робот: <b>{captchaChallenge}</b> =</span>
+          <input
+            value={captchaAnswer}
+            onChange={(e) => setCaptchaAnswer(e.target.value)}
+            inputMode="numeric"
+            className="w-24 rounded-md border bg-background px-2 py-1 text-sm"
+            placeholder="Ответ"
+            onKeyDown={(e) => { if (e.key === 'Enter') { void (async () => {
+              setCaptchaBusy(true);
+              try {
+                await botAPI.solveCaptcha(room.id, captchaAnswer);
+                setCaptchaChallenge(null);
+                setCaptchaAnswer('');
+                toast.success('Проверка пройдена');
+              } catch (err: any) { toast.error(err?.message || 'Неверный ответ'); }
+              finally { setCaptchaBusy(false); }
+            })(); } }}
+          />
+          <button
+            type="button"
+            disabled={captchaBusy || !captchaAnswer.trim()}
+            className="cv-btn cv-btn--primary cv-btn--sm"
+            onClick={() => {
+              setCaptchaBusy(true);
+              void botAPI.solveCaptcha(room.id, captchaAnswer).then(() => {
+                setCaptchaChallenge(null);
+                setCaptchaAnswer('');
+                toast.success('Проверка пройдена');
+              }).catch((err: any) => toast.error(err?.message || 'Неверный ответ')).finally(() => setCaptchaBusy(false));
+            }}
+          >
+            Проверить
+          </button>
+        </div>
+      )}
 
       {/* Composer */}
       <div className="cv-composer sticky bottom-0 z-20 border-t">

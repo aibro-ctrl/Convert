@@ -6,8 +6,11 @@ import chat.convert.backend.api.ConversationPrefsRequest
 import chat.convert.backend.api.CreateConversationRequest
 import chat.convert.backend.api.MemberDto
 import chat.convert.backend.api.MessageDto
+import chat.convert.backend.api.RoomFeatures
+import chat.convert.backend.api.RoomFeaturesRequest
 import chat.convert.backend.api.UpdateConversationRequest
 import chat.convert.backend.db.Db
+import chat.convert.backend.db.appJson
 import chat.convert.backend.db.exec
 import chat.convert.backend.db.instant
 import chat.convert.backend.db.instantOrNull
@@ -68,9 +71,12 @@ class ConversationsRepository(
     fun load(conn: Connection, conversationId: UUID, viewerId: UUID, access: Access? = null): ConversationDto? {
         val accessRow = access ?: messages.membership(conn, conversationId, viewerId) ?: return null
         val base = conn.queryOne(
-            "select id, type, name, description, avatar_url, created_by, created_at, updated_at, last_message_at, pinned_message_id, is_favorites from conversations where id = ? and deleted_at is null",
+            "select id, type, name, description, avatar_url, created_by, created_at, updated_at, last_message_at, pinned_message_id, is_favorites, features::text as features from conversations where id = ? and deleted_at is null",
             conversationId,
         ) { rs ->
+            val features = runCatching {
+                appJson.decodeFromString(RoomFeatures.serializer(), rs.getString("features") ?: "{}")
+            }.getOrNull() ?: RoomFeatures()
             ConversationDto(
                 id = rs.uuid("id").toString(),
                 type = rs.getString("type"),
@@ -83,6 +89,7 @@ class ConversationsRepository(
                 lastMessageAt = rs.instantOrNull("last_message_at")?.toString(),
                 pinnedMessageId = rs.uuidOrNull("pinned_message_id")?.toString(),
                 isFavorites = rs.getBoolean("is_favorites"),
+                features = features,
             )
         } ?: return null
 
@@ -277,6 +284,25 @@ class ConversationsRepository(
             "update conversations set name = coalesce(?, name), description = coalesce(?, description), avatar_url = coalesce(?, avatar_url), updated_at = now() where id = ?",
             request.name?.trim(), request.description?.trim()?.take(500), request.avatarUrl, conversationId,
         )
+        load(c, conversationId, userId, messages.requireAccess(c, conversationId, userId, false))!!
+    }
+
+    fun updateFeatures(conversationId: UUID, userId: UUID, request: RoomFeaturesRequest): ConversationDto = db.tx { c ->
+        val access = messages.requireAccess(c, conversationId, userId, allowPublicAutoJoin = false)
+        if (access.type == "direct") throw ServiceException(400, "Для личного чата опции помощника недоступны")
+        if (access.role !in setOf("owner", "admin")) throw ServiceException(403, "Только создатель или помощник может менять опции комнаты")
+        val current = c.queryOne("select features::text as features from conversations where id = ? and deleted_at is null", conversationId) { rs ->
+            runCatching { appJson.decodeFromString(RoomFeatures.serializer(), rs.getString("features") ?: "{}") }.getOrNull() ?: RoomFeatures()
+        } ?: RoomFeatures()
+        val merged = current.copy(
+            games = request.games ?: current.games,
+            pets = request.pets ?: current.pets,
+            birthdays = request.birthdays ?: current.birthdays,
+            captcha = request.captcha ?: current.captcha,
+            horoscope = request.horoscope ?: current.horoscope,
+            secretSanta = request.secretSanta ?: current.secretSanta,
+        )
+        c.exec("update conversations set features = ?::jsonb, updated_at = now() where id = ?", appJson.encodeToString(RoomFeatures.serializer(), merged), conversationId)
         load(c, conversationId, userId, messages.requireAccess(c, conversationId, userId, false))!!
     }
 

@@ -70,10 +70,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.HttpTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import org.slf4j.LoggerFactory
@@ -100,6 +104,7 @@ class ConvertApp(
     val notifications = NotificationsRepository(db)
     val push = PushService(config).also { service -> service.targetsProvider = { userId -> notifications.pushTargets(userId) } }
     val achievements = AchievementsRepository(db)
+    val botFeatures = BotFeaturesService(db, messages)
     val calls = CallsRepository(db, messages, conversations)
     val callE2ee = CallE2eeRepository(db)
     val sync = SyncRepository(db)
@@ -292,6 +297,26 @@ fun Application.module(app: ConvertApp) {
     }
     if (!app.config.meshReplicaMode) {
         startMeshServices()
+        if (app.config.meshFailoverTargets.isNotEmpty()) {
+            meshScope.launch(Dispatchers.IO) {
+                val warmClient = HttpClient(CIO) {
+                    expectSuccess = false
+                    install(HttpTimeout) {
+                        connectTimeoutMillis = 3_000
+                        requestTimeoutMillis = 8_000
+                        socketTimeoutMillis = 8_000
+                    }
+                }
+                try {
+                    while (isActive) {
+                        runCatching { app.failoverResolver?.warm(warmClient) }
+                        delay(15_000)
+                    }
+                } finally {
+                    warmClient.close()
+                }
+            }
+        }
     } else {
         // Standby backend starts against a read-only streaming replica: LISTEN/mesh/federation
         // writes are not allowed there. Poll recovery state so a promoted replica enables all
@@ -329,6 +354,18 @@ fun Application.module(app: ConvertApp) {
             }
             app.emitToUser(userId, type, payload)
             if (type == "friend.request") app.emitToUser(userId, "notification.created", payload)
+        }
+    }
+    meshScope.launch(Dispatchers.IO) {
+        delay(10_000)
+        while (isActive && !app.config.meshReplicaMode) {
+            runCatching {
+                for ((conversationId, message) in app.botFeatures.processBirthdaysToday()) {
+                    val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }
+                    app.emitToUsers(members, "message.created", jsonPayload(message), conversationId.toString())
+                }
+            }.onFailure { backendLog.warn("Birthday job failed: {}", it.message) }
+            delay(30 * 60 * 1000L)
         }
     }
     monitor.subscribe(ApplicationStopping) { meshScope.cancel() }
@@ -627,6 +664,23 @@ fun Application.module(app: ConvertApp) {
                     post("/files") { call.handleFileUpload(app) }
                 }
                 get("/files/{id}") { call.handleGetFile(app) }
+
+                // ---- native room helper modules (bot features) ----
+                patch("/conversations/{id}/features") { call.handleConversationFeatures(app) }
+                get("/conversations/{id}/captcha") { call.handleCaptchaStatus(app) }
+                post("/conversations/{id}/captcha") { call.handleCaptchaSolve(app) }
+                post("/conversations/{id}/bot/horoscope") { call.handleBotHoroscopePost(app) }
+                get("/conversations/{id}/bot/game") { call.handleGameState(app) }
+                post("/conversations/{id}/bot/game/start") { call.handleGameStart(app) }
+                post("/conversations/{id}/bot/game/action") { call.handleGameAction(app) }
+                get("/conversations/{id}/bot/santa") { call.handleSantaState(app) }
+                post("/conversations/{id}/bot/santa") { call.handleSantaAction(app) }
+                get("/bot/profile") { call.handleBotProfile(app) }
+                patch("/bot/profile") { call.handleBotProfileUpdate(app) }
+                get("/bot/horoscope") { call.handleBotHoroscope(app) }
+                get("/bot/pet") { call.handleBotPet(app) }
+                post("/bot/pet/adopt") { call.handleBotPetAdopt(app) }
+                post("/bot/pet/action") { call.handleBotPetAction(app) }
 
                 // ---- achievements ----
                 get("/achievements/me") { call.handleAchievements(app) }
@@ -1563,6 +1617,7 @@ private suspend fun ApplicationCall.handleSendMessage(app: ConvertApp) {
         respond(HttpStatusCode.Created, message)
         return
     }
+    app.botFeatures.requireCaptchaSolved(id, p.id)
     val message = app.messages.send(
         conversationId = id, senderId = p.id, clientId = clientId, rawContent = req.content, type = req.type,
         replyToId = req.replyToId?.let { runCatching { UUID.fromString(it) }.getOrNull() },
@@ -2269,3 +2324,113 @@ private fun parseRangeHeader(header: String?, total: Long): Pair<Long, Long>? {
 
 /** Sentinel meaning "416 Range Not Satisfiable" (from > to). */
 private val EMPTY_RANGE = 1L to 0L
+
+
+private suspend fun emitBotResult(app: ConvertApp, conversationId: UUID, result: JsonObject) {
+    val obj = result["message"] as? JsonObject ?: return
+    val message = runCatching { appJson.decodeFromJsonElement(MessageDto.serializer(), obj) }.getOrNull() ?: return
+    val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, conversationId) }
+    app.emitToUsers(members, "message.created", jsonPayload(message), conversationId.toString())
+}
+
+private suspend fun ApplicationCall.handleConversationFeatures(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val updated = app.conversations.updateFeatures(id, p.id, receive())
+    app.emitToUsers(updated.memberIds.mapNotNull { runCatching { UUID.fromString(it) }.getOrNull() }, "conversation.updated", jsonPayload(updated), updated.id)
+    respond(buildJsonObject { put("conversation", appJson.encodeToJsonElement(updated)) })
+}
+
+private suspend fun ApplicationCall.handleCaptchaStatus(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    respond(app.botFeatures.captchaStatus(id, p.id))
+}
+
+private suspend fun ApplicationCall.handleCaptchaSolve(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<CaptchaSolveRequest>()
+    respond(app.botFeatures.solveCaptcha(id, p.id, req.answer))
+}
+
+private suspend fun ApplicationCall.handleBotHoroscopePost(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val msg = app.botFeatures.postHoroscopeToRoom(id, p.id)
+    val members = app.db.readOnly { c -> app.conversations.activeMemberIds(c, id) }
+    app.emitToUsers(members, "message.created", jsonPayload(msg), id.toString())
+    respond(buildJsonObject { put("message", appJson.encodeToJsonElement(MessageDto.serializer(), msg)) })
+}
+
+private suspend fun ApplicationCall.handleGameState(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    respond(app.botFeatures.gameState(id, p.id))
+}
+
+private suspend fun ApplicationCall.handleGameStart(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<GameStartRequest>()
+    val result = app.botFeatures.startGame(id, p.id, req.kind)
+    emitBotResult(app, id, result)
+    respond(result)
+}
+
+private suspend fun ApplicationCall.handleGameAction(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<GameActionRequest>()
+    val result = app.botFeatures.gameAction(id, p.id, req.action, req.text)
+    emitBotResult(app, id, result)
+    respond(result)
+}
+
+private suspend fun ApplicationCall.handleSantaState(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    respond(app.botFeatures.santaState(id, p.id))
+}
+
+private suspend fun ApplicationCall.handleSantaAction(app: ConvertApp) {
+    val p = auth(app)
+    val id = UUID.fromString(parameters["id"] ?: throw ServiceException(400, "Не указан чат"))
+    val req = receive<SantaActionRequest>()
+    val result = app.botFeatures.santaAction(id, p.id, req.action, req.wish)
+    emitBotResult(app, id, result)
+    respond(result)
+}
+
+private suspend fun ApplicationCall.handleBotProfile(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.botFeatures.getProfile(p.id))
+}
+
+private suspend fun ApplicationCall.handleBotProfileUpdate(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<BotProfileRequest>()
+    respond(app.botFeatures.setProfile(p.id, req.birthday, req.birthdayGreetings))
+}
+
+private suspend fun ApplicationCall.handleBotHoroscope(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.botFeatures.horoscope(p.id, request.queryParameters["sign"]))
+}
+
+private suspend fun ApplicationCall.handleBotPet(app: ConvertApp) {
+    val p = auth(app)
+    respond(app.botFeatures.getPet(p.id))
+}
+
+private suspend fun ApplicationCall.handleBotPetAdopt(app: ConvertApp) {
+    val p = auth(app)
+    val req = runCatching { receive<PetAdoptRequest>() }.getOrElse { PetAdoptRequest() }
+    respond(app.botFeatures.adoptPet(p.id, req.species, req.name))
+}
+
+private suspend fun ApplicationCall.handleBotPetAction(app: ConvertApp) {
+    val p = auth(app)
+    val req = receive<PetActionRequest>()
+    respond(app.botFeatures.petAction(p.id, req.action))
+}

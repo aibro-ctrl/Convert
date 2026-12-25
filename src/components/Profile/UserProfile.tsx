@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { User, usersAPI, Room, DirectMessage, roomsAPI, dmAPI, notificationsAPI, authStorage } from '../../utils/api';
+import { User, usersAPI, Room, DirectMessage, roomsAPI, dmAPI, notificationsAPI, authStorage, botAPI } from '../../utils/api';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
@@ -65,10 +65,26 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
   const [showRemoveFriendDialog, setShowRemoveFriendDialog] = useState(false);
   const [callingKind, setCallingKind] = useState<'audio' | 'video' | null>(null);
   const [selectedFriendId, setSelectedFriendId] = useState<string | null>(null);
+  const [botProfile, setBotProfile] = useState<any>(null);
+  const [birthdayInput, setBirthdayInput] = useState('');
+  const [horoscope, setHoroscope] = useState<any>(null);
+  const [pet, setPet] = useState<any>(null);
+  const [petName, setPetName] = useState('');
+  const [petSpecies, setPetSpecies] = useState('cat');
 
   const isViewingOtherUser = !!userId && userId !== user?.id;
   const isAdmin = user?.role === 'admin';
   const isModerator = user?.role === 'moderator' || isAdmin;
+
+  useEffect(() => {
+    if (!user || (userId && userId !== user.id)) return;
+    botAPI.profile().then((p) => {
+      setBotProfile(p);
+      setBirthdayInput(p?.birthday || '');
+      return botAPI.horoscope(p?.zodiac || undefined);
+    }).then((h) => setHoroscope(h)).catch(() => undefined);
+    botAPI.pet().then((p) => setPet(p || null)).catch(() => undefined);
+  }, [userId, user?.id]);
 
   useEffect(() => {
     if (userId && userId !== user?.id) {
@@ -1376,6 +1392,149 @@ export function UserProfile({ userId, onBack, onOpenChat, onOpenDM, onViewUser, 
                   )}
                 </div>
               </CardHeader>
+            </Card>
+
+            {/* Нативный «Помощник Конверта»: дни рождения, гороскоп и тамагочи */}
+            <Card>
+              <CardHeader>
+                <CardTitle>Помощник Конверта</CardTitle>
+                <CardDescription>Дни рождения, гороскоп и тамагочи — без команд, прямо в профиле</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="birthday-input">День рождения</Label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="birthday-input"
+                      value={birthdayInput}
+                      onChange={(e) => setBirthdayInput(e.target.value)}
+                      placeholder="ДД.ММ"
+                      maxLength={5}
+                    />
+                    <Button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const updated = await botAPI.updateProfile({ birthday: birthdayInput });
+                          setBotProfile(updated);
+                          const h = await botAPI.horoscope(updated?.zodiac || undefined);
+                          setHoroscope(h);
+                          toast.success(updated?.birthday ? 'День рождения сохранён' : 'День рождения очищен');
+                        } catch (e: any) {
+                          toast.error(e?.message || 'Не удалось сохранить дату');
+                        }
+                      }}
+                    >
+                      Сохранить
+                    </Button>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={botProfile?.birthdayGreetings !== false}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: next }));
+                        try {
+                          const updated = await botAPI.updateProfile({ birthdayGreetings: next });
+                          setBotProfile(updated);
+                        } catch (err: any) {
+                          setBotProfile((prev: any) => ({ ...prev, birthdayGreetings: !next }));
+                          toast.error(err?.message || 'Не удалось сохранить настройку');
+                        }
+                      }}
+                    />
+                    Поздравлять с днём рождения в групповых чатах
+                  </label>
+                </div>
+
+                <div className="rounded-lg border p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-medium">Гороскоп{horoscope?.sign ? ` · ${horoscope.sign}` : ''}</p>
+                    <select
+                      className="text-sm bg-transparent border rounded-md px-2 py-1"
+                      value={horoscope?.sign || ''}
+                      onChange={async (e) => {
+                        try { setHoroscope(await botAPI.horoscope(e.target.value)); } catch { /* ignore */ }
+                      }}
+                    >
+                      {(horoscope?.availableSigns || ['Овен', 'Телец', 'Близнецы', 'Рак', 'Лев', 'Дева', 'Весы', 'Скорпион', 'Стрелец', 'Козерог', 'Водолей', 'Рыбы']).map((s: string) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <p className="text-sm text-muted-foreground">{horoscope?.text || 'Загрузка гороскопа…'}</p>
+                </div>
+
+                <div className="rounded-lg border p-3 space-y-2">
+                  <p className="font-medium">Тамагочи</p>
+                  {pet?.name ? (
+                    <>
+                      <p className="text-sm">
+                        {pet.name} · уровень {pet.level} · настроение: {pet.mood}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        🍖 {pet.hunger}% · 🎾 {pet.happiness}% · ⚡ {pet.energy}% · ❤️ {pet.health}% · 🪙 {pet.coins}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {([['feed', 'Покормить'], ['play', 'Поиграть'], ['walk', 'Погулять'], ['sleep', 'Спать'], ['clean', 'Убрать'], ['heal', 'Лечить']] as Array<[string, string]>).map(([action, label]) => (
+                          <Button
+                            key={action}
+                            size="sm"
+                            variant="outline"
+                            onClick={async () => {
+                              try {
+                                const res = await botAPI.petAction(action);
+                                setPet(res);
+                                toast.success(res?.message || 'Готово');
+                              } catch (e: any) {
+                                toast.error(e?.message || 'Не удалось выполнить действие');
+                              }
+                            }}
+                          >
+                            {label}
+                          </Button>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <select
+                        className="text-sm bg-transparent border rounded-md px-2 py-1.5"
+                        value={petSpecies}
+                        onChange={(e) => setPetSpecies(e.target.value)}
+                      >
+                        <option value="cat">Котик</option>
+                        <option value="dog">Собачка</option>
+                        <option value="fox">Лисёнок</option>
+                        <option value="panda">Панда</option>
+                        <option value="dragon">Дракончик</option>
+                        <option value="rabbit">Зайчик</option>
+                        <option value="penguin">Пингвин</option>
+                        <option value="turtle">Черепашка</option>
+                        <option value="parrot">Попугай</option>
+                        <option value="snake">Змейка</option>
+                      </select>
+                      <Input value={petName} onChange={(e) => setPetName(e.target.value)} placeholder="Имя питомца" className="max-w-[180px]" />
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            const res = await botAPI.adoptPet(petSpecies, petName);
+                            setPet(res);
+                            setPetName('');
+                            toast.success('Питомец заведён!');
+                          } catch (e: any) {
+                            toast.error(e?.message || 'Не удалось завести питомца');
+                          }
+                        }}
+                      >
+                        Завести питомца
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              </CardContent>
             </Card>
 
             {/* Дополнительная информация */}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Room, User, usersAPI, roomsAPI, messagesAPI, Message } from '../../utils/api';
+import { Room, User, usersAPI, roomsAPI, messagesAPI, Message, RoomFeatures, DEFAULT_ROOM_FEATURES } from '../../utils/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -23,16 +23,43 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
+  const [features, setFeatures] = useState<RoomFeatures>({ ...DEFAULT_ROOM_FEATURES, ...(room.features || {}) });
+  const [memberRoles, setMemberRoles] = useState<Record<string, string>>(room.member_roles || {});
   const searchTimeoutRef = React.useRef<NodeJS.Timeout | null>(null);
 
   const isAdmin = user?.role === 'admin';
   const isModerator = user?.role === 'moderator';
   const isCreator = room.created_by === user?.id;
-  const canManage = isAdmin || isModerator || (room.type === 'private' && isCreator);
+  const myRoomRole = memberRoles[user?.id || ''] || (room.members_info || []).find((m) => m.user_id === user?.id)?.role;
+  const canConfigure = myRoomRole === 'owner' || myRoomRole === 'admin' || isCreator;
+  const canManage = canConfigure || isAdmin || isModerator;
 
   useEffect(() => {
+    setFeatures({ ...DEFAULT_ROOM_FEATURES, ...(room.features || {}) });
+    setMemberRoles(room.member_roles || {});
     loadRoomData();
-  }, [room.id]);
+  }, [room.id, room.features]);
+
+  const toggleFeature = async (key: keyof RoomFeatures) => {
+    try {
+      const result = await roomsAPI.updateFeatures(room.id, { [key]: !features[key] });
+      const next = { ...DEFAULT_ROOM_FEATURES, ...(result.room?.features || {}) };
+      setFeatures(next);
+      toast.success('Настройки помощника сохранены');
+    } catch (error: any) {
+      toast.error(error?.message || 'Не удалось изменить опции комнаты');
+    }
+  };
+
+  const changeMemberRole = async (userId: string, role: string) => {
+    try {
+      await roomsAPI.changeMemberRole(room.id, userId, role);
+      setMemberRoles((prev) => ({ ...prev, [userId]: role }));
+      toast.success(role === 'admin' ? 'Назначен помощник' : 'Роль обновлена');
+    } catch (error: any) {
+      toast.error(error?.message || 'Не удалось изменить роль');
+    }
+  };
 
   const loadRoomData = async () => {
     try {
@@ -212,6 +239,47 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
           </CardContent>
         </Card>
 
+        {/* Native room helper modules (formerly Telegram bot features) */}
+        {room.type !== 'dm' && !room.is_favorites && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Помощник комнаты</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {canConfigure
+                  ? 'Включите нужные возможности. Создатель комнаты и назначенные помощники управляют ими в любой момент.'
+                  : 'Опции включает создатель комнаты или его помощники.'}
+              </p>
+              {([
+                ['games', 'Игры', 'Анаграммы, викторина и «Крокодил» прямо в чате'],
+                ['pets', 'Тамагочи', 'Питомец в профиле и питомцы в этом чате'],
+                ['birthdays', 'Дни рождения', 'Поздравления участников в день рождения'],
+                ['captcha', 'Капча', 'Новые участники подтверждают, что они не робот'],
+                ['horoscope', 'Гороскоп', 'Ежедневный гороскоп по дате рождения'],
+                ['secretSanta', 'Тайный Санта', 'Жеребьёвка и обмен пожеланиями'],
+              ] as Array<[keyof RoomFeatures, string, string]>).map(([key, label, hint]) => (
+                <div key={key} className="flex items-center justify-between gap-3 rounded-lg border p-3">
+                  <div className="min-w-0">
+                    <p className="font-medium">{label}</p>
+                    <p className="text-xs text-muted-foreground">{hint}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={features[key]}
+                    disabled={!canConfigure}
+                    onClick={() => void toggleFeature(key)}
+                    className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${features[key] ? 'bg-primary' : 'bg-muted'}`}
+                  >
+                    <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-background shadow transition-transform ${features[key] ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                  </button>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
         {/* Members Management */}
         <Card>
           <CardHeader>
@@ -261,21 +329,30 @@ export function RoomManagement({ room, onBack }: RoomManagementProps) {
                     <div>
                       <p>{member.username}</p>
                       <p className="text-xs text-muted-foreground">
-                        {member.role === 'admin' && '👑 Админ'}
-                        {member.role === 'moderator' && '🛡️ Модератор'}
-                        {member.role === 'vip' && '⭐ VIP'}
-                        {member.role === 'user' && '👤 Пользователь'}
+                        {memberRoles[member.id] === 'owner' && '👑 Создатель'}
+                        {memberRoles[member.id] === 'admin' && '🤝 Помощник'}
+                        {memberRoles[member.id] === 'moderator' && '🛡️ Модератор'}
+                        {(!memberRoles[member.id] || memberRoles[member.id] === 'member') && (member.role === 'admin' ? '👑 Админ' : member.role === 'moderator' ? '🛡️ Модератор' : member.role === 'vip' ? '⭐ VIP' : '👤 Участник')}
                       </p>
                     </div>
-                    {member.id !== room.created_by && member.id !== user?.id && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleRemoveMember(member.id)}
-                      >
-                        <UserMinus className="w-4 h-4" />
-                      </Button>
-                    )}
+                    <div className="flex items-center gap-1">
+                      {canConfigure && member.id !== room.created_by && member.id !== user?.id && memberRoles[member.id] !== 'owner' && (
+                        memberRoles[member.id] === 'admin' ? (
+                          <Button size="sm" variant="outline" onClick={() => void changeMemberRole(member.id, 'member')}>Снять помощника</Button>
+                        ) : (
+                          <Button size="sm" variant="outline" onClick={() => void changeMemberRole(member.id, 'admin')}>Назначить помощником</Button>
+                        )
+                      )}
+                      {member.id !== room.created_by && member.id !== user?.id && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleRemoveMember(member.id)}
+                        >
+                          <UserMinus className="w-4 h-4" />
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

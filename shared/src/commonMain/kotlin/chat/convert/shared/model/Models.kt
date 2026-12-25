@@ -108,6 +108,23 @@ data class Message(
 }
 
 @Serializable
+data class RoomFeatures(
+    val games: Boolean = true,
+    val pets: Boolean = false,
+    val birthdays: Boolean = true,
+    val captcha: Boolean = false,
+    val horoscope: Boolean = true,
+    val secretSanta: Boolean = false,
+)
+
+@Serializable
+data class BotProfile(
+    val birthday: String? = null,
+    val birthdayGreetings: Boolean = true,
+    val zodiac: String? = null,
+)
+
+@Serializable
 data class Conversation(
     val id: String,
     val type: String,
@@ -137,6 +154,7 @@ data class Conversation(
     val otherUser: User? = null,
     val joined: Boolean = true,
     val federated: Boolean = false,
+    val features: RoomFeatures = RoomFeatures(),
 ) {
     // The server names the favorites chat "⭐ Избранное"; the star is shown as an icon, so strip it from the title.
     val title: String get() = name?.trim()?.removePrefix("⭐")?.trim()?.takeIf { it.isNotBlank() } ?: otherUser?.displayNameOrUsername ?: if (type == "direct") "Личный чат" else "Чат"

@@ -3047,13 +3047,16 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
     var name by remember(conv.id) { mutableStateOf(conv.name ?: "") }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<User>>(emptyList()) }
-    val canManage = me.role == "admin" || conv.members.firstOrNull { it.userId == me.id }?.role in setOf("owner", "admin", "moderator")
+    val myRoomRole = conv.members.firstOrNull { it.userId == me.id }?.role
+    val canConfigure = conv.createdBy == me.id || myRoomRole in setOf("owner", "admin")
+    val canManage = me.role == "admin" || myRoomRole in setOf("owner", "admin", "moderator")
+    var features by remember(conv.id, conv.features) { mutableStateOf(conv.features) }
     LaunchedEffect(query) {
         if (query.trim().length >= 2) { delay(300); results = controller.searchUsers(query.trim()).filter { u -> conv.memberIds.none { it == u.id } } } else results = emptyList()
     }
     Dialog(onDismissRequest = onDismiss) {
         Card(Modifier.widthIn(max = 560.dp).fillMaxWidth().heightIn(max = 680.dp)) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Участники чата", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (conv.type != "direct" && canManage) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3062,6 +3065,48 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                         Button(onClick = { controller.renameConversation(conv, name) }, enabled = name.isNotBlank() && name != conv.name) { Text("Сохранить") }
                     }
                 }
+                if (conv.type != "direct" && !conv.isFavorites) {
+                    HorizontalDivider()
+                    Text("Помощник комнаты", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (canConfigure) "Включите нужные возможности для этого чата." else "Опции включает создатель комнаты или его помощники.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val featureRows = listOf(
+                        Triple("games", "Игры", "Анаграммы, викторина и «Крокодил»"),
+                        Triple("pets", "Тамагочи", "Питомец в профиле"),
+                        Triple("birthdays", "Дни рождения", "Поздравления в день рождения"),
+                        Triple("captcha", "Капча", "Проверка новых участников"),
+                        Triple("horoscope", "Гороскоп", "Ежедневный гороскоп"),
+                        Triple("secretSanta", "Тайный Санта", "Жеребьёвка и пожелания"),
+                    )
+                    featureRows.forEach { (key, title, hint) ->
+                        val checked = when (key) {
+                            "games" -> features.games; "pets" -> features.pets; "birthdays" -> features.birthdays
+                            "captcha" -> features.captcha; "horoscope" -> features.horoscope; else -> features.secretSanta
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = checked,
+                                enabled = canConfigure,
+                                onCheckedChange = { value ->
+                                    val next = when (key) {
+                                        "games" -> features.copy(games = value); "pets" -> features.copy(pets = value)
+                                        "birthdays" -> features.copy(birthdays = value); "captcha" -> features.copy(captcha = value)
+                                        "horoscope" -> features.copy(horoscope = value); else -> features.copy(secretSanta = value)
+                                    }
+                                    features = next
+                                    controller.updateRoomFeatures(conv, next)
+                                },
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider()
                 LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 260.dp)) {
                     items(conv.members, key = { it.userId }) { member ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3069,7 +3114,17 @@ private fun MembersDialog(controller: AppController, conv: Conversation, me: Use
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(member.displayName ?: member.username, fontWeight = FontWeight.Medium)
-                                Text("@${member.username} · ${member.role}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    "@${member.username} · " + when (member.role) {
+                                        "owner" -> "создатель"; "admin" -> "помощник"; "moderator" -> "модератор"; else -> "участник"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (canConfigure && member.role != "owner" && member.userId != me.id) {
+                                TextButton(onClick = { controller.changeMemberRole(conv, member.userId, if (member.role == "admin") "member" else "admin") }) {
+                                    Text(if (member.role == "admin") "Снять" else "Помощник", fontSize = 12.sp)
+                                }
                             }
                             if (canManage && member.role != "owner" && member.userId != me.id) {
                                 TextButton(onClick = { controller.removeMember(conv, member.userId) }) { Text("Удалить") }
@@ -3755,8 +3810,10 @@ private fun ProfilePane(controller: AppController, user: User) {
     var totpBusy by remember { mutableStateOf(false) }
     var totpMessage by remember { mutableStateOf<String?>(null) }
     var totpError by remember { mutableStateOf<String?>(null) }
+    val achievements by controller.achievements.collectAsState()
     LaunchedEffect(user.id) {
         controller.totpStatus { enabled, err -> if (err == null) totpEnabled = enabled else totpError = err }
+        controller.refreshAchievements()
     }
     val pickAvatar = rememberAvatarPicker { file -> if (file != null) controller.uploadAvatar(file) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -3782,6 +3839,34 @@ private fun ProfilePane(controller: AppController, user: User) {
             }
         }
         ProfileAppearanceCard(controller, user)
+        val unlockedAchievements = ACHIEVEMENT_CATALOG.filter { achievements[it.id]?.isUnlocked == true }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.EmojiEvents, null, tint = convertColors.accent, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Достижения", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("${unlockedAchievements.size} из ${ACHIEVEMENT_CATALOG.size}", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                if (unlockedAchievements.isEmpty()) {
+                    Text("Пока нет открытых достижений — они появятся за активность в чатах, звонках и сообщениях.", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                } else {
+                    unlockedAchievements.take(6).forEach { ach ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(ach.icon, fontSize = 20.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(ach.name, color = convertColors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                Text(ach.description, color = convertColors.textTertiary, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (unlockedAchievements.size > 6) {
+                        Text("И ещё ${unlockedAchievements.size - 6} достижений в разделе «Достижения» настроек", color = convertColors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        BotProfileCard(controller)
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Личные данные", fontWeight = FontWeight.SemiBold)
@@ -3880,6 +3965,107 @@ private fun ProfilePane(controller: AppController, user: User) {
             }
         }
         OutlinedButton(onClick = { controller.logout() }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(6.dp)); Text("Выйти из аккаунта") }
+    }
+}
+
+@Composable
+private fun BotProfileCard(controller: AppController) {
+    val colors = convertColors
+    val scope = rememberCoroutineScope()
+    var notice by remember { mutableStateOf<String?>(null) }
+    var profile by remember { mutableStateOf<BotProfile?>(null) }
+    var birthday by remember { mutableStateOf("") }
+    var horoscope by remember { mutableStateOf<JsonObject?>(null) }
+    var pet by remember { mutableStateOf<JsonObject?>(null) }
+    var petName by remember { mutableStateOf("") }
+    var petSpecies by remember { mutableStateOf("cat") }
+    var busy by remember { mutableStateOf(false) }
+    suspend fun reload() {
+        val p = controller.api.botProfile()
+        profile = p
+        birthday = p.birthday ?: ""
+        horoscope = runCatching { controller.api.botHoroscope(p.zodiac) }.getOrNull()
+        pet = runCatching { controller.api.botPet() }.getOrNull()
+    }
+    LaunchedEffect(Unit) { runCatching { reload() } }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Помощник Конверта", fontWeight = FontWeight.SemiBold)
+            Text("День рождения, гороскоп и тамагочи без команд", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+            notice?.let { Text(it, color = colors.accent, style = MaterialTheme.typography.bodySmall) }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(birthday, { birthday = it.filter { ch -> ch.isDigit() || ch == '.' }.take(5) }, label = { Text("День рождения (ДД.ММ)") }, singleLine = true, modifier = Modifier.weight(1f))
+                Button(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        try { controller.api.updateBotProfile(birthday = birthday); runCatching { reload() }; notice = "День рождения сохранён" }
+                        catch (e: Exception) { notice = e.message ?: "Не удалось сохранить дату" }
+                        finally { busy = false }
+                    }
+                }) { Text("Сохранить") }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Поздравлять с днём рождения", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text("В групповых чатах, где включены дни рождения", color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
+                }
+                Switch(
+                    checked = profile?.birthdayGreetings ?: true,
+                    onCheckedChange = { value ->
+                        profile = profile?.copy(birthdayGreetings = value)
+                        scope.launch {
+                            try { profile = controller.api.updateBotProfile(birthdayGreetings = value) }
+                            catch (e: Exception) { profile = profile?.copy(birthdayGreetings = !value); notice = e.message ?: "Не удалось сохранить настройку" }
+                        }
+                    },
+                )
+            }
+            Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Гороскоп" + (profile?.zodiac?.let { " · $it" } ?: ""), fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    Text(
+                        horoscope?.get("text")?.jsonPrimitive?.contentOrNull ?: "Укажите день рождения, чтобы видеть свой гороскоп",
+                        color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+            Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceAlt, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val petNameValue = pet?.get("name")?.jsonPrimitive?.contentOrNull
+                    Text("Тамагочи", fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                    if (!petNameValue.isNullOrBlank()) {
+                        Text(
+                            "$petNameValue · уровень ${pet?.get("level")?.jsonPrimitive?.contentOrNull ?: "1"} · настроение: ${pet?.get("mood")?.jsonPrimitive?.contentOrNull ?: "отлично"}",
+                            color = colors.textPrimary, fontSize = 14.sp,
+                        )
+                        Text(
+                            "🍖 ${pet?.get("hunger")?.jsonPrimitive?.contentOrNull ?: "0"}% · 🎾 ${pet?.get("happiness")?.jsonPrimitive?.contentOrNull ?: "0"}% · ⚡ ${pet?.get("energy")?.jsonPrimitive?.contentOrNull ?: "0"}% · ❤️ ${pet?.get("health")?.jsonPrimitive?.contentOrNull ?: "0"}%",
+                            color = colors.textSecondary, style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("feed" to "Покормить", "play" to "Поиграть", "walk" to "Погулять", "sleep" to "Спать").forEach { (action, label) ->
+                                TextButton(enabled = !busy, onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        try { pet = controller.api.petAction(action) } catch (e: Exception) { notice = e.message ?: "Не удалось" } finally { busy = false }
+                                    }
+                                }) { Text(label, fontSize = 12.sp) }
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(petName, { petName = it.take(40) }, label = { Text("Имя питомца") }, singleLine = true, modifier = Modifier.weight(1f))
+                            Button(enabled = !busy, onClick = {
+                                busy = true
+                                scope.launch {
+                                    try { pet = controller.api.adoptPet(petSpecies, petName); petName = "" } catch (e: Exception) { notice = e.message ?: "Не удалось завести питомца" } finally { busy = false }
+                                }
+                            }) { Text("Завести") }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

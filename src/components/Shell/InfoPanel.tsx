@@ -12,6 +12,7 @@ import {
 } from '../ui/cv-icons';
 import { Phone, Video, Pin, Trash2, X, User as UserIcon, UserPlus, Check } from '../ui/icons';
 import { useFriendship } from '../../hooks/useFriendship';
+import { BotRoomPanel } from '../Chat/BotRoomPanel';
 
 interface InfoPanelProps {
   room: Room;
@@ -339,6 +340,8 @@ export function InfoPanel({ room, onClose, onOpenUser, onRefresh, onLeft, onJump
             ))}
           </div>
         )}
+
+        <BotRoomPanel room={room} />
 
         {isFavorites && (
           <div className="cv-info__section">
